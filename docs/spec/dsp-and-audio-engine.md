@@ -56,6 +56,14 @@ Sampler crop and loop controls are evaluated together when a note starts. Writte
 
 A repeated live attack on the same pitch retargets matching mono zones without restarting their legato envelopes. Retire the previous layers when a velocity or key split excludes them. This transition uses the same bounded matching pass as the trigger.
 
+### Drive transparency
+
+The voice module and stereo insert share one Drive circuit. At zero effective Drive with unity output, at zero Mix, or in bypass, the settled output is the current input frame. This includes stereo transients and values above unity. Drive reports zero fixed latency. At zero Drive the wet output trim still participates according to Mix. The voice uses the sum of its Drive control and incoming CV.
+
+Only the active circuit uses the oversampler, phase-matched parallel path, DC removal and Tone filter. Entering and leaving that circuit uses the bypass fade time. Automation starts the fade on the control change, including during silent blocks. After the fade to neutral the circuit releases its stored audio. Re-engaging it cannot replay a previous transient.
+
+For any effect claiming transparency, compare an asymmetric stereo impulse and the following silence with the input shifted by exactly the declared latency. Repeat after active processing and check that skipped silence and processed silence wake to the same response.
+
 ### 2.2 Ports, Bipolar Cables & Deterministic DAG Compilation
 - Every `PatchCable { id, from_module, to_module, to_port, amount }` carries a first-class automatable bipolar attenuverter depth typed to the target port (`In` audio, `PitchCv` semitones, `FmIn` linear FM, `PwCv` pulse width, `TrigIn` gate, `Cv` octaves/depth).
 - **Kahn topological compilation with `z-1` feedback:** Both voice-zone graphs and rack-chain graphs compile off-RT into flat, zero-allocation topological programs. Cycles and self-loops never deadlock; back-edges flag `feedback: true`, read `prev_slots[from_slot]` with 1-sample delay, and stay bounded via `voice_guard`.

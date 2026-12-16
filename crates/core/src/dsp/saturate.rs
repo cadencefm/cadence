@@ -5,14 +5,17 @@
 //! All waveshapers satisfy exact identity `f(x, 0.0) == x` with smooth continuity
 //! across `drive ∈ [0.0, 1.0]` for click-free drive automation from zero.
 
-use crate::dsp::biquad::{DcBlocker, TptOnePoleLpf};
+mod circuit;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
     flush_denormal_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
     sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO,
+    LogSmoother, Smoother, NYQUIST_SAFE_RATIO,
 };
 use crate::mixer::{DriveMode, DrivePatch};
+use circuit::{DriveCircuit, DriveFrame};
+mod voice;
+pub use voice::VoiceDrive;
 
 /// Minimum post-shaper tone low-pass cutoff in Hz shared by `Drive` and `DriveModule`.
 pub const DRIVE_MIN_TONE_HZ: f32 = 600.0;
@@ -94,7 +97,7 @@ pub fn soft_clip_drive(x: f32, drive: f32) -> f32 {
 }
 
 /// Precomputed parameter-only waveshaper coefficients shared by [`drive_shape_mode_asym_f64`],
-/// [`shape_drive_oversampled_2x_coeffs`], [`Drive`], and `cadence-engine`'s `DriveNode`.
+/// [`shape_drive_oversampled_2x_coeffs`], [`Drive`], and [`VoiceDrive`].
 ///
 /// Computing `exp`, `powf`, `tanh(k)`, `tanh(bias)`, and `sin(bias)` once per parameter update
 /// eliminates 4× redundant transcendental work per oversampled stereo frame while keeping the
@@ -380,16 +383,23 @@ pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let x = sanitize_sample(x);
     let def = DrivePatch::default();
     let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-    let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
-    let shaped = drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode);
+    let active = patch.uses_drive_circuit(0.0);
+    let shaped = if active {
+        drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode)
+    } else {
+        x
+    };
     let out_gain = db_to_lin(crate::dsp::math::sanitize_clamp_f32(
         patch.output_db,
         out_lo,
         out_hi,
         def.output_db,
     ));
-    let mix = crate::dsp::math::sanitize_clamp_f32(patch.mix, mix_lo, mix_hi, def.mix);
-    x * (1.0 - mix) + shaped * out_gain * mix
+    if !active && out_gain == 1.0 {
+        return x;
+    }
+    let mix = patch.wet_mix();
+    crate::dsp::math::mix_stereo_f32([x; 2], [shaped * out_gain; 2], mix)[0]
 }
 
 /// 9th-order elliptic polyphase allpass halfband 2× oversampler coefficients (`65 dB` stopband).
@@ -510,7 +520,7 @@ impl Halfband2x {
 ///
 /// Running parallel dry signals through `Halfband2xDryAlign` eliminates comb notches
 /// when blending un-shaped dry audio with 2× oversampled wet audio in [`Drive`] and
-/// voice-level `DriveNode` processing.
+/// [`VoiceDrive`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Halfband2xDryAlign {
     stage1: [[f64; 2]; 2],
@@ -585,8 +595,8 @@ pub fn shape_drive_oversampled_2x(
 
 /// Multi-mode saturator/distortion/wavefolder insert composing [`drive_shape_mode_asym_f64`],
 /// zero-alloc polyphase halfband 2× oversampling ([`Halfband2x`] / [`shape_drive_oversampled_2x`])
-/// across `Tape`, `HardClip`, and `Fold`, click-free `DriveMode` crossfading, [`DcBlocker`],
-/// [`TptOnePoleLpf`], smoothed parameters, and click-free bypass crossfade. Zero heap allocations.
+/// across `Tape`, `HardClip`, and `Fold`, click-free mode changes, smoothed
+/// parameters and bypass. The insert and [`VoiceDrive`] share the same circuit.
 pub struct Drive {
     sample_rate: f64,
     mode: DriveMode,
@@ -599,17 +609,11 @@ pub struct Drive {
     tone_hz: LogSmoother,
     tone_coeff: f64,
     bypass: BypassFader,
-    os: Halfband2x,
-    dry_align: Halfband2xDryAlign,
-    tone_lpf: TptOnePoleLpf,
-    dc_blocker: DcBlocker,
+    circuit: DriveCircuit,
     last_patch: DrivePatch,
     has_processed: bool,
     ctrl_count: u32,
     ctrl_mask: u32,
-    cached_shaper_key: (u64, u64, DriveMode),
-    cached_shaper: DriveShaperCoeffs,
-    cached_tone_bits: u64,
 }
 
 impl Drive {
@@ -640,17 +644,11 @@ impl Drive {
             ),
             tone_coeff: one_pole_coeff_ms(4.0, sr),
             bypass: BypassFader::new(sr),
-            os: Halfband2x::new(),
-            dry_align: Halfband2xDryAlign::new(),
-            tone_lpf: TptOnePoleLpf::new(sr, init_tone),
-            dc_blocker: DcBlocker::new(sr),
+            circuit: DriveCircuit::new(sr, init_tone),
             last_patch: default,
             has_processed: false,
             ctrl_count: 0,
             ctrl_mask: control_stride_mask(sr, 6_000.0),
-            cached_shaper_key: (init_drive.to_bits(), init_asym.to_bits(), default.mode),
-            cached_shaper: DriveShaperCoeffs::new(init_drive, init_asym, default.mode),
-            cached_tone_bits: init_tone.to_bits(),
         };
         d.set_parameters(default);
         d
@@ -667,10 +665,7 @@ impl Drive {
     }
 
     pub fn reset(&mut self) {
-        self.os.reset();
-        self.dry_align.reset();
-        self.tone_lpf.reset();
-        self.dc_blocker.reset();
+        self.circuit.reset();
         self.prev_mode = self.mode;
         self.mode_xfade.snap(1.0);
         self.drive.snap(self.drive.target());
@@ -678,13 +673,8 @@ impl Drive {
         self.output_gain.snap(self.output_gain.target());
         self.mix.snap(self.mix.target());
         self.tone_hz.snap_to_target();
-        let tone = self.tone_hz.current();
-        self.tone_lpf.set_cutoff(self.sample_rate, tone);
-        self.cached_tone_bits = tone.to_bits();
-        let d = self.drive.current();
-        let a = self.asymmetry.current();
-        self.cached_shaper_key = (d.to_bits(), a.to_bits(), self.mode);
-        self.cached_shaper = DriveShaperCoeffs::new(d, a, self.mode);
+        self.circuit
+            .set_tone(self.sample_rate, self.tone_hz.current());
         self.bypass.reset();
         self.has_processed = false;
         self.ctrl_count = 0;
@@ -695,7 +685,6 @@ impl Drive {
         let (drv_lo, drv_hi) = crate::mixer::EffectParam::Drive.range();
         let (asym_lo, asym_hi) = crate::mixer::EffectParam::Asymmetry.range();
         let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-        let (mix_lo, mix_hi) = crate::mixer::EffectParam::Mix.range();
         let (tone_lo, tone_hi) = crate::mixer::EffectParam::Tone.range();
         let drive = sanitize_clamp_f64(
             f64::from(patch.drive),
@@ -715,12 +704,7 @@ impl Drive {
             f64::from(out_hi),
             f64::from(def.output_db),
         );
-        let mix = sanitize_clamp_f64(
-            f64::from(patch.mix),
-            f64::from(mix_lo),
-            f64::from(mix_hi),
-            f64::from(def.mix),
-        );
+        let mix = f64::from(patch.wet_mix());
         let tone = clamp_freq_hz(
             sanitize_clamp_f64(
                 f64::from(patch.tone_hz),
@@ -754,10 +738,7 @@ impl Drive {
             self.output_gain.snap(out_gain);
             self.mix.snap(mix);
             self.tone_hz.snap(tone);
-            self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            self.cached_tone_bits = tone.to_bits();
-            self.cached_shaper_key = (drive.to_bits(), asym.to_bits(), patch.mode);
-            self.cached_shaper = DriveShaperCoeffs::new(drive, asym, patch.mode);
+            self.circuit.set_tone(self.sample_rate, tone);
         } else {
             if patch.mode != self.mode {
                 self.prev_mode = self.mode;
@@ -787,12 +768,8 @@ impl Drive {
         self.mode_xfade.advance_silent(frames);
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             self.tone_hz.advance_silent(self.tone_coeff, last_tick + 1);
-            let tone = self.tone_hz.current();
-            let tone_bits = tone.to_bits();
-            if tone_bits != self.cached_tone_bits {
-                self.cached_tone_bits = tone_bits;
-                self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            }
+            self.circuit
+                .set_tone(self.sample_rate, self.tone_hz.current());
             let rem = frames - 1 - last_tick;
             if rem > 0 {
                 self.tone_hz.advance_silent(self.tone_coeff, rem);
@@ -801,12 +778,8 @@ impl Drive {
             self.tone_hz.advance_silent(self.tone_coeff, frames);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
-        let drv = self.drive.current();
-        let asym = self.asymmetry.current();
-        let key = (drv.to_bits(), asym.to_bits(), self.mode);
-        if key != self.cached_shaper_key {
-            self.cached_shaper_key = key;
-            self.cached_shaper = DriveShaperCoeffs::new(drv, asym, self.mode);
+        if !bypassed {
+            self.circuit.advance_silent(self.last_patch, frames);
         }
     }
 
@@ -819,10 +792,7 @@ impl Drive {
                 return dry;
             }
             BypassStep::SettledBypass => {
-                self.os.reset();
-                self.dry_align.reset();
-                self.tone_lpf.reset();
-                self.dc_blocker.reset();
+                self.circuit.reset();
                 self.bypass.mark_idle();
                 self.advance_silent_frames(1, true);
                 return dry;
@@ -837,40 +807,25 @@ impl Drive {
         let tone = self.tone_hz.step(self.tone_coeff);
         let m_xf = self.mode_xfade.next();
         if self.ctrl_count == 0 {
-            let tone_bits = tone.to_bits();
-            if tone_bits != self.cached_tone_bits {
-                self.cached_tone_bits = tone_bits;
-                self.tone_lpf.set_cutoff(self.sample_rate, tone);
-            }
+            self.circuit.set_tone(self.sample_rate, tone);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
-        let dry_aligned = self.dry_align.process_stereo(dry64);
-        let shaped = if drv <= 0.0 || m_xf >= 1.0 - LIN_FLOOR_F64 {
-            let key = (drv.to_bits(), asym.to_bits(), self.mode);
-            if key != self.cached_shaper_key {
-                self.cached_shaper_key = key;
-                self.cached_shaper = DriveShaperCoeffs::new(drv, asym, self.mode);
-            }
-            shape_drive_oversampled_2x_coeffs(&mut self.os, dry64, self.cached_shaper)
-        } else {
-            // All three modes share the same 2× halfband oversampler: blend linearly at 2× rate.
-            let inv = 1.0 - m_xf;
-            let ca = DriveShaperCoeffs::new(drv, asym, self.prev_mode);
-            let cb = DriveShaperCoeffs::new(drv, asym, self.mode);
-            self.os.process_stereo_with(dry64, |x| {
-                [
-                    ca.shape(x[0]) * inv + cb.shape(x[0]) * m_xf,
-                    ca.shape(x[1]) * inv + cb.shape(x[1]) * m_xf,
-                ]
-            })
-        };
-
-        let dc_free = self.dc_blocker.process_stereo(shaped);
-        let toned = self.tone_lpf.process_stereo(dc_free);
-        let wet = [toned[0] * out_g, toned[1] * out_g];
-        let active_out = mix_stereo_f64(dry_aligned, wet, mix);
+        let active_out = self.circuit.process(
+            dry64,
+            DriveFrame {
+                drive: drv,
+                asymmetry: asym,
+                mode: self.mode,
+                gain: out_g,
+                mix,
+            },
+            self.last_patch,
+            0.0,
+            self.prev_mode,
+            m_xf,
+        );
         let out = mix_stereo_f64(dry64, active_out, bypass_w);
         [out[0] as f32, out[1] as f32]
     }
@@ -895,12 +850,7 @@ impl crate::dsp::StereoEffect for Drive {
 
     #[inline]
     fn is_quiet(&self, bypassed: bool) -> bool {
-        self.bypass.is_settled_for(bypassed)
-            && (bypassed
-                || (self.os.quiet()
-                    && self.dry_align.quiet()
-                    && self.tone_lpf.quiet()
-                    && self.dc_blocker.quiet()))
+        self.bypass.is_settled_for(bypassed) && (bypassed || self.circuit.quiet())
     }
 
     #[inline]
@@ -1258,6 +1208,90 @@ mod tests {
     }
 
     #[test]
+    fn zero_drive_keeps_only_the_wet_trim_and_the_current_input_frame() {
+        for mode in DriveMode::ALL {
+            for mix in [0.0, 0.1, 0.5, 1.0] {
+                for output_db in [-6.0, 0.0, 3.0] {
+                    let patch = DrivePatch {
+                        mode,
+                        drive: 0.0,
+                        asymmetry: 1.0,
+                        tone_hz: DRIVE_MIN_TONE_HZ,
+                        output_db,
+                        mix,
+                    };
+                    let mut drive = Drive::new(48_000.0);
+                    drive.set_parameters(patch);
+                    let mut voice = VoiceDrive::new(
+                        crate::rack::DriveModule {
+                            mode,
+                            drive: 0.0,
+                            asymmetry: 1.0,
+                            tone_hz: DRIVE_MIN_TONE_HZ,
+                            output_db,
+                            mix,
+                        },
+                        48_000.0,
+                    );
+                    let gain = 1.0 + f64::from(mix) * (db_to_lin_f64(f64::from(output_db)) - 1.0);
+                    for input in [[0.17_f32, -0.63], [1.25, -1.0], [0.0, 0.0]] {
+                        let expected = input.map(|v| (f64::from(v) * gain) as f32);
+                        assert_eq!(drive.process(input, false), expected);
+                        assert_eq!(
+                            voice
+                                .process_stereo(input.map(f64::from), 0.0)
+                                .map(|x| x as f32),
+                            expected
+                        );
+                        if output_db == 0.0 {
+                            assert_eq!(input.map(|x| drive_transfer_sample(x, &patch)), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drive_and_mix_crossings_fade_in_both_directions_without_a_stale_attack() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let on = DrivePatch {
+                drive: 0.7,
+                tone_hz: 1200.0,
+                ..DrivePatch::default()
+            };
+            for off in [
+                DrivePatch { drive: 0.0, ..on },
+                DrivePatch { mix: 0.0, ..on },
+            ] {
+                let mut fx = Drive::new(sr);
+                fx.set_parameters(off);
+                let input = [0.35, -0.35];
+                let mut previous = fx.process(input, false);
+                assert_eq!(previous, input);
+                // A constant signal makes the control transition itself observable.
+                for (patch, seconds) in [(on, 0.003), (off, 0.001), (on, 0.1), (off, 0.1)] {
+                    fx.set_parameters(patch);
+                    for _ in 0..(seconds * sr) as usize {
+                        let y = fx.process(input, false);
+                        for ch in 0..2 {
+                            assert!(
+                                (y[ch] - previous[ch]).abs() < 0.025,
+                                "sr={sr} {patch:?} {previous:?} -> {y:?}"
+                            );
+                        }
+                        previous = y;
+                    }
+                    if seconds == 0.1 && patch == on {
+                        assert!(previous[0].abs() < 0.01);
+                    }
+                }
+                assert_eq!(previous, input);
+            }
+        }
+    }
+
+    #[test]
     fn drive_mode_transitions_are_click_free_and_bounded() {
         let sr = 48_000.0;
         let modes = [
@@ -1544,7 +1578,7 @@ mod tests {
                 assert!(align.quiet());
             }
 
-            // 2. Full Drive insert at drive=0.0, mix=0.5, tone_hz=18 kHz stays smooth without comb notches.
+            // Exercise the phase match while the saturator is engaged.
             for &freq in &[200.0_f64, 1_000.0, 4_000.0, 8_000.0, 12_000.0, 16_000.0] {
                 if freq > sr * 0.40 {
                     continue;
@@ -1552,7 +1586,7 @@ mod tests {
                 let mut drv = Drive::new(sr);
                 drv.set_parameters(DrivePatch {
                     mode: DriveMode::Tape,
-                    drive: 0.0,
+                    drive: 0.1,
                     asymmetry: 0.0,
                     tone_hz: DRIVE_MAX_TONE_HZ,
                     output_db: 0.0,
@@ -1573,7 +1607,7 @@ mod tests {
                 let gain_db = crate::dsp::lin_to_db_f64((out_sq / in_sq).sqrt());
                 assert!(
                     gain_db > -2.0 && gain_db < 0.2,
-                    "sr={sr} freq={freq:.0} Hz: parallel Drive(drive=0, mix=0.5) combed to {gain_db:+.2} dB"
+                    "sr={sr} freq={freq:.0} Hz: parallel Drive(drive=0.1, mix=0.5) combed to {gain_db:+.2} dB"
                 );
             }
         }

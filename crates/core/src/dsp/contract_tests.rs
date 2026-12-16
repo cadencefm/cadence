@@ -458,6 +458,113 @@ fn stereo_stimulus(frames: usize, sr: f64, amp: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// An impulse exposes phase shift and tails even when a steady-state meter
+/// reads exactly unity. A lookahead device must keep its declared delay.
+fn assert_transparent(effect: &mut impl StereoEffect, bypassed: bool, label: &str) {
+    let latency = effect.latency_frames();
+    let mut input = vec![[0.0; 2]; latency + 257];
+    input[0] = [1.5, -0.75];
+    input[40] = [-0.125, 1.125];
+    input[41] = [0.375, -0.25];
+    let mut output = input.clone();
+    for block in output.chunks_mut(17) {
+        effect.process_block(block, bypassed);
+    }
+    for (i, actual) in output.iter().enumerate() {
+        let expected = i.checked_sub(latency).map_or([0.0; 2], |k| input[k]);
+        assert_eq!(
+            *actual, expected,
+            "{label} at frame {i}, declared latency {latency}"
+        );
+    }
+}
+
+#[test]
+fn bypass_keeps_the_declared_latency_from_the_first_frame() {
+    for sr in CONTRACT_SAMPLE_RATES {
+        for case in all_effect_cases() {
+            let mut fx = case.build(sr);
+            fx.apply(case.preset_a, 0.0);
+            assert_transparent(&mut fx, true, &case.name);
+        }
+    }
+}
+
+#[test]
+fn drive_neutral_and_bypass_are_transparent_after_a_parameter_ride() {
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        for mode in DriveMode::ALL {
+            let hot = DrivePatch {
+                mode,
+                drive: 0.82,
+                asymmetry: -0.75,
+                tone_hz: DRIVE_MIN_TONE_HZ,
+                mix: 1.0,
+                output_db: 0.0,
+            };
+            for (patch, bypassed) in [
+                (DrivePatch { drive: 0.0, ..hot }, false),
+                (
+                    DrivePatch {
+                        mix: math::LIN_FLOOR_F32,
+                        output_db: 6.0,
+                        ..hot
+                    },
+                    false,
+                ),
+                (hot, true),
+            ] {
+                let mut fx = Drive::new(sr);
+                fx.set_parameters(hot);
+                for _ in 0..128 {
+                    fx.process([0.6, -0.3], false);
+                }
+                fx.set_parameters(patch);
+                for _ in 0..(sr * 0.08) as usize {
+                    fx.process([0.6, -0.3], bypassed);
+                }
+                assert!(fx.is_quiet(bypassed), "{patch:?}");
+                assert_transparent(&mut fx, bypassed, "settled Drive");
+                fx.set_parameters(hot);
+                for _ in 0..128 {
+                    assert_eq!(fx.process([0.0; 2], false), [0.0; 2], "stale Drive tail");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn drive_wakes_at_the_same_point_in_a_fade_as_continuous_processing() {
+    for sr in CONTRACT_SAMPLE_RATES {
+        let on = DrivePatch::default();
+        let off = DrivePatch { drive: 0.0, ..on };
+        let mut a = Drive::new(sr);
+        let mut b = Drive::new(sr);
+        for (patch, n) in [(off, 32), (on, 11), (off, 19), (on, 2048), (off, 4096)] {
+            for fx in [&mut a, &mut b] {
+                fx.set_parameters(patch);
+                assert!(fx.is_quiet(false));
+            }
+            for _ in 0..n {
+                a.process([0.0; 2], false);
+            }
+            b.advance_silent_frames(n, false);
+        }
+        assert_transparent(&mut b, false, "sleeping Drive");
+        for fx in [&mut a, &mut b] {
+            fx.set_parameters(on);
+        }
+        for _ in 0..(sr as usize / 8) {
+            a.process([0.0; 2], false);
+        }
+        b.advance_silent_frames(sr as usize / 8, false);
+        for frame in stereo_stimulus(161, sr, 0.7) {
+            assert_eq!(a.process(frame, false), b.process(frame, false));
+        }
+    }
+}
+
 fn step_clock(frame: usize, sr: f64, bpm: f64) -> f64 {
     frame as f64 * bpm / (15.0 * sr)
 }

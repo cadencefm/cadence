@@ -602,14 +602,21 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         .collect();
 
     let high_hz = freq_high_hz(sr);
-    let tone_curve_db = sample_tpt_lpf_db(patch.tone_hz, sr);
+    let (tone_curve_db, tone_label) = if patch.uses_drive_circuit(0.0) {
+        (
+            sample_tpt_lpf_db(patch.tone_hz, sr),
+            format_hz(patch.tone_hz),
+        )
+    } else {
+        (vec![0.0; TONE_CURVE_POINTS], "off".to_owned())
+    };
     let tone_norm = log_to_norm(patch.tone_hz, FREQ_MIN_HZ, high_hz);
     let summary = if patch.asymmetry.abs() >= 0.005 {
         format!(
             "Drive {:.0}% · Asym {:+.0}% · Tone {} · Out {:+.1} dB · Mix {:.0}%",
             patch.drive * 100.0,
             patch.asymmetry * 100.0,
-            format_hz(patch.tone_hz),
+            tone_label,
             patch.output_db,
             patch.mix * 100.0
         )
@@ -617,14 +624,14 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         format!(
             "Drive {:.0}% · Tone {} · Out {:+.1} dB · Mix {:.0}%",
             patch.drive * 100.0,
-            format_hz(patch.tone_hz),
+            tone_label,
             patch.output_db,
             patch.mix * 100.0
         )
     };
     let tone_summary = format!(
         "{} · {:+.1}dB · {:.0}%",
-        format_hz(patch.tone_hz),
+        tone_label,
         patch.output_db,
         patch.mix * 100.0
     );
@@ -1396,7 +1403,7 @@ mod tests {
             other => panic!("expected Limiter visual, got {other:?}"),
         }
 
-        // 5. Drive zero-pop identity at drive == 0.0 across ALL modes & exact TptOnePoleLpf tone curve parity.
+        // A neutral Drive has a flat tone response. An active one shows its wet filter.
         for mode in DriveMode::ALL {
             let zero_drive = DrivePatch {
                 mode,
@@ -1421,6 +1428,25 @@ mod tests {
                             "Drive {mode:?} at drive=0.0 must be exact identity y==x, got x={x} y={y}"
                         );
                     }
+                    assert!(tone_curve_db.iter().all(|&db| db == 0.0));
+                    let active = DrivePatch {
+                        drive: 0.5,
+                        ..zero_drive
+                    };
+                    let EffectVisualView::Drive { tone_curve_db, .. } =
+                        build_drive_visual(&active, sr)
+                    else {
+                        panic!("Expected Drive")
+                    };
+                    let dry = DrivePatch { mix: 0.0, ..active };
+                    let EffectVisualView::Drive {
+                        tone_curve_db: dry_curve,
+                        ..
+                    } = build_drive_visual(&dry, sr)
+                    else {
+                        panic!("Expected Drive")
+                    };
+                    assert!(dry_curve.iter().all(|&db| db == 0.0));
                     for (i, &db) in tone_curve_db.iter().enumerate() {
                         let xn = i as f32 / (TONE_CURVE_POINTS - 1) as f32;
                         let f = norm_to_log(xn, FREQ_MIN_HZ, freq_high_hz);

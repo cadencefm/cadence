@@ -43,7 +43,7 @@ To make a bass part move around the kick, choose **Add Sidechain Duck**. Pick th
 | **Filter** | Cutoff, resonance and an optional rhythmic envelope. Try it on a return for changing echoes. |
 | **Compressor** | Shape the attack and sustain of a group. Compare at equal loudness. |
 | **Limiter** | Catch short peaks. Check the gain-reduction meter and listen for flattening transients. |
-| **Drive** | Tape, hard clipping or folding for different harmonic colors. |
+| **Drive** | Tape, hard clipping or folding. Set Drive to zero to hear just the output trim blended by Mix. Set Mix to zero for the original signal. Tone is off at either zero setting. |
 | **Chorus** | Stereo movement controlled by rate, depth, width and mix. |
 | **Delay** | Tempo-related repeats, stereo or ping-pong motion and feedback. |
 | **Reverb** | Size, decay and damping for a shared space. |

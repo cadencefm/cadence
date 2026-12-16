@@ -13,7 +13,6 @@ mod sampler;
 mod vca;
 mod vco;
 
-pub(super) use drive::DriveNode;
 pub(super) use env::EnvNode;
 pub(super) use filter::FilterNode;
 pub(super) use lfo::LfoNode;
@@ -28,6 +27,7 @@ pub(super) use vco::VcoNode;
 use super::{ModuleParams, VoiceLockKey};
 use cadence_core::dsp::{
     midi_to_hz, sanitize_clamp_f64, semitones_to_ratio_f64, stereo_mid_f64, ModalResonator,
+    VoiceDrive,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking};
 use cadence_core::runtime::SampleBank;
@@ -251,7 +251,7 @@ pub(super) enum ModuleNode {
     Lfo(LfoNode),
     Filter(FilterNode),
     Vca(VcaNode),
-    Drive(DriveNode),
+    Drive(VoiceDrive),
     LoFi(LoFiNode),
     Resonator(ResonatorNode),
     Out(OutNode),
@@ -293,7 +293,7 @@ impl ModuleNode {
             ModuleKind::Lfo(m) => Self::Lfo(LfoNode::new(*m)),
             ModuleKind::Filter(m) => Self::Filter(FilterNode::new(*m, sample_rate)),
             ModuleKind::Vca(m) => Self::Vca(VcaNode::new(*m)),
-            ModuleKind::Drive(m) => Self::Drive(DriveNode::new(*m, sample_rate)),
+            ModuleKind::Drive(m) => Self::Drive(VoiceDrive::new(*m, sample_rate)),
             ModuleKind::LoFi(m) => Self::LoFi(LoFiNode::new(*m, sample_rate)),
             ModuleKind::Resonator(m) => Self::Resonator(ResonatorNode::new(*m)),
             ModuleKind::Out(m) => Self::Out(OutNode::new(*m, sample_rate)),
@@ -312,7 +312,7 @@ impl ModuleNode {
             (Self::Lfo(n), ModuleKind::Lfo(m)) => n.target = *m,
             (Self::Filter(n), ModuleKind::Filter(m)) => n.target = *m,
             (Self::Vca(n), ModuleKind::Vca(m)) => n.target = *m,
-            (Self::Drive(n), ModuleKind::Drive(m)) => n.target = *m,
+            (Self::Drive(n), ModuleKind::Drive(m)) => n.set_target(*m),
             (Self::LoFi(n), ModuleKind::LoFi(m)) => n.target = *m,
             (Self::Resonator(n), ModuleKind::Resonator(m)) => n.target = *m,
             (Self::Out(n), ModuleKind::Out(m)) => n.target = *m,
