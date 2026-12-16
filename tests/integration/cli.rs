@@ -38,6 +38,7 @@ fn cadence(directory: &Path) -> Command {
         .current_dir(directory)
         .env("HOME", directory)
         .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("CADENCE_CONFIG_PATH")
         .env_remove("CADENCE_CTL_SOCK")
         .stdin(Stdio::null());
     command
