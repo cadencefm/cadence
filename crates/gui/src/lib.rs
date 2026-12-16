@@ -413,7 +413,7 @@ impl WindowGpu {
         &mut self,
         frame: &cadence_app::view::FrameView,
         pointer: Option<(&mut PointerController, &mut App)>,
-    ) -> Theme {
+    ) -> (Theme, bool) {
         let (logical_w, logical_h, scale) = self.viewport_info();
         let (bloom_t, animating) = self
             .radial_bloom
@@ -437,7 +437,7 @@ impl WindowGpu {
         frame: &cadence_app::view::FrameView,
         pointer: Option<(&mut PointerController, &mut App)>,
     ) -> SurfacePresentResult {
-        let active_theme = self.populate_live_display_list(frame, pointer);
+        let (active_theme, hover_changed) = self.populate_live_display_list(frame, pointer);
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(surface_tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(surface_tex) => {
@@ -457,7 +457,7 @@ impl WindowGpu {
                 self.queue.present(surface_tex);
                 match render_err {
                     Some(err) => SurfacePresentResult::RenderError(err),
-                    None => SurfacePresentResult::Presented,
+                    None => SurfacePresentResult::Presented { hover_changed },
                 }
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -575,7 +575,7 @@ impl WindowGpu {
 }
 
 enum SurfacePresentResult {
-    Presented,
+    Presented { hover_changed: bool },
     Reconfigured,
     Occluded,
     ValidationError,
@@ -590,7 +590,7 @@ fn populate_live_scene(
     scale: f32,
     bloom_t: f32,
     pointer: Option<(&mut PointerController, &mut App)>,
-) -> Theme {
+) -> (Theme, bool) {
     let base_theme = Theme::from_id(frame.chrome.theme);
     let scaled_theme = populate_display_list_animated(
         dl,
@@ -601,11 +601,12 @@ fn populate_live_scene(
         bloom_t,
         &base_theme,
     );
-    if let Some((ptr, app)) = pointer {
-        ptr.sync_hover_with_app(app, frame, dl.hits());
+    let hover_changed = pointer.is_some_and(|(ptr, app)| {
+        let changed = ptr.sync_hover_with_app(app, frame, dl.hits());
         ptr.draw_pointer_overlays(dl, &scaled_theme);
-    }
-    scaled_theme
+        changed
+    });
+    (scaled_theme, hover_changed)
 }
 
 impl FrameCapture for WindowGpu {
@@ -918,8 +919,11 @@ impl GuiApp<'_> {
             let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
             if let Some(gpu) = &mut self.gpu {
                 let _ = gpu.populate_live_display_list(&frame_view, None);
-                self.pointer
-                    .sync_hover_with_app(self.app, &frame_view, gpu.display_list.hits());
+                self.redraw_needed |= self.pointer.sync_hover_with_app(
+                    self.app,
+                    &frame_view,
+                    gpu.display_list.hits(),
+                );
             }
             self.last_frame = Some(frame_view);
         }
@@ -1489,10 +1493,14 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
 
                 let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
+                self.redraw_needed = false;
                 if let Some(gpu) = &mut self.gpu {
                     match gpu.render_with_pointer(&frame_view, Some((&mut self.pointer, self.app)))
                     {
-                        SurfacePresentResult::Presented => {
+                        SurfacePresentResult::Presented { hover_changed } => {
+                            // Hit testing follows projection. A stationary pointer can
+                            // acquire a new target while the transport is stopped.
+                            self.redraw_needed = hover_changed;
                             self.surface_occluded = false;
                             self.next_surface_probe = None;
                         }
@@ -1515,7 +1523,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 self.cached_snapshot = Some(snapshot);
                 self.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
                 self.next_frame_at = Some(Instant::now() + ACTIVE_FRAME_INTERVAL);
-                self.redraw_needed = false;
             }
             _ => {}
         }
@@ -1852,7 +1859,7 @@ mod tests {
         let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);
         let mut ptr = PointerController::new();
 
-        let scaled_theme = populate_live_scene(
+        let (scaled_theme, _) = populate_live_scene(
             &mut dl,
             &frame,
             viewport.w,
@@ -1916,7 +1923,7 @@ mod tests {
             dl.hits(),
         );
 
-        let scaled_theme2 = populate_live_scene(
+        let (scaled_theme2, _) = populate_live_scene(
             &mut dl,
             &frame,
             viewport.w,

@@ -922,14 +922,16 @@ impl PointerController {
             return self.hovered.take().is_some() || changed;
         }
         changed |= self.sync_hover(hits);
-        match self.cursor_pos {
-            Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
-                let ctx = build_hovered_context(pos, self.hovered, frame, hits);
-                app.set_hovered_context(Some(ctx));
-            }
-            _ => app.set_hovered_context(None),
-        }
+        changed |= self.update_context(app, frame, hits);
         changed
+    }
+
+    fn update_context(&self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
+        let context = self
+            .cursor_pos
+            .filter(|[x, y]| x.is_finite() && y.is_finite())
+            .map(|pos| build_hovered_context(pos, self.hovered, frame, hits));
+        app.set_hovered_context(context)
     }
 
     pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
@@ -1273,10 +1275,10 @@ impl PointerController {
                     .take()
                     .is_some_and(|h| should_highlight_hover(h.target));
                 self.cursor_pos = None;
-                app.set_hovered_context(None);
+                let changed = app.set_hovered_context(None);
                 PointerResult {
                     outcome: Outcome::default(),
-                    redraw: had_hover,
+                    redraw: had_hover || changed,
                     cursor: self.current_cursor(frame),
                     radial: None,
                     hovered: None,
@@ -1309,13 +1311,8 @@ impl PointerController {
                     let cleared = self.hovered.take().is_some();
                     return self.idle_result(frame, cleared);
                 }
-                let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
-                    [x, y],
-                    self.hovered,
-                    frame,
-                    hits,
-                )));
+                let mut hover_changed = self.update_hover(x, y, hits);
+                hover_changed |= self.update_context(app, frame, hits);
 
                 if self.right_ray.is_some() {
                     return self.handle_right_ray_move(x, y, app, frame, hits);
@@ -1374,13 +1371,8 @@ impl PointerController {
                     return self.idle_result(frame, false);
                 }
                 self.cursor_pos = Some([x, y]);
-                let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
-                    [x, y],
-                    self.hovered,
-                    frame,
-                    hits,
-                )));
+                let mut hover_changed = self.update_hover(x, y, hits);
+                hover_changed |= self.update_context(app, frame, hits);
                 match button {
                     PointerButtonKind::Left => {
                         self.handle_left_down(now, x, y, mods, hover_changed, app, frame, hits)
@@ -1400,13 +1392,8 @@ impl PointerController {
                     return self.idle_result(frame, cancelled);
                 }
                 self.cursor_pos = Some([x, y]);
-                let hover_changed = self.update_hover(x, y, hits);
-                app.set_hovered_context(Some(build_hovered_context(
-                    [x, y],
-                    self.hovered,
-                    frame,
-                    hits,
-                )));
+                let mut hover_changed = self.update_hover(x, y, hits);
+                hover_changed |= self.update_context(app, frame, hits);
                 match button {
                     PointerButtonKind::Left => {
                         self.handle_left_up(now, x, y, mods, hover_changed, app, frame, hits)

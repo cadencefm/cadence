@@ -18,6 +18,7 @@ impl PartialEq for Buffer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Subject {
+    Mixer(crate::generation::Generation),
     Graph {
         mode: GraphMode,
         document: crate::generation::Generation,
@@ -46,7 +47,14 @@ pub struct LensSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoverItem {
-    GraphNode { col: usize, row: usize },
+    Mixer {
+        rack: RackRef,
+        slot: Option<MixerSlot>,
+    },
+    GraphNode {
+        col: usize,
+        row: usize,
+    },
     SignalCable(usize),
     SampleSlice(usize),
     SampleFrame(usize),
@@ -61,12 +69,38 @@ pub struct LensHover {
 }
 
 impl LensHover {
+    pub(crate) fn mixer(&self) -> Option<(RackRef, Option<MixerSlot>)> {
+        match (&self.source.subject, self.item) {
+            (Subject::Mixer(_), HoverItem::Mixer { rack, slot }) => Some((rack, slot)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current_mixer(
+        &self,
+        app: &App,
+        tile: TileId,
+    ) -> Option<(RackRef, Option<MixerSlot>)> {
+        if self.source.tile != tile || !self.source.is_current(app) {
+            return None;
+        }
+        self.mixer()
+    }
+
     pub(crate) fn reveal(self, app: &mut App, tile: Option<TileId>) -> Option<()> {
         if tile != Some(self.source.tile) || !self.source.is_current(app) {
             return None;
         }
         app.focus_tile(self.source.tile);
         match (self.source.subject, self.item) {
+            (Subject::Mixer(_), HoverItem::Mixer { rack, slot }) => {
+                if !app.workspace.select_mixer_strip(app.doc.project(), rack) {
+                    return None;
+                }
+                if let Some(slot) = slot {
+                    app.set_mixer_slot(slot);
+                }
+            }
             (Subject::Graph { mode, .. }, HoverItem::GraphNode { col, row }) => {
                 app.workspace.pick_graph_node(
                     app.doc.project(),
@@ -133,6 +167,7 @@ impl FrameView {
 impl LensSource {
     pub(crate) fn project(app: &App, tile: TileId, view: &DeckView) -> Option<Self> {
         let subject = match view {
+            DeckView::Mixer(_) => Subject::Mixer(app.doc.generation()),
             DeckView::Graph(_) | DeckView::Composition(_) => Subject::Graph {
                 mode: if matches!(view, DeckView::Graph(_)) {
                     GraphMode::Signal
@@ -224,6 +259,10 @@ impl LensSource {
     fn has_subject(&self, app: &App) -> bool {
         let tile = Some(self.tile);
         match &self.subject {
+            Subject::Mixer(document) => {
+                app.doc.generation() == *document
+                    && app.workspace.lens_at(DeckKind::Mixer, tile).is_some()
+            }
             Subject::Graph { mode, document } => {
                 app.doc.generation() == *document
                     && app

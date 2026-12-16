@@ -120,6 +120,8 @@ For an exact-length part, a particular existing rack or a custom start and phase
 
 In **Studio**, the object under the pointer gets first choice of a command. Move the pointer away from an unrelated control if you mean to use the focused selection. Common actions include `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` for reset, and `R` for rename or properties. `D` duplicates where supported and `X` removes the targeted item. A context menu shows the actions that make sense for the target.
 
+Try this while a phrase plays. Switch to **Mix** with `Z` → `D` → `3` and focus the Score with `1`. Point at a different Mixer strip and press `W` twice to hear the part drop out and return. The Mixer header names the target and the available shortcuts. Your Score selection stays put. Move straight back to the phrase to continue editing. A lens key such as `1` takes priority over a parked pointer until you move it again.
+
 Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset. Use `Cmd/Ctrl+Z` to undo and `Cmd/Ctrl+Shift+Z` to redo. `Esc` unwinds the current interaction. For a performance keyboard, toggle **Jam** with `Cmd/Ctrl+J`.
 
 ## Save and share

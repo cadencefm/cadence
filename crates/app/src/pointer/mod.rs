@@ -79,10 +79,6 @@ pub enum HoveredEntity {
         rack: RackRef,
         device_id: Id,
     },
-    MixerRack {
-        rack: RackRef,
-        slot: Option<MixerSlot>,
-    },
     BankSection {
         index: usize,
     },

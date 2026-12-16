@@ -1,7 +1,8 @@
 //! Cursor-follow policy for workspace views. Explicit navigation re-engages only
 //! the viewport it moves; scrolling other views leaves their panned windows intact.
 use super::{Selection, Workspace};
-use crate::pointer::HoveredContext;
+use crate::layout::{DeckKind, TileId};
+use crate::pointer::{HoveredContext, HoveredEntity};
 
 /// Hovered musical context and the latch that blocks incidental cross-tile
 /// retargeting until the pointer moves after a keyboard focus change.
@@ -66,11 +67,18 @@ impl Workspace {
         self.hover.suppressed_until_move
     }
 
-    pub(crate) fn set_hover(&mut self, hovered: Option<HoveredContext>) {
+    pub(crate) fn set_hover(&mut self, hovered: Option<HoveredContext>) -> bool {
+        // Rendered Mixer hints follow the target, even on unhighlighted chrome.
+        fn mixer_target(ctx: &HoveredContext) -> Option<(Option<TileId>, Option<&HoveredEntity>)> {
+            (ctx.deck == Some(DeckKind::Mixer)).then_some((ctx.tile, ctx.entity.as_ref()))
+        }
+        let changed = self.hover.context.as_ref().and_then(mixer_target)
+            != hovered.as_ref().and_then(mixer_target);
         if hovered.is_some() {
             self.hover.suppressed_until_move = false;
         }
         self.hover.context = hovered;
+        changed
     }
 
     pub(crate) fn allow_hover(&mut self) {

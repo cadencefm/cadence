@@ -8,6 +8,9 @@
 #[path = "pointer_hit_dispatch/lens_sources.rs"]
 mod lens_sources;
 
+#[path = "pointer_hit_dispatch/mixer_shortcuts.rs"]
+mod mixer_shortcuts;
+
 #[path = "pointer_hit_dispatch/sample_markers.rs"]
 mod sample_markers;
 

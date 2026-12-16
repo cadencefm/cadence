@@ -412,8 +412,11 @@ impl App {
             Some(HoveredEntity::Effect { device_id, .. }) => {
                 ctx.entity = Some(EntityRef::Effect(device_id));
             }
-            Some(HoveredEntity::MixerRack { rack, .. }) => {
-                ctx.entity = Some(EntityRef::Rack(rack));
+            Some(HoveredEntity::Lens(hit)) => {
+                ctx.entity = hov
+                    .tile
+                    .and_then(|tile| hit.current_mixer(self, tile))
+                    .map(|(rack, _)| EntityRef::Rack(rack));
             }
             Some(HoveredEntity::MacroSlot { index, .. }) => {
                 ctx.entity = Some(EntityRef::Macro(index));

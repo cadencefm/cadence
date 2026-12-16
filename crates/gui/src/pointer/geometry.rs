@@ -330,10 +330,10 @@ pub(super) fn resolve_tile_at(
     None
 }
 
-pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) -> DeckKind {
+fn deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) -> Option<DeckKind> {
     for entry in hits.hit_test_all(x, y) {
         if let Some(kind) = deck_kind_for_target(entry.target) {
-            return kind;
+            return Some(kind);
         }
         if let HitTarget::Chrome(
             ChromeHit::TileHeader(tile)
@@ -345,15 +345,21 @@ pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) 
         ) = entry.target
         {
             if let Some(slot) = frame.decks.iter().find(|d| d.id == tile) {
-                return slot.kind;
+                return Some(slot.kind);
             }
         }
     }
-    frame
-        .decks
-        .iter()
-        .find(|d| d.focused)
-        .map_or(DeckKind::Arrange, |d| d.kind)
+    None
+}
+
+pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) -> DeckKind {
+    deck_at(x, y, frame, hits).unwrap_or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .map_or(DeckKind::Arrange, |d| d.kind)
+    })
 }
 
 /// A hit in a specific tile can only resolve against that tile.
@@ -990,7 +996,7 @@ pub(super) fn build_hovered_context(
     use cadence_app::pointer::{HoverItem, HoveredContext, HoveredEntity};
 
     let tile = hover.and_then(|h| resolve_tile_at(pos[0], pos[1], h.target, frame, hits));
-    let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
+    let deck = deck_at(pos[0], pos[1], frame, hits);
     let param = hover.and_then(|h| primary_param_for_hit_for_tile(h.target, tile, frame));
     let radial_target = hover.and_then(|h| {
         super::click::radial_target_for_hit_with_param(h.target, h.bounds, pos, tile, param, frame)
@@ -1185,23 +1191,19 @@ pub(super) fn build_hovered_context(
                 device_id: fx.id,
             })
         }),
-        HitTarget::Mixer(mix_hit) => match mix_hit {
-            MixerHit::Strip(rack) | MixerHit::Mute(rack) | MixerHit::Solo(rack) => {
-                Some(HoveredEntity::MixerRack { rack, slot: None })
+        HitTarget::Mixer(hit) => {
+            let (rack, slot) = match hit {
+                MixerHit::Strip(rack) | MixerHit::Mute(rack) | MixerHit::Solo(rack) => (rack, None),
+                MixerHit::Fader(rack) => (rack, Some(MixerSlot::Fader)),
+                MixerHit::Pan(rack) => (rack, Some(MixerSlot::Pan)),
+                MixerHit::DetailRow { rack, slot } => (rack, Some(slot)),
+            };
+            let tile = tile?;
+            if !hits.lens_matches(frame, tile) {
+                return None;
             }
-            MixerHit::Fader(rack) => Some(HoveredEntity::MixerRack {
-                rack,
-                slot: Some(MixerSlot::Fader),
-            }),
-            MixerHit::Pan(rack) => Some(HoveredEntity::MixerRack {
-                rack,
-                slot: Some(MixerSlot::Pan),
-            }),
-            MixerHit::DetailRow { rack, slot } => Some(HoveredEntity::MixerRack {
-                rack,
-                slot: Some(slot),
-            }),
-        },
+            frame.lens_hover(tile, HoverItem::Mixer { rack, slot })
+        }
         HitTarget::Sample(SampleHit::SliceFlag(index)) => {
             frame.lens_hover(tile?, HoverItem::SampleSlice(index))
         }
@@ -1275,7 +1277,7 @@ pub(super) fn build_hovered_context(
     HoveredContext {
         cursor_pos: pos,
         tile,
-        deck: Some(deck),
+        deck,
         entity,
         param,
         radial_target,
