@@ -221,6 +221,7 @@ fn script_save_load_and_output_round_trip_the_edited_score() {
             json!({"action":{"op":"save","path":checkpoint}}),
             json!({"action":{"op":"edit","edit":{"op":"set_tempo","bpm":99.0}}}),
             json!({"action":{"op":"load","path":checkpoint}}),
+            json!({"expected_revision":3,"keys":["y"]}),
             json!({"expected_revision":4,"action":{"op":"get_state"}}),
         ],
     );
@@ -235,15 +236,114 @@ fn script_save_load_and_output_round_trip_the_edited_score() {
         .unwrap();
     assert_success(&output);
     let lines = responses(&output);
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 7);
     assert!(lines.iter().all(|line| line["ok"] == true));
-    assert_eq!(lines[5]["revision"], 4);
+    assert_eq!(lines[4]["mode"], "CONFIRM");
+    assert_eq!(lines[4]["revision"], 3);
+    assert_eq!(lines[4]["bpm"], 99.0);
+    assert_eq!(lines[6]["revision"], 4);
     let mut expected = exported_demo();
     expected.bpm = cadence_core::domain::Bpm::new(132.0).unwrap();
     expected.title = cadence_core::domain::SongName::parse("Retained relationships").unwrap();
     assert_eq!(load_project(&checkpoint).unwrap(), expected);
     assert_eq!(load_project(&final_score).unwrap(), expected);
     assert_eq!(load_project(&original).unwrap(), exported_demo());
+}
+
+#[test]
+fn pending_load_cannot_save_the_current_song_over_the_destination() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.json");
+    let destination = dir.path().join("destination.json");
+    let script = dir.path().join("session.jsonl");
+    save(&Project::demo(), &source);
+    save(&Project::empty(), &destination);
+    let bytes =
+        || cadence_core::store::read_bounded(&destination, cadence_app::MAX_PROJECT_BYTES).unwrap();
+    let before = bytes();
+    for mode in ["--script", "--key-script"] {
+        for edit_first in [false, true] {
+            let mut requests = vec![
+                json!({"action":{"op":"set_tempo","bpm":131.0}}),
+                json!({"action":{"op":"load","path":destination}}),
+            ];
+            if edit_first {
+                requests.push(json!({"action":{"op":"set_tempo","bpm":142.0}}));
+            }
+            requests.push(json!({"action":{"op":"save","path":destination}}));
+            requests.push(json!({"action":{"op":"get_state"}}));
+            write_script(&script, &requests);
+            let output = example_command(dir.path())
+                .arg("--project")
+                .arg(&source)
+                .arg(mode)
+                .arg(&script)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert_eq!(bytes(), before);
+            if mode == "--script" {
+                let rows = responses(&output);
+                assert_eq!(rows[1]["mode"], "CONFIRM");
+                for row in &rows[2..rows.len() - 1] {
+                    assert_eq!(row["ok"], false);
+                    assert!(row["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("pending project replacement"));
+                }
+                let state = rows.last().unwrap();
+                assert_eq!(state["ok"], true);
+                assert_eq!(state["bpm"], 131.0);
+                assert_eq!(state["revision"], 1);
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("pending project replacement")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_output_waits_for_the_project_choice() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let target = dir.path().join("result.json");
+    let tempo = json!({"action":{"op":"set_tempo","bpm":129.0}});
+    let new = json!({"action":{"op":"new","title":"Next"}});
+    let run = |mode| {
+        example_command(dir.path())
+            .arg(mode)
+            .arg(&path)
+            .arg("--output")
+            .arg(&target)
+            .output()
+            .unwrap()
+    };
+    for mode in ["--script", "--key-script"] {
+        write_script(&path, &[tempo.clone(), new.clone()]);
+        let pending = run(mode);
+        assert!(!pending.status.success());
+        assert!(String::from_utf8_lossy(&pending.stderr).contains("awaits confirmation"));
+        assert!(!target.exists());
+    }
+    write_script(
+        &path,
+        &[
+            new.clone(),
+            tempo.clone(),
+            new.clone(),
+            json!({"keys":["Enter"]}),
+        ],
+    );
+    let save_as = run("--key-script");
+    assert!(!save_as.status.success());
+    assert!(String::from_utf8_lossy(&save_as.stderr).contains("awaits confirmation"));
+    assert!(!target.exists());
+    write_script(&path, &[tempo, new, json!({"keys":["y"]})]);
+    assert_success(&run("--key-script"));
+    assert_eq!(load_project(&target).unwrap().title.as_str(), "Next");
 }
 
 #[test]
@@ -1827,4 +1927,47 @@ fn canonical_examples_pass_check_without_control_warnings_and_match_build_script
             "{slug} must have zero control_warnings"
         );
     }
+}
+
+#[test]
+fn launch_quick_save_only_replaces_the_open_native_project() {
+    let dir = tempdir().unwrap();
+    let native = dir.path().join("cadence-project.json");
+    let original = Project::empty();
+    save(&original, &native);
+    let script = dir.path().join("save-on-quit.jsonl");
+    write_script(
+        &script,
+        &[
+            json!({"action":{"op":"set_tempo","bpm":137.0}}),
+            json!({"keys":["Ctrl+q","Enter"]}),
+            json!({"keys":["Esc"]}),
+        ],
+    );
+    for args in [vec![], vec!["--empty"]] {
+        let output = cadence(dir.path())
+            .args(args)
+            .args(["--sample-roots-only", "--script"])
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let replies = responses(&output);
+        assert_eq!(replies[1]["quit"], false);
+        assert_eq!(replies[1]["mode"], "FILES");
+        assert_eq!(replies[2]["bpm"], 137.0);
+        assert_eq!(load_project(&native).unwrap(), original);
+    }
+    let output = cadence(dir.path())
+        .args(["--sample-roots-only", "--project"])
+        .arg(&native)
+        .arg("--script")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    let replies = responses(&output);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1]["quit"], true);
+    assert_eq!(load_project(&native).unwrap().bpm.as_f64(), 137.0);
 }

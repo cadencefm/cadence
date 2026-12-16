@@ -1438,6 +1438,7 @@ mod tests {
         app.press_keys(["2", "c"]).unwrap();
         assert!(app.workspace.bloom().active());
         app.apply(Action::New { title: None }).unwrap();
+        assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
         assert!(!app.workspace.bloom().active());
     }
 }

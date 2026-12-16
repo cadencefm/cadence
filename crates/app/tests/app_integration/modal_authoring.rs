@@ -650,6 +650,7 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
         title: Some("Fresh".into()),
     })
     .unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!(!a.is_value_input());
     assert!(!a.is_authoring());
     assert_eq!(a.mode_name(), "STUDIO");
@@ -662,6 +663,7 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
     .unwrap();
     assert!(a.is_authoring());
     a.apply(Action::New { title: None }).unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!(!a.is_authoring());
     assert_eq!(a.mode_name(), "STUDIO");
 }

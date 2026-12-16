@@ -89,30 +89,6 @@ impl App {
         })
     }
 
-    /// Guard destructive project load / external song import behind unsaved-changes confirmation.
-    /// Leaves FileHub open and intact if loading fails.
-    pub(super) fn load_or_confirm_project(
-        &mut self,
-        path: PathBuf,
-        is_external_import: bool,
-    ) -> Result<Outcome> {
-        if self.dirty() {
-            self.open_confirm_overlay(if is_external_import {
-                ConfirmAction::ImportExternal(path)
-            } else {
-                ConfirmAction::Open(path)
-            });
-            return Ok(Outcome::default());
-        }
-        let out = if is_external_import {
-            self.apply_import_external(path)?
-        } else {
-            self.apply_load(path)?
-        };
-        self.overlays.take_file_hub();
-        Ok(out)
-    }
-
     /// Save the active MIDI profile (including user-learned bindings) to `path` and persist its path in `UserConfig`.
     pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
         let mut prof = self.active_midi_profile();
@@ -167,7 +143,7 @@ impl App {
     /// Route an arbitrary `.json` file opened from the Open tab or Finder dialog:
     /// detects `RackPreset` and `MidiProfile` JSON cleanly instead of sending them
     /// to the Cadence project loader, and surfaces parse errors directly for explicit
-    /// `.preset.json` / `.midi.json` files without triggering `ConfirmAction::Open`.
+    /// `.preset.json` / `.midi.json` files without prompting for project replacement.
     pub(super) fn open_file_hub_json(&mut self, path: PathBuf) -> Result<Outcome> {
         self.import_file_hub_asset(&path, true)
     }
@@ -197,6 +173,41 @@ impl App {
         })
     }
 
+    /// Only a successful project save in the originating sheet can resume
+    /// its confirmation. A host save or another sheet cannot accept it.
+    fn save_hub_project(
+        &mut self,
+        path: PathBuf,
+        dispatch: Option<&mut FileHubState>,
+    ) -> Result<Outcome> {
+        let mut out = self.apply_save(path)?;
+        let mut frame = self.overlays.take_file_hub();
+        let hub = dispatch.or(frame.as_deref_mut());
+        if let Some(action) = hub.and_then(|hub| hub.after_save.take()) {
+            out.merge(self.execute_confirmed_action(action)?);
+        }
+        Ok(out)
+    }
+
+    fn finish_project_dialog(&mut self, request: &ProjectSaveRequest) -> Option<&mut FileHubState> {
+        let hub = self
+            .overlays
+            .file_hub_mut()
+            .filter(|hub| hub.save_dialog.as_ref() == Some(request))?;
+        hub.save_dialog = None;
+        Some(hub)
+    }
+
+    /// A dismissed native prompt cannot authorize a later save.
+    pub fn cancel_file_dialog(&mut self, req: &FileDialogRequest) {
+        if let FileDialogRequest::SaveProjectAs { request, .. } = req {
+            if self.finish_project_dialog(request).is_none() {
+                return;
+            }
+        }
+        self.set_status("File dialog cancelled");
+    }
+
     /// Handle a path selected by the user in a native OS Finder / file dialog (`rfd`).
     pub fn apply_file_dialog_result(
         &mut self,
@@ -214,29 +225,13 @@ impl App {
         path: PathBuf,
     ) -> Result<Outcome> {
         match req {
-            FileDialogRequest::OpenProject => {
-                if path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".take.jsonl"))
-                {
-                    return self.load_or_confirm_take(path);
-                }
-                if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
-                    || self.io.is_known_import_path(&path)
-                {
-                    self.load_or_confirm_project(path, true)
-                } else {
-                    self.open_file_hub_json(path)
-                }
-            }
-            FileDialogRequest::SaveProjectAs { .. } => {
-                if let Some(hub) = self.overlays.file_hub_mut() {
-                    hub.save_as_path = path.display().to_string();
-                }
-                let out = self.apply_save(path)?;
-                self.overlays.take_file_hub();
-                Ok(out)
+            FileDialogRequest::OpenProject => self.open_file_hub_json(path),
+            FileDialogRequest::SaveProjectAs { request, .. } => {
+                let hub = self
+                    .finish_project_dialog(&request)
+                    .context("Save As prompt is no longer active")?;
+                hub.save_as_path = path.display().to_string();
+                self.save_hub_project(path, None)
             }
             FileDialogRequest::SaveBundleDir => {
                 if let Some(hub) = self.overlays.file_hub_mut() {
@@ -320,15 +315,12 @@ impl App {
         if is_take_jsonl_path(path) {
             return self.load_or_confirm_take(path.to_path_buf());
         }
-        if crate::find_import_format_for_path(self.io.as_ref(), path).is_some()
-            || self.io.is_known_import_path(path)
-        {
-            return self.load_or_confirm_project(path.to_path_buf(), true);
+        if self.is_external_song(path) {
+            return self.request_project(ProjectRequest::ImportExternal(path.to_path_buf()));
         }
         // Explicit `.midi.json`, groove bank JSONs (`filter_grooves.json` / `*.grooves.json`),
         // and `.preset.json` (or files inside `presets/`) must never swallow parse errors and
-        // fall through to `load_or_confirm_project` (which would close FileHub and trigger
-        // `ConfirmAction::Open` when `dirty()`).
+        // fall through to a project replacement prompt.
         match classify_json(path) {
             FileEntryKind::MidiProfile => {
                 return self.load_file_hub_midi_profile(path);
@@ -352,11 +344,12 @@ impl App {
         match self.load_preset_from_io(path) {
             Ok(preset) => self.load_file_hub_preset(preset),
             Err(preset_err) if !allow_project_fallback => Err(preset_err),
-            Err(_) => self.load_or_confirm_project(path.to_path_buf(), false),
+            Err(_) => self.request_project(ProjectRequest::Open(path.to_path_buf())),
         }
     }
 
-    pub(crate) fn request_file_hub_dialog(&mut self, hub: &FileHubState) -> Outcome {
+    pub(crate) fn request_file_hub_dialog(&mut self, hub: &mut FileHubState) -> Outcome {
+        hub.save_dialog = None;
         let slug = slugify(&self.doc.project().title);
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
@@ -383,9 +376,14 @@ impl App {
                         .unwrap_or("live.take.jsonl")
                         .to_string(),
                 },
-                _ => FileDialogRequest::SaveProjectAs {
-                    default_name: format!("{slug}.json"),
-                },
+                _ => {
+                    let request = super::ProjectSaveRequest(Default::default());
+                    hub.save_dialog = Some(request.clone());
+                    FileDialogRequest::SaveProjectAs {
+                        default_name: format!("{slug}.json"),
+                        request,
+                    }
+                }
             },
             FileHubTab::Import => FileDialogRequest::ImportAsset,
             FileHubTab::Export => match hub.export_mode() {
@@ -420,16 +418,8 @@ impl App {
         }
         use crate::commands::FileHubSaveVerb;
         match binding.verb {
-            FileHubSaveVerb::PrevTab => {
-                hub.tab = hub.tab.cycle(-1);
-                hub.cursor = 0;
-                self.refresh_file_hub_entries(hub);
-            }
-            FileHubSaveVerb::NextTab => {
-                hub.tab = hub.tab.cycle(1);
-                hub.cursor = 0;
-                self.refresh_file_hub_entries(hub);
-            }
+            FileHubSaveVerb::PrevTab => self.switch_file_hub_tab(hub, hub.tab.cycle(-1)),
+            FileHubSaveVerb::NextTab => self.switch_file_hub_tab(hub, hub.tab.cycle(1)),
             FileHubSaveVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(ROWS - 1);
             }
@@ -447,21 +437,18 @@ impl App {
                 };
             }
             FileHubSaveVerb::RunRow => match hub.cursor {
-                0 => {
-                    let path = if self.doc.is_untitled() {
-                        PathBuf::from(&hub.save_as_path)
-                    } else {
+                0 | 1 => {
+                    let path = if hub.cursor == 0 && !self.doc.is_untitled() {
                         self.doc.save_path().clone()
+                    } else {
+                        PathBuf::from(&hub.save_as_path)
                     };
-                    let out = self.apply_save(path)?;
-                    self.overlays.take_file_hub();
-                    return Ok(out);
-                }
-                1 => {
-                    let path = PathBuf::from(&hub.save_as_path);
-                    let out = self.apply_save(path)?;
-                    self.overlays.take_file_hub();
-                    return Ok(out);
+                    ensure!(
+                        (!self.doc.is_untitled() && hub.after_save.is_none())
+                            || !self.io.exists(&path),
+                        "File already exists. Choose another path in Save Project As."
+                    );
+                    return self.save_hub_project(path, Some(hub));
                 }
                 2 => {
                     let dir = PathBuf::from(&hub.bundle_dir);

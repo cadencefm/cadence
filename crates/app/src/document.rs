@@ -45,6 +45,22 @@ pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<Pa
 use crate::live_session::{PreparedPlayback, Ride};
 use crate::workspace::Selection;
 
+/// A suggested filename locates project assets without granting Quick Save
+/// permission to replace an existing file.
+#[derive(Clone)]
+pub(super) enum DocumentPath {
+    Native(PathBuf),
+    Suggested(PathBuf),
+}
+
+impl DocumentPath {
+    pub(super) fn path(&self) -> &PathBuf {
+        match self {
+            Self::Native(path) | Self::Suggested(path) => path,
+        }
+    }
+}
+
 pub(super) struct History {
     project: Project,
     /// Saved only to restore the previous document's flags across a New/Open boundary;
@@ -53,8 +69,7 @@ pub(super) struct History {
     zone_history: ZoneHistory,
     retired: Vec<Retirement>,
     asset_base: PathBuf,
-    save_path: PathBuf,
-    untitled: bool,
+    save_path: DocumentPath,
     identity: u64,
     selection: Option<Selection>,
 }
@@ -158,8 +173,7 @@ pub struct Document {
     flags: LiveFlags,
     compiled: ScoreWindow,
     revision: u64,
-    save_path: PathBuf,
-    untitled: bool,
+    save_path: DocumentPath,
     asset_base: PathBuf,
     /// Distinguishes documents across New and Open; undo can cross them.
     identity: u64,
@@ -212,7 +226,7 @@ impl Document {
     pub(super) fn new(
         project: Project,
         mut flags: LiveFlags,
-        save_path: PathBuf,
+        save_path: DocumentPath,
         asset_base: PathBuf,
         filter_grooves_bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<Self> {
@@ -229,7 +243,6 @@ impl Document {
             compiled,
             revision: 0,
             save_path,
-            untitled: false,
             asset_base,
             identity: 0,
             identity_high_water: 0,
@@ -263,10 +276,10 @@ impl Document {
         self.revision
     }
     pub fn save_path(&self) -> &PathBuf {
-        &self.save_path
+        self.save_path.path()
     }
     pub fn is_untitled(&self) -> bool {
-        self.untitled
+        matches!(self.save_path, DocumentPath::Suggested(_))
     }
     /// The directory relative sample paths resolve against.
     pub fn asset_base(&self) -> &PathBuf {
@@ -618,7 +631,6 @@ impl Document {
         self.install_flags(prepared);
         self.asset_base = entry.asset_base;
         self.save_path = entry.save_path;
-        self.untitled = entry.untitled;
         self.identity = entry.identity;
         self.revision += 1;
         Ok(restored_selection)
@@ -659,16 +671,14 @@ impl Document {
         prepared: PreparedFlags,
         identity: u64,
         base: PathBuf,
-        path: PathBuf,
-        is_new: bool,
+        path: DocumentPath,
     ) {
         self.install_snapshot(project, prepared, identity);
         self.asset_base = base;
         self.save_path = path;
-        self.untitled = is_new;
         self.identity_high_water = identity;
         self.identity = identity;
-        if !is_new {
+        if !self.is_untitled() {
             self.mark_saved();
         }
     }
@@ -677,7 +687,7 @@ impl Document {
     pub(super) fn record_saved_at(&mut self, project: Project, asset_base: PathBuf, path: PathBuf) {
         self.project = project;
         self.asset_base = asset_base;
-        self.save_path = path;
+        self.save_path = DocumentPath::Native(path);
         self.mark_saved();
     }
     /// Record that the project on disk now matches, at `path` if given.
@@ -685,7 +695,6 @@ impl Document {
         self.saved = self.project.clone();
         self.saved_flags = self.flags.clone();
         self.saved_asset_base = self.asset_base.clone();
-        self.untitled = false;
     }
     fn snapshot(&self, selection: Option<Selection>) -> History {
         History {
@@ -695,7 +704,6 @@ impl Document {
             retired: Vec::new(),
             asset_base: self.asset_base.clone(),
             save_path: self.save_path.clone(),
-            untitled: self.untitled,
             identity: self.identity,
             selection,
         }
@@ -1790,8 +1798,7 @@ impl App {
         project: Project,
         flags: LiveFlags,
         base: PathBuf,
-        path: PathBuf,
-        is_new: bool,
+        path: DocumentPath,
     ) -> Result<Outcome> {
         let identity = self.doc.next_identity()?;
         let prepared = self.doc.prepare_snapshot(&project, flags)?;
@@ -1799,12 +1806,11 @@ impl App {
             .session
             .prepare_new_document(&self.doc, &project, prepared.flags())?;
         let cancel = self.finish_document_capture()?;
-        self.doc
-            .adopt(project, prepared, identity, base, path, is_new);
+        self.doc.adopt(project, prepared, identity, base, path);
         let mut out = self.reset_session_for_document(live, true);
         out.merge(cancel);
         self.feedback.show(
-            if is_new {
+            if self.doc.is_untitled() {
                 "New material workspace"
             } else {
                 "Opened retained definitions and relationships"

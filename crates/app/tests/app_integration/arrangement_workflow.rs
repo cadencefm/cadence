@@ -4175,6 +4175,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 1. Action::New resets cursor, scroll, folded lanes, and deck zoom cleanly.
     app.apply(Action::New { title: None }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
@@ -4210,6 +4211,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
     app.apply(Action::Load { path: saved_path }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
@@ -4690,6 +4692,7 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
 
     dirty_cursors(&mut app);
     app.apply(Action::Load { path: saved_path }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert_cursors_reset(&app, "after Action::Load");
 
     dirty_cursors(&mut app);

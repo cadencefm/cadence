@@ -43,16 +43,28 @@ pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<RackPre
 
 impl App {
     pub fn apply(&mut self, action: Action) -> Result<Outcome> {
+        let query = matches!(
+            action,
+            Action::GetState
+                | Action::Inspect { .. }
+                | Action::InspectAssets
+                | Action::InspectArrangementEvent { .. }
+        );
+        // A following edit or save may address the requested destination
+        // while the current song still owns the session.
+        ensure!(
+            query
+                || matches!(action, Action::Stop | Action::AudioPanic)
+                || !self.project_replacement_pending(),
+            "Resolve the pending project replacement before sending another action"
+        );
         // External edits can read a whole Rack to build an Edit. End audition
         // before resolving those targets so the replacement never enters history.
-        let preview = if self.has_preview_browser()
+        let preview = if !query
+            && self.has_preview_browser()
             && !matches!(
                 action,
-                Action::GetState
-                    | Action::Inspect { .. }
-                    | Action::InspectAssets
-                    | Action::InspectArrangementEvent { .. }
-                    | Action::Play { .. }
+                Action::Play { .. }
                     | Action::Stop
                     | Action::AudioPanic
                     | Action::Advance { .. }
@@ -577,9 +589,11 @@ impl App {
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::Save { path } => self.apply_save(path),
-            Action::Load { path } => self.apply_load(path),
-            Action::ImportExternal { path } => self.apply_import_external(path),
-            Action::New { title } => self.apply_new(title),
+            Action::Load { path } => self.request_project_action(ProjectRequest::Open(path)),
+            Action::ImportExternal { path } => {
+                self.request_project_action(ProjectRequest::ImportExternal(path))
+            }
+            Action::New { title } => self.request_new_project(title),
             Action::Export { path, bars } => self.apply_export(path, bars),
             Action::ZoneSelect { rack, zone } => self.apply_zone_select(rack, &zone),
             Action::ZoneStep { rack, delta } => self.apply_zone_step(rack, delta),

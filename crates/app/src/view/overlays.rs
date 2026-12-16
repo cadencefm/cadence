@@ -1260,15 +1260,13 @@ impl App {
 
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
         match self.overlays.top()? {
-            ActiveOverlay::Confirm(_) => {
-                let (title, message) = self.confirm_prompt()?;
-                let (confirm_label, save_label) =
-                    self.confirm_button_labels().unwrap_or(("Confirm", None));
+            ActiveOverlay::Confirm(action) => {
+                let sheet = self.confirmation(action);
                 Some(OverlayView::Confirm {
-                    title,
-                    message,
-                    confirm_label,
-                    save_label,
+                    title: sheet.title,
+                    message: sheet.message,
+                    confirm_label: sheet.buttons.confirm_label,
+                    save_label: sheet.buttons.save_label(),
                 })
             }
             ActiveOverlay::Radial(_) => self

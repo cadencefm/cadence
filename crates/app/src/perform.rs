@@ -1121,7 +1121,9 @@ impl App {
             return Ok(Outcome::default());
         };
         if self.session.takes().needs_confirmation() {
-            self.open_confirm_overlay(super::ConfirmAction::DiscardTake);
+            self.open_confirm_overlay(super::ConfirmAction::DiscardTake {
+                generation: self.session.takes().generation,
+            });
             self.feedback.show(format!(
                 "Discard unsaved take ({events} event{})?",
                 if events == 1 { "" } else { "s" }
@@ -1189,7 +1191,10 @@ impl App {
     /// recorded events, stacking above any open FileHub modal cleanly.
     pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
         if self.session.takes().needs_confirmation() {
-            self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
+            self.open_confirm_overlay(super::ConfirmAction::LoadTake {
+                path,
+                generation: self.session.takes().generation,
+            });
             self.feedback
                 .show("Save or discard the current take before loading another".into());
             return Ok(Outcome::default());

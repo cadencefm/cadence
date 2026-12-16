@@ -400,7 +400,7 @@ impl EngineBridge<'_> {
         }
     }
 
-    fn dispatch_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
+    fn dispatch_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<bool> {
         if outcome.audio_reconfigure.is_some() || outcome.audio_restart || outcome.audio_rescan {
             self.device_poll_interval = DEVICE_POLL_INTERVAL;
             self.last_device_poll = Instant::now();
@@ -478,7 +478,7 @@ impl HostBridge for EngineBridge<'_> {
         self.engine.snapshot()
     }
 
-    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()> {
+    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<bool> {
         self.dispatch_outcome(app, outcome)
     }
 
@@ -603,7 +603,6 @@ impl HostBridge for EngineBridge<'_> {
         self.engine
             .set_rack_activity_watch(app.active_patchbay_target());
         let mut redraw = false;
-        let mut quit = false;
         if let Some(ctl) = &self.ctl {
             let mut live_capture = LiveCapture {
                 capture,
@@ -617,7 +616,9 @@ impl HostBridge for EngineBridge<'_> {
                 self.last_device_change_notice = None;
             }
             redraw |= summary.mutated;
-            quit |= summary.quit;
+            if summary.quit {
+                return HostPollResult { redraw, quit: true };
+            }
         }
         #[cfg(feature = "midi")]
         {
@@ -690,7 +691,10 @@ impl HostBridge for EngineBridge<'_> {
         }
         redraw |= self.refresh_audio_status();
         redraw |= self.hooks.sync_midi_out_error(app);
-        HostPollResult { redraw, quit }
+        HostPollResult {
+            redraw,
+            quit: false,
+        }
     }
 }
 
@@ -889,7 +893,7 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::SaveProjectAs { default_name } => rfd::FileDialog::new()
+        FileDialogRequest::SaveProjectAs { default_name, .. } => rfd::FileDialog::new()
             .set_title("Save Cadence Project As")
             .set_file_name(default_name)
             .add_filter("Cadence Project", &["json"])

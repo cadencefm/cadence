@@ -836,8 +836,9 @@ struct StateResponseOptions {
     had_export: bool,
     had_fatal_side_effect: bool,
     host_error: Option<String>,
-    keys_meta: Option<(usize, bool)>,
-    pointer_meta: Option<(PointerOutcomeReport, bool)>,
+    quit: bool,
+    keys_sent: Option<usize>,
+    pointer: Option<PointerOutcomeReport>,
 }
 
 /// Shared response-shaping tail for `keys` and `action` host requests.
@@ -850,7 +851,10 @@ fn finish_state_response(
     let mut host_error = opts.host_error;
     let mut had_fatal_side_effect = opts.had_fatal_side_effect;
 
-    let snapshot = if let Some(audio) = ctx.audio.as_deref_mut() {
+    let snapshot = if opts.quit {
+        // Observing transport can extend a kept passage after the final save.
+        ctx.audio.as_deref().map(AudioRuntime::snapshot)
+    } else if let Some(audio) = ctx.audio.as_deref_mut() {
         let snap = audio.snapshot();
         let observed = app.observe_snapshot(&snap);
         had_fatal_side_effect |= has_fatal_side_effect(&observed);
@@ -887,24 +891,22 @@ fn finish_state_response(
     } else {
         state_json::full_state_response_json(app, opts.id, opts.inspection.as_ref())
     };
-    if let Some((keys_sent, quit)) = opts.keys_meta {
-        response["keys_sent"] = serde_json::json!(keys_sent);
-        response["quit"] = serde_json::json!(quit);
+    if opts.keys_sent.is_some() || opts.pointer.is_some() {
+        response["quit"] = serde_json::json!(opts.quit);
         response["mode"] = serde_json::json!(app.mode_name());
         response["workspace"] = state_json::workspace_json(app.workspace());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
-    if let Some((report, quit)) = opts.pointer_meta {
+    if let Some(keys_sent) = opts.keys_sent {
+        response["keys_sent"] = serde_json::json!(keys_sent);
+    }
+    if let Some(report) = opts.pointer {
         response["pointer"] = serde_json::json!({
             "cursor": report.cursor,
             "hovered": report.hovered,
             "radial_target": report.radial_target,
             "redraw": report.redraw,
         });
-        response["quit"] = serde_json::json!(quit);
-        response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = state_json::workspace_json(app.workspace());
-        response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     response["active_bpm"] = serde_json::json!(effective_bpm(
         app,
@@ -1162,18 +1164,17 @@ pub fn execute_host_request(
                 let mut host_error: Option<String> = None;
                 let had_fatal_side_effect = has_fatal_side_effect(&outcome);
                 let had_export = outcome.export.is_some();
-                let quit = outcome.quit;
                 let audio_reconfigured = outcome_reconfigured_audio(&outcome);
                 let mutated = outcome.changed
                     || outcome.samples_changed
                     || !outcome.transport.is_empty()
                     || report.redraw;
 
-                if let Err(err) =
-                    apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-                {
-                    host_error = Some(format!("{err:#}"));
-                }
+                let quit = apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
+                    .unwrap_or_else(|err| {
+                        host_error = Some(format!("{err:#}"));
+                        false
+                    });
                 if !quit {
                     if let Err(err) =
                         settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
@@ -1196,8 +1197,9 @@ pub fn execute_host_request(
                         had_export,
                         had_fatal_side_effect,
                         host_error,
-                        keys_meta: None,
-                        pointer_meta: Some((report, quit)),
+                        quit,
+                        keys_sent: None,
+                        pointer: Some(report),
                     },
                 );
 
@@ -1295,11 +1297,14 @@ pub fn execute_host_request(
                 last_inspection = outcome.inspection.clone();
             }
             had_fatal_side_effect |= has_fatal_side_effect(&outcome);
-            if let Err(err) =
-                apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-            {
-                if host_error.is_none() {
-                    host_error = Some(format!("{err:#}"));
+            match apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks) {
+                Ok(true) => {
+                    quit = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    host_error.get_or_insert_with(|| format!("{err:#}"));
                 }
             }
             if let Err(err) = settle_browser_with_hooks(app, ctx.audio.as_deref_mut(), hooks, false)
@@ -1307,10 +1312,6 @@ pub fn execute_host_request(
                 if host_error.is_none() {
                     host_error = Some(format!("{err:#}"));
                 }
-            }
-            if outcome.quit {
-                quit = true;
-                break;
             }
         }
         if !quit {
@@ -1334,8 +1335,9 @@ pub fn execute_host_request(
                 had_export,
                 had_fatal_side_effect,
                 host_error,
-                keys_meta: Some((keys_sent, quit)),
-                pointer_meta: None,
+                quit,
+                keys_sent: Some(keys_sent),
+                pointer: None,
             },
         );
 
@@ -1495,11 +1497,11 @@ pub fn execute_host_request(
             let had_fatal_side_effect = has_fatal_side_effect(&outcome);
             let audio_reconfigured = outcome_reconfigured_audio(&outcome);
 
-            if let Err(err) =
-                apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
-            {
-                host_error = Some(format!("{err:#}"));
-            }
+            let quit = apply_outcome_with_hooks(app, ctx.audio.as_deref_mut(), &outcome, hooks)
+                .unwrap_or_else(|err| {
+                    host_error = Some(format!("{err:#}"));
+                    false
+                });
 
             let (response, failed) = finish_state_response(
                 app,
@@ -1513,15 +1515,16 @@ pub fn execute_host_request(
                     had_export: outcome.export.is_some(),
                     had_fatal_side_effect,
                     host_error,
-                    keys_meta: None,
-                    pointer_meta: None,
+                    quit,
+                    keys_sent: None,
+                    pointer: None,
                 },
             );
 
             HostRequestOutcome::Immediate {
                 response,
                 mutated: !is_get_state || outcome.changed || outcome.samples_changed,
-                quit: outcome.quit,
+                quit,
                 failed,
                 audio_reconfigured,
             }
@@ -1569,7 +1572,9 @@ fn tick_live(app: &mut App, audio: &mut AudioRuntime) -> Result<()> {
     audio.set_rack_activity_watch(app.active_patchbay_target());
     let mut hooks = HeadlessOutcomeHooks;
     match app.poll_browser_updates() {
-        Ok(outcome) => apply_outcome_with_hooks(app, Some(audio), &outcome, &mut hooks)?,
+        Ok(outcome) => {
+            apply_outcome_with_hooks(app, Some(audio), &outcome, &mut hooks)?;
+        }
         Err(error) => app.set_status(format!("{error:#}")),
     }
     let snapshot = audio.snapshot();
@@ -2315,8 +2320,9 @@ mod tests {
                 had_export: false,
                 had_fatal_side_effect: has_fatal_side_effect(&in_outcome),
                 host_error: Some("input open failed".into()),
-                keys_meta: None,
-                pointer_meta: None,
+                quit: false,
+                keys_sent: None,
+                pointer: None,
             },
         );
         assert!(in_failed);

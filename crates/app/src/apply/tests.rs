@@ -21,6 +21,124 @@ fn demo_memory_app() -> (App, Arc<MemoryHostIo>) {
 }
 
 #[test]
+fn cancelling_a_project_request_preserves_playback_and_redo() {
+    let (mut app, _) = demo_memory_app();
+    app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();
+    app.apply(Action::SetTempo { bpm: 148.0 }).unwrap();
+    app.apply(Action::Undo).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(4);
+    let lane = &app.project().lanes[0];
+    app.apply(Action::Launch {
+        lane: lane.id,
+        entry: lane.launch[0],
+        at: Some(Boundary::Bar),
+    })
+    .unwrap();
+    let live = app.live_state();
+    let revision = app.revision();
+    assert!(app
+        .apply(Action::New {
+            title: Some(String::new())
+        })
+        .is_err());
+    assert!(!app.project_replacement_pending());
+    app.apply(Action::New {
+        title: Some("Next".into()),
+    })
+    .unwrap();
+    assert!(app.project_replacement_pending());
+    assert!(app.apply(Action::New { title: None }).is_err());
+    app.press_keys(["Esc"]).unwrap();
+    assert!(!app.project_replacement_pending());
+    assert_eq!(app.live_state(), live);
+    assert_eq!(app.revision(), revision);
+    app.apply(Action::Redo).unwrap();
+    assert_eq!(app.project().bpm.as_f64(), 148.0);
+}
+
+#[test]
+fn project_prompt_and_save_as_own_input_until_the_choice_is_resolved() {
+    use crate::pointer::{DragOp, SheetOp};
+    let (mut app, io) = demo_memory_app();
+    app.apply(Action::New {
+        title: Some("Current".into()),
+    })
+    .unwrap();
+    app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();
+    let current = app.project().clone();
+    let next = Project::demo();
+    let destination = PathBuf::from("/virtual/studio/next.json");
+    io.insert_document(&destination, next.clone(), LiveFlags::default());
+    app.apply(Action::Load {
+        path: destination.clone(),
+    })
+    .unwrap();
+    let revision = app.revision();
+    for button in [2, 0] {
+        assert!(app.project_replacement_pending());
+        app.apply(Action::GetState).unwrap();
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::AudioPanic).unwrap();
+        assert!(app.project_replacement_pending());
+        assert!(app
+            .apply(Action::InspectAssets)
+            .unwrap()
+            .inspection
+            .is_some());
+        assert!(app.apply(Action::SetTempo { bpm: 142.0 }).is_err());
+        assert!(app
+            .apply(Action::Save {
+                path: destination.clone()
+            })
+            .is_err());
+        app.apply_pointer_op(DragOp::SetRackFader {
+            rack: RackRef::Master,
+            norm: 0.2,
+        })
+        .unwrap();
+        assert_eq!(app.project(), &current);
+        assert_eq!(app.revision(), revision);
+        let out = app
+            .apply_pointer_op(
+                app.overlay_stamp()
+                    .unwrap()
+                    .respond(SheetOp::ActivateButton(button)),
+            )
+            .unwrap();
+        if let Some(request) = out.file_dialog {
+            let saved = PathBuf::from("/virtual/studio/current.json");
+            assert!(
+                app.apply_file_dialog_result(request, saved.clone())
+                    .unwrap()
+                    .project_boundary
+            );
+            assert_eq!(io.saved_document(&saved).unwrap().0, current);
+        }
+    }
+    assert!(!app.project_replacement_pending());
+    assert_eq!(app.project(), &next);
+    assert_eq!(io.saved_document(&destination).unwrap().0, next);
+}
+
+#[test]
+fn save_and_open_reads_the_just_saved_project() {
+    let (mut app, io) = demo_memory_app();
+    let path = app.document().save_path().clone();
+    io.insert_document(&path, app.project().clone(), app.flags().clone());
+    app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();
+    app.apply(Action::Load { path: path.clone() }).unwrap();
+    assert!(app.project_replacement_pending());
+    app.press_keys(["Ctrl+s", "Ctrl+z"]).unwrap();
+    assert_eq!(app.project().bpm.as_f64(), 131.0);
+    assert_ne!(io.saved_document(&path).unwrap().0.bpm, app.project().bpm);
+    assert!(app.press_keys(["Enter"]).unwrap()[0].project_boundary);
+    assert!(!app.dirty());
+    assert_eq!(app.project().bpm.as_f64(), 131.0);
+    assert_eq!(&io.saved_document(&path).unwrap().0, app.project());
+}
+
+#[test]
 fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoints() {
     let demo = Project::demo();
     let visit = &demo.instances[0];

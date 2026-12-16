@@ -73,25 +73,25 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             let outcome = app
                 .apply(action)
                 .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            apply_outcome(app, None, &outcome)
+            quit = apply_outcome(app, None, &outcome)
                 .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            settle_browser(app, false)
-                .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-            quit |= outcome.quit;
+            if !quit {
+                settle_browser(app, false)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
+            }
         }
         if !quit {
             for action in step.actions {
                 let outcome = app
                     .apply(action)
                     .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                apply_outcome(app, None, &outcome)
+                quit = apply_outcome(app, None, &outcome)
                     .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                settle_browser(app, false)
-                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
-                if outcome.quit {
-                    quit = true;
+                if quit {
                     break;
                 }
+                settle_browser(app, false)
+                    .with_context(|| format!("Key script line {} ({})", line_no + 1, step.label))?;
             }
         }
         if !quit && !step.keys.is_empty() {

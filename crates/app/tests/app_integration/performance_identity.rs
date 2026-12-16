@@ -78,6 +78,7 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
     )
     .unwrap();
     a.apply(Action::Load { path }).unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     a.apply(Action::Undo).unwrap();
     a.apply(Action::CreateNode {
         name: Some("After load".into()),
@@ -104,7 +105,10 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     )
     .unwrap();
     hold_note(&mut a);
-    let load = a.apply(Action::Load { path: path.clone() }).unwrap();
+    let request = a.apply(Action::Load { path: path.clone() }).unwrap();
+    assert!(!request.project_boundary && request.live_notes.is_empty());
+    assert!(a.project_replacement_pending());
+    let load = a.press_keys(["y"]).unwrap().pop().unwrap();
     assert!(load.changed && load.project_boundary);
     assert!(matches!(
         load.live_notes.as_slice(),

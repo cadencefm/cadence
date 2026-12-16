@@ -1296,14 +1296,10 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 6. Confirm dialog (backdrop + card + Save/Discard/Cancel action pills)
-        let mut confirm_frame = app.frame_view(&snap, STATUS);
-        confirm_frame.overlay = Some(OverlayView::Confirm {
-            title: "UNSAVED MATERIAL",
-            message: "s save & quit · y / Enter discard and quit · Esc cancel".into(),
-            confirm_label: "Discard & Quit",
-            save_label: Some("Save & Quit"),
-        });
-        let dl = build_dl(&confirm_frame);
+        app.apply(cadence_app::Action::SetTempo { bpm: 137.0 })
+            .unwrap();
+        app.request_quit();
+        let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(
             dl.hits().hit_test(12.0, 200.0).map(|e| e.target),
             Some(HitTarget::Overlay(OverlayHit::Backdrop))

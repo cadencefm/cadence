@@ -163,9 +163,9 @@ impl App {
 
         match responder {
             ResponderId::Confirm => {
-                let Some(action) = self.overlays.confirm().cloned() else {
+                if self.overlays.confirm().is_none() {
                     return ResponderDecision::Pass;
-                };
+                }
                 if key
                     .modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
@@ -182,7 +182,7 @@ impl App {
                     }
                     return ResponderDecision::Consumed(Ok(self.release_held()));
                 }
-                ResponderDecision::Consumed(self.handle_confirm_overlay(action, key))
+                ResponderDecision::Consumed(self.handle_confirm_overlay(key))
             }
 
             ResponderId::ValueEntry => {

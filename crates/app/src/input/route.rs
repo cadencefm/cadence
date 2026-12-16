@@ -166,7 +166,7 @@ impl App {
             }
             ChordVerb::BrowseSamples => self.browse_samples(),
             ChordVerb::BeginCreate => self.begin_create(),
-            ChordVerb::NewProject => self.request_new_project(),
+            ChordVerb::NewProject => self.request_new_project(None),
             ChordVerb::SaveConfig => {
                 self.save_config()?;
                 Ok(Outcome::default())
@@ -186,16 +186,6 @@ impl App {
                 self.apply_save(self.doc.save_path().clone())
             }
         }
-    }
-
-    pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
-        if self.dirty() {
-            self.open_confirm_overlay(ConfirmAction::New(None));
-            self.feedback
-                .show("Save unsaved changes before starting a new project?".into());
-            return Ok(Outcome::default());
-        }
-        self.apply_new(None)
     }
 
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {

@@ -1479,7 +1479,7 @@ impl App {
                 self.open_card_overlay(OverlayCard::Inspect, 0);
                 Ok(Outcome::default())
             }
-            Op::NewProject => self.request_new_project(),
+            Op::NewProject => self.request_new_project(None),
             Op::Workflow(kind) => self.begin_workflow(kind),
             Op::OpenFileHub(tab) => {
                 self.open_file_hub(tab);

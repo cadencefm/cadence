@@ -1214,6 +1214,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!(score_view(&fv).vertical_zoom.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
     app.apply(Action::New { title: None }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
     assert!((app.workspace.score_state().v_zoom - 1.0).abs() < 1e-6);
     assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
