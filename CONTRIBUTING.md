@@ -18,6 +18,19 @@ Read the [workspace boundaries](ARCHITECTURE.md#workspace-crate-boundaries) and 
 
 For example, a new parameter needs a single domain descriptor and a single edit path for the keyboard, pointer and MIDI. The app projects the result into `FrameView`. The GUI draws the control with [theme tokens and shared widgets](docs/spec/design-system.md) and dispatches typed actions. Keep file formats and wire encodings at their respective edges.
 
+## Follow-ups
+
+Before changing a subsystem, check [unplanned follow-ups](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone) and filter by area, for example [GUI](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone+label%3Agui). Review the same view when planning a release.
+
+- **Fix in scope.** Resolve defects introduced by the change and breaches of hard invariants before merging. Record the check in the PR.
+- **Check the evidence.** Drop unsupported suspicions after investigating them. Explain rejected review findings in the PR. A failed test counts even if a rerun passes. Record the command, environment and pass/fail counts separately from any suspected cause.
+- **Find the owner.** Search open and closed issues by symptom and subsystem. Reuse an open match. For a recurrence, reopen the same issue when appropriate or link a new one to its predecessor. Add evidence only when it changes what the next person needs to know.
+- **Group by outcome.** Combine findings as checklist items when one owner can address them in one reviewable change with a shared acceptance check. Split work that can ship independently. Open a new issue only for an uncovered consequence with a concrete next check. Include a source permalink or failing run.
+
+For example, collect repeat failures of stale socket recovery on the same issue. A broken command parser needs a different test and can ship separately.
+
+Give each actionable deferral one open issue with the `follow-up` label and relevant area and kind. Link it in the PR before merge. Use `Refs` for partial work, check off verified items and use `Closes` only when the whole issue is satisfied. Assign a milestone only when the release needs that outcome.
+
 ## Verification Gates
 
 Run the [applicable local gates](AGENTS.md#4-verification-gates-before-completing-work) before opening a PR or completing a milestone. [Verification and testing](docs/verification.md) describes what each suite exercises, including the headless audio configuration used in CI.

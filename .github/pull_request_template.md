@@ -1,7 +1,7 @@
 ## Summary
 
 - Describe what changed and why.
-- Link any related issue (`Closes #...`).
+- Link completed issues with `Closes` and partial work with `Refs`.
 
 ## Design and review
 
@@ -13,6 +13,11 @@
 
 - **Regression testing** — What must stay stable? Which deterministic results were byte-identical, and which changes were intentional?
 - **Quality assessment** — What target did you set before implementation? Describe the listening, visual, interaction or performance evidence, tradeoffs and any recalibration. Where could the result be better?
+
+## Follow-ups
+
+<!-- https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md#follow-ups -->
+- Link each open follow-up issue and the check still needed, or write “None”. Include intermittent failures and rerun results.
 
 ## Verification
 

@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Find an existing engineering follow-up
+    url: "https://github.com/cadencefm/cadence/issues?q=is%3Aissue+label%3Afollow-up+sort%3Aupdated-desc"
+    about: Check work by area and add new evidence to a matching issue.
   - name: GitHub Discussions
     url: https://github.com/cadencefm/cadence/discussions
     about: Ask questions, share showcase tracks/presets, or discuss open-ended musical ideas
