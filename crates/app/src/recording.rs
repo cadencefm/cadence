@@ -90,7 +90,7 @@ pub struct CompletedRecording {
     pub actual_end_abs_step: u64,
 }
 
-/// Options accepted by [`App::start_audio_recording`].
+/// Options for starting an audio recording.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartRecordingOpts {
     pub mode: Option<RecordingMode>,

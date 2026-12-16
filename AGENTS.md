@@ -1,5 +1,17 @@
 # Cadence Agent & Engineering Guidelines
 
+## The touchstone
+
+**If a competent Rust developer opened this crate with no knowledge of our conversations, would the easiest way to make the next change also be the right one?**
+
+**Aim for the best production-grade instrument we can build.** Define what a musician should hear, see or be able to do before choosing the implementation. Challenge the current design when a better one is possible. Apply the same standard to responsiveness, resource use and the Rust interface.
+
+Report regression testing and quality assessment separately. Use byte-identical checks for deterministic outputs that must stay fixed. Judge improvements against the musical target in context. When a change sounds better, explain why, recalibrate affected sounds and regenerate their references. See [verification](docs/verification.md#regression-testing-and-quality-assessment).
+
+When starting or resuming work, trace one likely change from the caller to the owner. If getting it right depends on remembering a warning, change the interface so the mistake cannot compile or write a behavioral test that catches it.
+
+For changes a musician can see, hear or use, exercise the [musical task](ARCHITECTURE.md#musical-intent) during playback. Preserve or improve clarity, useful information density, expression and feel.
+
 Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editing, or reviewing code in this repository.
 
 ## 1. Core Engineering Philosophy
@@ -14,7 +26,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editin
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/spec/`](docs/spec/lenses-and-interaction.md) describe the target contracts. [GitHub Issues](https://github.com/cadencefm/cadence/issues) tracks open implementation work, defects and cleanup. [Milestones](https://github.com/cadencefm/cadence/milestones) group agreed release requirements. Preserve unfinished work when closing verified parts.
 - Before changing a subsystem, identify the owning type, the authoritative transition or calculation, and the related issues and dependencies. Fix a missing boundary before extending behavior that relies on it. Report unresolved gaps with a concrete source location, consequence and verification criterion. Link the existing issue when one applies.
 - Parallel assignments need explicit file or API ownership. Coordinate shared type changes before migrating call sites. Integration includes testing the combined tree and exercising the user workflow. Passing an isolated crate suite alone cannot close a cross-crate item.
-- Moving fields into a public bag or splitting a long `impl App` across files leaves responsibility unchanged. Put the transition behind an owner method. Restrict write access in Rust and exercise the public workflow. Keep fields private inside the owning module. Crate-root private fields and `pub(crate)` fields are available to sibling subsystems.
+- If a feature needs `&mut App`, a wider dependency, a mutable accessor or a second copy of a rule, first check the [owner’s interface](ARCHITECTURE.md#designing-a-controller-boundary). Give the caller the smallest operation it needs. Migrate all callers and remove the bypass in the same change. Keep the owner’s fields private in a module separate from its callers. Crate-root privacy still lets descendants reach the fields.
 - When several inputs promise the same action, find the owning operation before writing a new branch. Handlers supply intent. The owner decides validity and effects. Avoid returning raw mutable state or making the caller repeat a precondition. An overridable default trait method cannot guarantee a mandatory check.
 
 ## 2. Crate Boundaries & Hard Invariants
@@ -50,12 +62,16 @@ While reading or modifying code for your assigned task, actively hunt for struct
 8. **Unbounded I/O or missing dirty-state guards:** Raw `std::fs::read` / `File::open` without bounded caps (`store::read_bounded`), or destructive open/import/load/quit flows that skip `Confirm` (or save the wrong artifact when confirming unsaved takes vs. projects).
 
 ## 4. Verification Gates (Before Completing Work)
+
+Before landing code, have someone who did not write it read the whole diff against the hard invariants and smell radar. The reviewer independently picks a plausible next caller and tries the most tempting mistake. Show where Rust rejects it or which behavior exposes it. Resolve findings before landing. For performance claims, measure the same operation on the same project and build profile before and after.
+
 Run all applicable gates after your final edit and report exact results:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo clippy --no-default-features --all-targets -- -D warnings`
-4. `cargo test -p cadence-engine --lib` (debug stack safety)
-5. `cargo test --workspace` (all unit, integration, and headless GPU suites)
-6. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
-7. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
-8. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every completion report.
+4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+5. `cargo test -p cadence-engine --lib` (debug stack safety)
+6. `cargo test --workspace` (all unit, integration, and headless GPU suites)
+7. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
+8. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
+9. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every completion report.

@@ -13,7 +13,7 @@ use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
 
 /// Focused domain entity descriptor used by the GPU renderer to tether keyboard-summoned (`;`)
-/// Capsule Radials directly to the rendered [`HitTarget`] of the focused entity (falling back
+/// Capsule Radials directly to the rendered `HitTarget` of the focused entity (falling back
 /// to the focused deck center when off-screen).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusedEntityAnchor {
@@ -1260,15 +1260,13 @@ impl App {
 
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
         match self.overlays.top()? {
-            ActiveOverlay::Confirm(_) => {
-                let (title, message) = self.confirm_prompt()?;
-                let (confirm_label, save_label) =
-                    self.confirm_button_labels().unwrap_or(("Confirm", None));
+            ActiveOverlay::Confirm(action) => {
+                let sheet = self.confirmation(action);
                 Some(OverlayView::Confirm {
-                    title,
-                    message,
-                    confirm_label,
-                    save_label,
+                    title: sheet.title,
+                    message: sheet.message,
+                    confirm_label: sheet.buttons.confirm_label,
+                    save_label: sheet.buttons.save_label(),
                 })
             }
             ActiveOverlay::Radial(_) => self

@@ -968,6 +968,8 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     }
 
     let io = Arc::new(MockExternalFormatHostIo(MemoryHostIo::new("/virtual")));
+    let source = PathBuf::from("/virtual/Next.ext");
+    io.0.insert_file(&source, vec![1]);
     let mut app =
         App::new_with_host_io(Project::demo(), PathBuf::from("/virtual/demo.json"), io).unwrap();
     app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
@@ -988,7 +990,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     app.press_keys(["Esc"]).unwrap();
     assert!(app.frame_view(&snap, "ok").overlay.is_none());
 
-    // Direct `Action::ImportExternal` executes immediately (failing cleanly on missing file).
+    // A malformed direct request fails before offering to discard work.
     let err = app
         .apply(Action::ImportExternal {
             path: PathBuf::from("nonexistent_song.ext"),
@@ -998,8 +1000,29 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         err.to_string().contains("nonexistent_song.ext")
             || err.to_string().to_ascii_lowercase().contains("import")
             || err.to_string().to_ascii_lowercase().contains("not found"),
-        "direct Action::ImportExternal should attempt import immediately, got: {err:#}"
+        "missing external song should fail at the request, got: {err:#}"
     );
+    assert!(!app.project_replacement_pending());
+    for action in [
+        Action::Load {
+            path: source.clone(),
+        },
+        Action::ImportExternal { path: source },
+    ] {
+        app.apply(Action::SetTempo { bpm: 159.0 }).unwrap();
+        let original = app.project().clone();
+        app.apply(action).unwrap();
+        assert!(app.project_replacement_pending());
+        assert_eq!(app.project(), &original);
+        assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
+        assert_eq!(app.project().title.as_str(), "Next");
+        assert!(app.document().is_untitled());
+        assert!(!app.dirty());
+        let imported = app.project().clone();
+        assert!(!app.apply(Action::Undo).unwrap().changed);
+        assert!(!app.apply(Action::Redo).unwrap().changed);
+        assert_eq!(app.project(), &imported);
+    }
 }
 
 #[test]

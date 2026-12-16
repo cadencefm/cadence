@@ -126,6 +126,10 @@ Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset.
 
 `Cmd/Ctrl+S` saves the active document. `Cmd/Ctrl+Shift+S` opens Save As. Use **File Hub** with `Cmd/Ctrl+F` or `Cmd/Ctrl+O`. Outside text entry, `1` through `5` select **Quick Open**, **Browse**, **Save & Bundle**, **Import** and **Export Audio**. Use a portable bundle when the song depends on external samples. Check the missing-file count before sharing. `Cmd/Ctrl+Shift+E` opens audio export.
 
+Undo and redo stay within the open project. Starting, opening or importing a project gives it a fresh history. **Save As** keeps your edits available to undo and makes the new file the destination for subsequent saves. Undoing back to the saved music clears the unsaved marker if the mute and solo settings also match.
+
+When Cadence asks about unsaved changes, press `Enter` or `S` to save and continue. The built-in demo, a blank project and an imported song open **Save As** until you save a native project. If you’re loading a take, the save applies to the current take. Press `Esc` to cancel or `Y` to discard and continue.
+
 Open **Settings** with `Cmd/Ctrl+,` to change the theme, font, interface scale or startup workspace.
 
 ![Score, Mixer and Output in Studio Light](../screenshots/10-studio-light.png)

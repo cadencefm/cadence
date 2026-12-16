@@ -1,12 +1,88 @@
 //! Take journals, selection and the lifetime of a rolling performance.
 use super::{LiveSession, TakeSession};
 use crate::{overrides::GrowingKeeps, Document, HostIo};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use cadence_core::assets::SampleRelocation;
 use cadence_core::live::{Change, Landed, Performance};
 use cadence_core::take::{Take, TakeJournal};
 use std::path::{Path, PathBuf};
 
+/// Both the rolling performance and the previous take can still be exported.
+pub(crate) struct PreparedTakeMove {
+    active: Option<cadence_core::take::relocation::PreparedJournal>,
+    last: Option<Take>,
+}
+
 impl LiveSession {
+    pub(crate) fn prepare_take_move(
+        &self,
+        io: &dyn HostIo,
+        paths: &mut SampleRelocation,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<PreparedTakeMove> {
+        let active = match &self.takes.active {
+            Some(journal) => journal.prepare_relocation(paths, &resolve, |original| {
+                let dir = original
+                    .parent()
+                    .context("Recording has no journal folder")?;
+                let path = io.next_session_take_path(dir)?;
+                let sink = io.open_take_sink(&path)?;
+                Ok((path, sink))
+            })?,
+            None => None,
+        };
+        let last = self
+            .takes
+            .last
+            .clone()
+            .and_then(|mut take| take.relocate_samples(paths, &resolve).then_some(take));
+        Ok(PreparedTakeMove { active, last })
+    }
+
+    pub(crate) fn finish_take_move(&mut self, prepared: PreparedTakeMove) {
+        if let (Some(next), Some(active)) = (prepared.active, &mut self.takes.active) {
+            next.publish(active);
+        }
+        if let Some(take) = prepared.last {
+            self.takes.last = Some(take);
+        }
+    }
+
+    /// Closing a project can seal a rolling take or discard an empty
+    /// recording and leave the previous take selected. Resolve both before
+    /// touching capture, including any changes due at the seal boundary.
+    pub(crate) fn retained_take_paths(
+        &self,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<SampleRelocation> {
+        let mut paths = SampleRelocation::default();
+        if let Some(active) = &self.takes.active {
+            active
+                .snapshot(self.perf.next_step)
+                .relocate_samples(&mut paths, &resolve);
+            for event in self.perf.clone().land_due() {
+                if let Change::Song { project, edits } = event.change {
+                    if let Some(edits) = edits {
+                        paths.for_edits(&mut edits.to_vec(), &resolve);
+                    } else {
+                        paths.include(&project, |_, locator| resolve(locator));
+                    }
+                }
+            }
+        }
+        if let Some(last) = &self.takes.last {
+            last.clone().relocate_samples(&mut paths, &resolve);
+        }
+        paths.validate()?;
+        Ok(paths)
+    }
+
+    pub(crate) fn relocate_retained_take(&mut self, mut paths: SampleRelocation) {
+        if let Some(take) = &mut self.takes.last {
+            take.relocate_samples(&mut paths, &|_| None);
+        }
+    }
+
     pub(crate) fn takes(&self) -> &TakeSession {
         &self.takes
     }
@@ -302,5 +378,116 @@ mod tests {
         assert!(app.takes().require_saved_recovery().is_ok());
         app.request_quit();
         assert!(app.press_keys(["y"]).unwrap()[0].quit);
+    }
+
+    #[test]
+    fn project_move_keeps_the_previous_recording_until_the_new_stream_is_accepted() {
+        use cadence_core::assets::SampleRelocation;
+        use cadence_core::material::Edit;
+        use cadence_core::rack::RackPatch;
+        use cadence_formats::take::{
+            load_take, open_disk_journal_sink, open_disk_journal_sink_with_limit,
+        };
+
+        let folder = tempfile::tempdir().unwrap();
+        let old = folder.path().join("original.take.jsonl");
+        let next = folder.path().join("continued.take.jsonl");
+        let patch = |name: &str| {
+            let mut voice = RackPatch::default_sampler();
+            voice.sampler_modules_mut().next().unwrap().2.path = Some(name.into());
+            voice
+        };
+        let mut song = Project::demo();
+        let rack = song.racks[0].id;
+        *song.racks[0].voice_patch_mut().unwrap() = patch("./kick.wav");
+        let mut active = TakeJournal::open_with_sink(
+            Some(old.clone()),
+            Some(open_disk_journal_sink(old.clone()).unwrap()),
+            &song,
+            &Default::default(),
+            &[],
+            2,
+            None,
+        )
+        .unwrap();
+        let edit = Edit::UpdateRackVoice {
+            id: rack,
+            voice: patch("./snare.wav"),
+        };
+        song.apply_transaction_validated(std::slice::from_ref(&edit))
+            .unwrap();
+        active.record_song(5, Some(vec![edit]), &song, "Snare");
+        *song.racks[0].voice_patch_mut().unwrap() = patch("./hat.wav");
+        active.record_song(9, None, &song, "Hat");
+        active.advance_to(17);
+        let resolve = |path: &str| Some(format!("../session/{}", path.strip_prefix("./")?));
+        let mut paths = SampleRelocation::default();
+        let rejected = active.prepare_relocation(&mut paths, &resolve, |_| {
+            Ok((
+                next.clone(),
+                open_disk_journal_sink_with_limit(next.clone(), 32)?,
+            ))
+        });
+        assert!(rejected.is_err());
+        assert!(!next.exists());
+
+        let open = |_: &Path| Ok((next.clone(), open_disk_journal_sink(next.clone())?));
+        let staged = active
+            .prepare_relocation(&mut paths, &resolve, open)
+            .unwrap()
+            .unwrap();
+        assert!(next.exists());
+        drop(staged);
+        assert!(!next.exists());
+        assert_eq!(active.path.as_ref(), Some(&old));
+        active.record_flags(18, Default::default(), "Unmuted");
+
+        let staged = active
+            .prepare_relocation(&mut paths, &resolve, open)
+            .unwrap()
+            .unwrap();
+        staged.publish(&mut active);
+        let original = load_take(&old).unwrap();
+        assert_eq!(original.end_step, 18);
+        assert_eq!(active.path.as_ref(), Some(&next));
+        active.record_flags(20, Default::default(), "Ready");
+        active.seal(28).unwrap();
+        let continued = load_take(&next).unwrap();
+        assert_eq!(continued.end_step, 28);
+        assert_eq!(
+            continued.events.iter().map(|e| e.at).collect::<Vec<_>>(),
+            [5, 9, 18, 20]
+        );
+        let samples = |take: &cadence_core::take::Take| {
+            take.states()
+                .unwrap()
+                .into_iter()
+                .take(3)
+                .map(|(_, state)| {
+                    state.project.racks[0]
+                        .voice_patch()
+                        .unwrap()
+                        .sampler_modules()
+                        .next()
+                        .unwrap()
+                        .3
+                        .path
+                        .clone()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            samples(&original),
+            ["./kick.wav", "./snare.wav", "./hat.wav"]
+        );
+        assert_eq!(
+            samples(&continued),
+            [
+                "../session/kick.wav",
+                "../session/snare.wav",
+                "../session/hat.wav"
+            ]
+        );
     }
 }

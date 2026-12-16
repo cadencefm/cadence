@@ -731,6 +731,40 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
 }
 
 #[test]
+fn failed_confirm_saves_preserve_unsaved_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("blocked.json");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut app = hermetic_app(Project::demo(), blocked.clone());
+    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    assert!(app.press_keys(["Ctrl+q", "Enter"]).is_err());
+    assert!(app.dirty());
+    assert_eq!(app.project().bpm.as_f64(), 132.0);
+
+    let mut app = hermetic_app(Project::empty(), dir.path().join("song.json"));
+    app.apply(Action::New { title: None }).unwrap();
+    app.apply(Action::SetTempo { bpm: 143.0 }).unwrap();
+    let dialog = app
+        .press_keys(["Ctrl+q", "Enter", "F"])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .file_dialog
+        .unwrap();
+    assert!(app.apply_file_dialog_result(dialog, blocked).is_err());
+    assert!(app.dirty());
+    assert_eq!(app.project().bpm.as_f64(), 143.0);
+    assert_eq!(app.mode_name(), "FILES");
+    app.press_keys(["Esc"]).unwrap();
+    let save = app
+        .apply(Action::Save {
+            path: dir.path().join("retained.json"),
+        })
+        .unwrap();
+    assert!(!save.quit && !save.discard_recovery);
+}
+
+#[test]
 fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     let dir = tempfile::tempdir().unwrap();
     let named_path = dir.path().join("song.json");
@@ -760,9 +794,8 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
         "cancelling Confirm opened from FileHub must restore FileHub"
     );
 
-    // 2. Pressing `s` on dirty New saves named file first, then starts a fresh blank (untitled) project.
-    app.press_keys(["Enter"]).unwrap();
-    app.press_keys(["s"]).unwrap();
+    // Enter saves the named project before starting a fresh one.
+    app.press_keys(["Enter", "Enter"]).unwrap();
     let saved_json = std::fs::read_to_string(&named_path)
         .expect("Save & New must write existing project to disk");
     assert!(
@@ -775,7 +808,8 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     // 3. Now we are on an untitled project: dirty it, trigger Quit -> `s` opens FileHub Save tab;
     //    saving auto-completes the pending Quit!
     let untitled_target = dir.path().join("saved_untitled.json");
-    app.apply(Action::SetTempo { bpm: 124.0 }).unwrap();
+    assert!(!app.dirty());
+    app.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
     assert!(app.dirty());
     let _ = app.request_quit();
     match snap_view(&app).overlay {
@@ -794,24 +828,30 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
         matches!(snap_view(&app).overlay, Some(OverlayView::FileHub(_))),
         "Save As… on untitled dirty Confirm must open FileHub Save"
     );
+    let dialog = app
+        .press_keys(["F"])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .file_dialog
+        .unwrap();
     let outcome = app
-        .apply(Action::Save {
-            path: untitled_target.clone(),
-        })
+        .apply_file_dialog_result(dialog, untitled_target.clone())
         .unwrap();
     assert!(untitled_target.exists());
+    assert!(!outcome.discard_recovery);
     assert!(
         outcome.quit,
         "saving untitled project after Save As… must automatically complete the pending Quit"
     );
 
-    // 4. Esc out of FileHub Save clears pending confirm action so a later Save does not Quit.
+    // Cancelling Save As must leave later saves independent.
     let mut app2 = hermetic_app(Project::demo(), dir.path().join("song2.json"));
     app2.open_file_hub(FileHubTab::Quick);
     app2.press_keys(["Enter"]).unwrap(); // fresh untitled blank project (not dirty, starts immediately)
     app2.apply(Action::SetTempo { bpm: 125.0 }).unwrap();
     let _ = app2.request_quit();
-    app2.press_keys(["s"]).unwrap();
+    app2.press_keys(["Enter"]).unwrap();
     app2.press_keys(["Esc"]).unwrap();
     let later_save = dir.path().join("later_save.json");
     let later_out = app2.apply(Action::Save { path: later_save }).unwrap();

@@ -16,7 +16,7 @@ use cadence_core::rack::{
     VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
-use cadence_core::score::{LiveWindow, ScoreEvent};
+use cadence_core::score::LiveWindow;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -159,23 +159,15 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
         env.sustain = 0.0;
         env.release_ms = 10.0;
     }
-    let mut score = rack_project(16, Vec::new(), rack).compile().unwrap();
-
-    // Inject two sub-step hits into step 0: offset 0.0 (frame 0) and offset 0.5 (frame 1000).
-    let make_ev = |offset: f32, midi: u8| ScoreEvent {
-        rack_idx: 0,
-        lane_id: Some(1),
-        offset,
-        midi,
-        velocity: 0.9,
-        gate: 0.2,
-        chord: Default::default(),
-        chord_len: 0,
-        lock_start: 0,
-        lock_len: 0,
+    let hit = |midi, offset| {
+        NoteEvent::midi(0, midi)
+            .with_offset(offset)
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap())
     };
-    score.events = vec![make_ev(0.0, 60), make_ev(0.5, 72)];
-    score.step_ranges[0] = (0, 2);
+    let score = rack_project(16, vec![hit(60, 0.0), hit(72, 0.5)], rack)
+        .compile()
+        .unwrap();
 
     let (_, pcm) = render_schedule_pcm(&[(0, &score)], 0, 2, Vec::new(), sr).unwrap();
     // Measure energy in windows around frame 0 (5..350), quiet gap (750..990), and frame 1000 (1005..1350).
@@ -1082,29 +1074,26 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     mono.zones[0].voice.voice_mode = VoiceMode::Mono;
     mono.zones[0].voice.glide_ms = 0.0;
     mono.zones[0].voice.legato = false;
-    let mut s_order = rack_project(16, Vec::new(), mono).compile().unwrap();
-    let make_ev = |offset: f32, midi: u8| ScoreEvent {
-        rack_idx: 0,
-        lane_id: Some(1),
-        offset,
-        midi,
-        velocity: 0.9,
-        gate: 1.0,
-        chord: Default::default(),
-        chord_len: 0,
-        lock_start: 0,
-        lock_len: 0,
+    let hit = |step, midi| {
+        NoteEvent::midi(step, midi)
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())
     };
-    s_order.events = vec![make_ev(0.9999, 48), make_ev(0.0, 72)];
-    s_order.step_ranges[0] = (0, 1);
-    s_order.step_ranges[1] = (1, 2);
+    let s_order = rack_project(16, vec![hit(0, 48).with_offset(0.9999), hit(1, 72)], mono)
+        .compile()
+        .unwrap();
     let sh2 = Shared::new_arc();
     sh2.playing.store(true, Ordering::Release);
     let mut eng2 = Engine::new(s_order, Vec::new(), sr, Arc::clone(&sh2));
     // Step 0 at frame 0 queues offset=0.9999 for frame 1999; step 1 downbeat fires at frame 2000.
-    for _ in 0..2002 {
+    for _ in 0..1999 {
         eng2.next_frame();
     }
+    assert!(!eng2.voices().iter().any(|v| v.active));
+    eng2.next_frame();
+    let pickup = eng2.voices().iter().find(|v| v.active).unwrap();
+    assert!((pickup.modular.current_note_pitch() - 48.0).abs() < 0.01);
+    eng2.next_frame();
     let active_mono = eng2.voices().iter().filter(|v| v.active).count();
     assert_eq!(active_mono, 1, "mono synth keeps strictly 1 voice");
     let mono_voice = eng2.voices().iter().find(|v| v.active).unwrap();
@@ -2515,7 +2504,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
 
     // 2. When mailboxes are saturated, `live_note_off_rack` triggers `release_all_requested`
     // fallback so a live Jam voice can NEVER stay permanently stuck.
-    let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
+    let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
     assert!(rt.live_note_on_rack(rack_id, 64, 0.85, true, None));
     wait_until(|| rt.snapshot().peak > 0.02);
     // Saturate live event mailboxes faster than one silent block (~5.3 ms) and send NoteOff.
@@ -2535,24 +2524,18 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     wait_until(|| rt.snapshot().peak < 0.02);
 
     // 3. StepScheduler sub-event overflow (> 256 sub-step events on one step) increments overflows cleanly.
-    let mut dense = score;
     let overflow_extra = 12usize;
     let total_events = SUB_EVENT_QUEUE + overflow_extra;
-    dense.events = (0..total_events)
-        .map(|i| ScoreEvent {
-            rack_idx: 0,
-            lane_id: Some(1),
-            offset: 0.25 + (i as f32 * 0.001).min(0.6),
-            midi: 60,
-            velocity: 0.8,
-            gate: 0.25,
-            chord: Default::default(),
-            chord_len: 0,
-            lock_start: 0,
-            lock_len: 0,
+    let hits = (0..total_events)
+        .map(|i| {
+            NoteEvent::midi(0, 60)
+                .with_offset(0.25 + (i as f32 * 0.001).min(0.6))
+                .with_gate(NoteGate::new(0.25).unwrap())
         })
         .collect();
-    dense.step_ranges[0] = (0, total_events as u32);
+    let dense = rack_project(16, hits, RackPatch::default_synth())
+        .compile()
+        .unwrap();
     let mut scheduler = StepScheduler::new();
     let overflows = AtomicU64::new(0);
     scheduler.schedule_step(
@@ -2616,48 +2599,54 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     use std::sync::atomic::AtomicU64;
 
     let sr = 16_000.0; // 120 BPM -> 1 step = 0.125 s = 2000 frames exact.
-    let mut p = rack_project(16, Vec::new(), RackPatch::default_synth());
+    let hit = |step, midi, offset| {
+        NoteEvent::midi(step, midi)
+            .with_offset(offset)
+            .with_velocity(Velocity::new(0.85).unwrap())
+            .with_gate(NoteGate::new(0.25).unwrap())
+    };
+    let mut p = rack_project(
+        16,
+        vec![hit(0, 72, 0.75), hit(2, 67, 0.50), hit(3, 60, 0.25)],
+        RackPatch::default_synth(),
+    );
     p.racks
         .push(Rack::voice(2, "Bass", RackPatch::default_synth()));
-    let mut score = p.compile().unwrap();
-    let make_ev = |rack_idx: u8, offset: f32, midi: u8| ScoreEvent {
-        rack_idx,
-        lane_id: Some(1),
-        offset,
-        midi,
-        velocity: 0.85,
-        gate: 0.25,
-        chord: Default::default(),
-        chord_len: 0,
-        lock_start: 0,
-        lock_len: 0,
-    };
-    // Intentionally out of chronological order + tie at offset=0.25 across two instruments.
-    score.events = vec![
-        make_ev(0, 0.75, 72), // frame 1500
-        make_ev(1, 0.25, 48), // frame 500, inst 1
-        make_ev(0, 0.50, 67), // frame 1000
-        make_ev(0, 0.25, 60), // frame 500, inst 0 (must fire before inst 1!)
-    ];
-    score.step_ranges[0] = (0, 4);
+    p.nodes.push(Node::named(
+        2,
+        "Bass",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![hit(1, 48, 0.25)],
+        },
+    ));
+    let mut bass = Lane::new(2, "Bass", 2);
+    bass.placements.push(Placement::new(2, 2, 0, 32));
+    p.lanes.push(bass);
+    let score = p.compile().unwrap();
 
     let mut scheduler = StepScheduler::new();
     assert_eq!(scheduler.pending_count(), 0);
     assert_eq!(scheduler.earliest_fire_frame(), u64::MAX);
 
     let overflows = AtomicU64::new(0);
-    let mut immediate_count = 0usize;
-    scheduler.schedule_step(
-        &score,
-        0,
-        score.step_seconds(),
-        sr,
-        &overflows,
-        |_, _, _, _| {
-            immediate_count += 1;
-        },
-    );
-    assert_eq!(immediate_count, 0);
+    // Queue all four steps at one frame to test out-of-order delays and a
+    // tie at frame 500 where rack 1 arrives before rack 0.
+    let enqueue = |scheduler: &mut StepScheduler| {
+        let mut immediate_count = 0;
+        for step in 0..4 {
+            scheduler.schedule_step(
+                &score,
+                step,
+                score.step_seconds(),
+                sr,
+                &overflows,
+                |_, _, _, _| immediate_count += 1,
+            );
+        }
+        immediate_count
+    };
+    assert_eq!(enqueue(&mut scheduler), 0);
     assert_eq!(overflows.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.pending_count(), 4);
     assert_eq!(scheduler.earliest_fire_frame(), 500);
@@ -2689,14 +2678,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     );
 
     // clear_pending / seek / reset restore exact O(1) idle invariants.
-    scheduler.schedule_step(
-        &score,
-        0,
-        score.step_seconds(),
-        sr,
-        &overflows,
-        |_, _, _, _| {},
-    );
+    enqueue(&mut scheduler);
     assert_eq!(scheduler.pending_count(), 4);
     scheduler.seek(4);
     assert_eq!(scheduler.pending_count(), 0);

@@ -541,7 +541,8 @@ fn apply_outcome_inner(
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
     depth: usize,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut quit = out.quit;
     anyhow::ensure!(
         depth < MAX_OUTCOME_RECURSION,
         "Outcome dispatch recursion limit exceeded"
@@ -583,11 +584,12 @@ fn apply_outcome_inner(
     if let Some(bounce) = &out.bounce {
         match execute_bounce_request(app, bounce) {
             Ok(follow_up) => {
-                if let Err(err) =
-                    apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1)
-                {
-                    app.set_status(format!("Bounce audio sync failed: {err:#}"));
-                    record_err(err);
+                match apply_outcome_inner(app, audio.as_deref_mut(), &follow_up, hooks, depth + 1) {
+                    Ok(done) => quit |= done,
+                    Err(err) => {
+                        app.set_status(format!("Bounce audio sync failed: {err:#}"));
+                        record_err(err);
+                    }
                 }
             }
             Err(err) => {
@@ -602,11 +604,12 @@ fn apply_outcome_inner(
             if let Some(path) = hooks.open_file_dialog(dialog_req) {
                 match app.apply_file_dialog_result(dialog_req.clone(), path) {
                     Ok(follow_up) => {
-                        if let Err(err) =
-                            apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1)
-                        {
-                            app.set_status(format!("File action error: {err:#}"));
-                            record_err(err);
+                        match apply_outcome_inner(app, audio, &follow_up, hooks, depth + 1) {
+                            Ok(done) => quit |= done,
+                            Err(err) => {
+                                app.set_status(format!("File action error: {err:#}"));
+                                record_err(err);
+                            }
                         }
                     }
                     Err(err) => {
@@ -615,7 +618,7 @@ fn apply_outcome_inner(
                     }
                 }
             } else {
-                app.set_status("File dialog cancelled");
+                app.cancel_file_dialog(dialog_req);
             }
         } else {
             let err = anyhow!("Interactive file dialog is unavailable in headless mode");
@@ -632,10 +635,11 @@ fn apply_outcome_inner(
     if let Some(err) = first_error {
         Err(err)
     } else {
-        Ok(())
+        Ok(quit)
     }
 }
 
+/// Returns whether dispatch, including any native dialog, accepted a quit.
 /// ONE authoritative host `Outcome` dispatcher used by GUI (`EngineBridge`),
 /// `--script`, `--stdio`, AND live `--ctl`.
 pub fn apply_outcome_with_hooks(
@@ -643,14 +647,25 @@ pub fn apply_outcome_with_hooks(
     mut audio: Option<&mut AudioRuntime>,
     out: &Outcome,
     hooks: &mut dyn OutcomeHooks,
-) -> Result<()> {
+) -> Result<bool> {
     let result = apply_outcome_inner(app, audio.as_deref_mut(), out, hooks, 0);
-    result.and(hooks.finish_midi(app, audio))
+    match result {
+        Ok(true) => Ok(true),
+        other => {
+            let midi = hooks.finish_midi(app, audio);
+            other?;
+            midi.map(|_| false)
+        }
+    }
 }
 
 /// Headless convenience wrapper around [`apply_outcome_with_hooks`] (handles audio sync
 /// when `audio.is_some()`, plus `Outcome::export` and `Outcome::bounce` even when `audio` is `None`).
-pub fn apply_outcome(app: &mut App, audio: Option<&mut AudioRuntime>, out: &Outcome) -> Result<()> {
+pub fn apply_outcome(
+    app: &mut App,
+    audio: Option<&mut AudioRuntime>,
+    out: &Outcome,
+) -> Result<bool> {
     apply_outcome_with_hooks(app, audio, out, &mut HeadlessOutcomeHooks)
 }
 
@@ -688,11 +703,10 @@ pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool
     for &key in keys.decoded() {
         settle_browser(app, false)?;
         let outcome = app.dispatch_decoded_key(key)?;
-        apply_outcome(app, None, &outcome)?;
-        settle_browser(app, false)?;
-        if outcome.quit {
+        if apply_outcome(app, None, &outcome)? {
             return Ok(true);
         }
+        settle_browser(app, false)?;
     }
     settle_browser(app, true)?;
     Ok(false)
@@ -1070,6 +1084,78 @@ mod tests {
             bar2_peak_db < -60.0,
             "Bar 2 must be silent ({bar2_peak_db} dB)"
         );
+    }
+
+    #[test]
+    fn native_save_as_reports_quit_only_after_a_completed_save() {
+        #[derive(Default)]
+        struct Dialog {
+            destination: Option<PathBuf>,
+            request: Option<FileDialogRequest>,
+        }
+        impl OutcomeHooks for Dialog {
+            fn supports_file_dialogs(&self) -> bool {
+                true
+            }
+            fn open_file_dialog(&mut self, req: &FileDialogRequest) -> Option<PathBuf> {
+                assert!(matches!(req, FileDialogRequest::SaveProjectAs { .. }));
+                self.request = Some(req.clone());
+                self.destination.take()
+            }
+        }
+        let mut app = App::new_in_memory(Project::empty(), "song.json".into()).unwrap();
+        app.apply(Action::New { title: None }).unwrap();
+        app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
+        let mut hooks = Dialog::default();
+        let out = app
+            .press_keys(["Ctrl+q", "Enter", "F"])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(!apply_outcome_with_hooks(&mut app, None, &out, &mut hooks).unwrap());
+        assert!(app
+            .apply_file_dialog_result(hooks.request.take().unwrap(), "cancelled.json".into())
+            .is_err());
+        assert!(app.dirty());
+        app.press_keys(["Esc"]).unwrap();
+
+        hooks.destination = Some("saved.json".into());
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
+        // The final response can report the engine clock but must leave the editor alone.
+        app.observe_transport(19, 19, false, false);
+        assert_ne!(app.transport_step(), audio.snapshot().absolute_step);
+        let mut ctx = HostRequestContext {
+            audio: Some(&mut audio),
+            default_ear_path: "ear.wav".into(),
+            default_eye_path: "eye.png".into(),
+            live_tap_busy: None,
+            capture_screenshot: None,
+        };
+        let HostRequestOutcome::Immediate {
+            response,
+            quit,
+            failed,
+            ..
+        } = execute_host_request(
+            &mut app,
+            HostRequest {
+                keys: Some(KeySequence::from_steps(["Ctrl+q", "Enter", "F", "Ctrl+z"]).unwrap()),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        )
+        else {
+            panic!("Expected immediate key response")
+        };
+        assert!(!failed && quit);
+        assert_eq!(response["quit"], true);
+        assert_eq!(response["keys_sent"], 3);
+        assert_eq!(app.transport_step(), 19);
+        assert_eq!(app.project().bpm.as_f64(), 137.0);
+        assert!(!app.dirty());
     }
 
     #[test]

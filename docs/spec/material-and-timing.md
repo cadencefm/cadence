@@ -1,5 +1,7 @@
 # Material Graph, Domain Model & Single-Clock Timing
 
+For production-grade timing, judge a gesture by the music heard at its boundary and by the editable result on replay. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines Cadence's pure in-memory song domain (`cadence-core`), authoritative capacity bounds, parse-don't-validate domain invariants, Unified Rack-as-Channel ownership, universal `EntityRef` / `ParamRef` addressing, single-clock timeline and performance overlay semantics, and flat executable score compilation (`ScoreWindow`). On-disk `serde` DTOs and wire schemas live strictly at the edge (see [Protocols & Persistence](protocols.md)).
 
 > **Target design.** See the [user guide](../guide/02-patterns-and-algebra.md) for available workflows.
@@ -96,7 +98,7 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 
 ## 2. Node Algebra & Stateless Evaluation
 
-Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(NodeType, period: u64)` signature across 4 output types (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`), rejecting cycles, type mismatches, non-positive periods, and depth `>= MAX_DEPTH`. Unnamed 0-pointer nodes are garbage-collected to a fixed point on transaction commit; unnamed 1-pointer nodes render inline inside their consumer.
+Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(NodeType, period: u64)` signature across 4 output types (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`), rejecting cycles, type mismatches, non-positive periods, and depth `>= MAX_DEPTH`. Unnamed 0-pointer nodes are garbage-collected to a fixed point on every transaction except gain and pan writes; unnamed 1-pointer nodes render inline inside their consumer.
 
 ### 2.1 Generators & Variations (6)
 
@@ -178,7 +180,10 @@ Both full song compilation and sliding-ring live compilation emit one flat, zero
 - **`racks` (`CompiledRack` array):** Each Rack carries its compiled voice-zone DAGs (Kahn topological order with deterministic `z-1` feedback flags, `lifetime_envs`, `env_gated_vcas`, and `post_gate_tail_slots` covering every tail-holding module including `Filter`, `Drive`, `LoFi`, `Resonator`, and `Out`), compiled rack-level processor/modulator graph, `OutStrip` parameters, sends, ducks, and topological routing order with differential PDC delays.
 - **`events` + `step_ranges` + `locks`:** Flattened hits sorted by `(step_slot, offset, rack_idx, lane_order)` for O(1) RT lookup, carrying `lane_id` (for ducks), fractional `offset`, resolved MIDI/velocity/gate, inline chord tones, and per-note parameter lock slices.
 - **`mod_lanes` & `provenance`:** Sparse normalized automation lanes obeying the **Value Rule** (unmodulated parameters emit no lane and read native values directly), plus event provenance for inspection.
-- **Fast sound-only patch path:** Sound-only edits (`AddressClass::Sound`, uniform BPM) update compiled Rack parameters and graphs in place without re-evaluating musical nodes.
+
+The score owns one immutable set of hits, step ranges, locks, required Racks and origins. A mix change can share those notes while rebuilding the sound, automation and tempo. Arrangement edits, previews and same-project history use the same compatibility check. Live playback retains at most one evaluated segment. A new ring position, timeline, launch, lane mute or solo, or score control needs a fresh evaluation. Auditions and windows spanning multiple revisions always evaluate in full.
+
+Gain and pan apply immediately to the heard mix and each queued song revision. A fader move leaves the scheduled steps of launches, releases, lane flags and arrangement jumps intact. A take must reproduce both the move and the subsequent transitions at their original steps.
 
 The score stores each sampler marker in its native or normalized units. A frame lane distinguishes a written value from a pin in frames and a live, curve or Macro value in normalized units. Resolve the full crop and loop at trigger time against the decoded buffer. The same resolution supplies the Sound Rack readouts. A missing sample has no frame scale.
 

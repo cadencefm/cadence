@@ -78,6 +78,7 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
     )
     .unwrap();
     a.apply(Action::Load { path }).unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     a.apply(Action::Undo).unwrap();
     a.apply(Action::CreateNode {
         name: Some("After load".into()),
@@ -104,7 +105,10 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     )
     .unwrap();
     hold_note(&mut a);
-    let load = a.apply(Action::Load { path: path.clone() }).unwrap();
+    let request = a.apply(Action::Load { path: path.clone() }).unwrap();
+    assert!(!request.project_boundary && request.live_notes.is_empty());
+    assert!(a.project_replacement_pending());
+    let load = a.press_keys(["y"]).unwrap().pop().unwrap();
     assert!(load.changed && load.project_boundary);
     assert!(matches!(
         load.live_notes.as_slice(),
@@ -118,17 +122,22 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let ordinary = a.apply(Action::Undo).unwrap();
     assert!(!ordinary.project_boundary);
     hold_note(&mut a);
-    let across = a.apply(Action::Undo).unwrap();
-    assert!(across.project_boundary);
+    let empty = a.apply(Action::Undo).unwrap();
+    assert!(!empty.changed && !empty.project_boundary);
+    assert!(empty.transport.is_empty() && empty.live_notes.is_empty());
+    assert_eq!(a.project(), &other);
+    assert!(!a.dirty());
     assert!(matches!(
-        across.live_notes.as_slice(),
+        a.release_held().live_notes.as_slice(),
         [cadence_app::LiveNoteEvent::Off(_)]
     ));
-    assert!(across
-        .transport
-        .contains(&cadence_core::runtime::TransportIntent::Reset { step: 0 }));
-    assert!(a.apply(Action::Redo).unwrap().project_boundary);
+    let redo = a.apply(Action::Redo).unwrap();
+    assert!(redo.changed && !redo.project_boundary);
+    assert_eq!(a.project().bpm.as_f64(), 140.0);
+    assert!(a.dirty());
+    a.apply(Action::Undo).unwrap();
     assert!(a.apply(Action::Load { path }).unwrap().project_boundary);
+    assert!(!a.apply(Action::Redo).unwrap().changed);
 }
 
 #[test]

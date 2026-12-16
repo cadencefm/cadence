@@ -901,7 +901,7 @@ impl PointerController {
         }
     }
 
-    /// Re-synchronize cached hover state AND update `App`'s hover-first [`HoveredContext`].
+    /// Synchronize cached hover state and update the app’s [`HoveredContext`](cadence_app::pointer::HoveredContext).
     pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
         let next_sig = match frame.overlay.as_ref() {
             Some(OverlayView::Radial(_)) => frame.overlay_stamp.clone(),

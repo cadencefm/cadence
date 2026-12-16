@@ -9,6 +9,12 @@ impl App {
             op,
             PointerOp::Viewport(ViewportOp::ScrollDeck { .. } | ViewportOp::ScrollGraph { .. })
         );
+        if self.project_replacement_pending()
+            && !is_scroll
+            && !matches!(op, PointerOp::Overlay(OverlayOp::Sheet(..)))
+        {
+            return Ok(Outcome::default());
+        }
         let before = (!is_scroll).then(|| self.capture_cursor_follow_snapshot());
         // Typed continuous writes may share an address key even when a
         // caller has not bracketed them with an explicit drag generation.

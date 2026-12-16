@@ -91,7 +91,8 @@ pub trait FrameCapture {
 /// Host runtime bridge supplied by the `cadence` binary to the GUI event loop.
 pub trait HostBridge {
     fn snapshot(&self) -> AudioSnapshot;
-    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<()>;
+    /// Returns true if this action or a native dialog it opened accepted a quit.
+    fn apply_outcome(&mut self, app: &mut App, outcome: &Outcome) -> Result<bool>;
     fn poll_midi(&mut self) -> Vec<MidiInputEvent>;
     fn audio_status(&self) -> &str;
     /// Register an immediate event-loop wakeup callback invoked by off-GUI threads (such as `--ctl`).
@@ -111,17 +112,21 @@ pub trait HostBridge {
 pub fn dispatch_midi_events(
     app: &mut App,
     events: impl IntoIterator<Item = MidiInputEvent>,
-    mut apply: impl FnMut(&mut App, &Outcome) -> Result<()>,
+    mut apply: impl FnMut(&mut App, &Outcome) -> Result<bool>,
 ) -> HostPollResult {
     let mut result = HostPollResult::default();
     for event in events {
         match app.handle_midi(event) {
-            Ok(out) => {
-                if let Err(err) = apply(app, &out) {
-                    app.set_status(format!("Audio: {err:#}"));
+            Ok(out) => match apply(app, &out) {
+                Ok(true) => {
+                    return HostPollResult {
+                        redraw: true,
+                        quit: true,
+                    }
                 }
-                result.quit |= out.quit;
-            }
+                Ok(false) => {}
+                Err(err) => app.set_status(format!("Audio: {err:#}")),
+            },
             Err(err) => app.set_status(format!("{err:#}")),
         }
         result.redraw = true;
@@ -739,6 +744,9 @@ impl GuiApp<'_> {
 
     fn poll_background(&mut self) -> HostPollResult {
         let mut result = drain_midi(self.app, self.host);
+        if result.quit {
+            return result;
+        }
         self.redraw_needed |= result.redraw;
         match self.app.poll_browser_updates() {
             Ok(out) => {
@@ -833,15 +841,24 @@ impl GuiApp<'_> {
         }
     }
 
+    fn dispatch_input(&mut self, event_loop: &ActiveEventLoop, out: &Outcome) -> bool {
+        match self.host.apply_outcome(self.app, out) {
+            Ok(true) => {
+                self.shutdown();
+                event_loop.exit();
+                true
+            }
+            Ok(false) => false,
+            Err(err) => {
+                self.app.set_status(format!("Audio: {err:#}"));
+                false
+            }
+        }
+    }
+
     fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
         let out = self.app.request_quit();
-        if let Err(err) = self.host.apply_outcome(self.app, &out) {
-            self.app.set_status(format!("Audio: {err:#}"));
-        }
-        if out.quit {
-            self.shutdown();
-            event_loop.exit();
-        } else {
+        if !self.dispatch_input(event_loop, &out) {
             self.redraw_needed = true;
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
@@ -934,12 +951,7 @@ impl GuiApp<'_> {
             self.pointer
                 .handle_event(event, self.app, frame, gpu.display_list.hits())
         };
-        if let Err(err) = self.host.apply_outcome(self.app, &res.outcome) {
-            self.app.set_status(format!("Audio: {err:#}"));
-        }
-        if res.outcome.quit {
-            self.shutdown();
-            event_loop.exit();
+        if self.dispatch_input(event_loop, &res.outcome) {
             return;
         }
         self.set_cursor_if_changed(res.cursor);
@@ -993,6 +1005,9 @@ impl GuiApp<'_> {
 
 impl ApplicationHandler<GuiWake> for GuiApp<'_> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: GuiWake) {
+        if self.shutdown_done {
+            return;
+        }
         match event {
             GuiWake::Host => {
                 let polled = self.poll_background();
@@ -1110,6 +1125,9 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        if self.shutdown_done {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.request_quit(event_loop);
@@ -1345,14 +1363,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                         };
                                         self.pointer.finish_key_pie(lower, self.app, frame)
                                     };
-                                    if let Err(err) =
-                                        self.host.apply_outcome(self.app, &res.outcome)
-                                    {
-                                        self.app.set_status(format!("Audio: {err:#}"));
-                                    }
-                                    if res.outcome.quit {
-                                        self.shutdown();
-                                        event_loop.exit();
+                                    if self.dispatch_input(event_loop, &res.outcome) {
                                         return;
                                     }
                                     self.set_cursor_if_changed(res.cursor);
@@ -1417,8 +1428,8 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                 fallback_center,
                             )
                         };
-                        if let Err(err) = self.host.apply_outcome(self.app, &res.outcome) {
-                            self.app.set_status(format!("Audio: {err:#}"));
+                        if self.dispatch_input(event_loop, &res.outcome) {
+                            return;
                         }
                         self.set_cursor_if_changed(res.cursor);
                         if let Some(gpu) = &mut self.gpu {
@@ -1442,12 +1453,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
                 match self.app.handle_key(key) {
                     Ok(out) => {
-                        if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                            self.app.set_status(format!("Audio: {err:#}"));
-                        }
-                        if out.quit {
-                            self.shutdown();
-                            event_loop.exit();
+                        if self.dispatch_input(event_loop, &out) {
                             return;
                         }
                     }
@@ -1520,6 +1526,9 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.shutdown_done {
+            return;
+        }
         if self.poll_background().quit {
             self.shutdown();
             event_loop.exit();
@@ -1632,8 +1641,8 @@ mod tests {
             }
         }
 
-        fn apply_outcome(&mut self, _app: &mut App, _outcome: &Outcome) -> Result<()> {
-            Ok(())
+        fn apply_outcome(&mut self, _app: &mut App, outcome: &Outcome) -> Result<bool> {
+            Ok(outcome.quit)
         }
 
         fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
@@ -1663,9 +1672,9 @@ mod tests {
             fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
                 std::mem::take(&mut self.events)
             }
-            fn apply_outcome(&mut self, _app: &mut App, out: &Outcome) -> Result<()> {
+            fn apply_outcome(&mut self, _app: &mut App, out: &Outcome) -> Result<bool> {
                 self.dispatched.extend_from_slice(&out.live_notes);
-                Ok(())
+                Ok(out.quit)
             }
         }
 

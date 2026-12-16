@@ -402,8 +402,10 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         other => panic!("expected UNSAVED TAKE Confirm overlay, got {other:?}"),
     }
 
-    // Confirm with `s` (SaveAndContinue): saves the unsaved take to takes/, leaves project untouched, loads target take.
-    app.press_keys(["s"]).unwrap();
+    assert!(app
+        .hints()
+        .contains(&("Enter / S".into(), "save take & load".into())));
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(
         io.read_file(&project_path).is_none(),

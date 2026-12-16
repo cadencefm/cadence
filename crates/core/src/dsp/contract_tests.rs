@@ -458,6 +458,113 @@ fn stereo_stimulus(frames: usize, sr: f64, amp: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// An impulse exposes phase shift and tails even when a steady-state meter
+/// reads exactly unity. A lookahead device must keep its declared delay.
+fn assert_transparent(effect: &mut impl StereoEffect, bypassed: bool, label: &str) {
+    let latency = effect.latency_frames();
+    let mut input = vec![[0.0; 2]; latency + 257];
+    input[0] = [1.5, -0.75];
+    input[40] = [-0.125, 1.125];
+    input[41] = [0.375, -0.25];
+    let mut output = input.clone();
+    for block in output.chunks_mut(17) {
+        effect.process_block(block, bypassed);
+    }
+    for (i, actual) in output.iter().enumerate() {
+        let expected = i.checked_sub(latency).map_or([0.0; 2], |k| input[k]);
+        assert_eq!(
+            *actual, expected,
+            "{label} at frame {i}, declared latency {latency}"
+        );
+    }
+}
+
+#[test]
+fn bypass_keeps_the_declared_latency_from_the_first_frame() {
+    for sr in CONTRACT_SAMPLE_RATES {
+        for case in all_effect_cases() {
+            let mut fx = case.build(sr);
+            fx.apply(case.preset_a, 0.0);
+            assert_transparent(&mut fx, true, &case.name);
+        }
+    }
+}
+
+#[test]
+fn drive_neutral_and_bypass_are_transparent_after_a_parameter_ride() {
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        for mode in DriveMode::ALL {
+            let hot = DrivePatch {
+                mode,
+                drive: 0.82,
+                asymmetry: -0.75,
+                tone_hz: DRIVE_MIN_TONE_HZ,
+                mix: 1.0,
+                output_db: 0.0,
+            };
+            for (patch, bypassed) in [
+                (DrivePatch { drive: 0.0, ..hot }, false),
+                (
+                    DrivePatch {
+                        mix: math::LIN_FLOOR_F32,
+                        output_db: 6.0,
+                        ..hot
+                    },
+                    false,
+                ),
+                (hot, true),
+            ] {
+                let mut fx = Drive::new(sr);
+                fx.set_parameters(hot);
+                for _ in 0..128 {
+                    fx.process([0.6, -0.3], false);
+                }
+                fx.set_parameters(patch);
+                for _ in 0..(sr * 0.08) as usize {
+                    fx.process([0.6, -0.3], bypassed);
+                }
+                assert!(fx.is_quiet(bypassed), "{patch:?}");
+                assert_transparent(&mut fx, bypassed, "settled Drive");
+                fx.set_parameters(hot);
+                for _ in 0..128 {
+                    assert_eq!(fx.process([0.0; 2], false), [0.0; 2], "stale Drive tail");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn drive_wakes_at_the_same_point_in_a_fade_as_continuous_processing() {
+    for sr in CONTRACT_SAMPLE_RATES {
+        let on = DrivePatch::default();
+        let off = DrivePatch { drive: 0.0, ..on };
+        let mut a = Drive::new(sr);
+        let mut b = Drive::new(sr);
+        for (patch, n) in [(off, 32), (on, 11), (off, 19), (on, 2048), (off, 4096)] {
+            for fx in [&mut a, &mut b] {
+                fx.set_parameters(patch);
+                assert!(fx.is_quiet(false));
+            }
+            for _ in 0..n {
+                a.process([0.0; 2], false);
+            }
+            b.advance_silent_frames(n, false);
+        }
+        assert_transparent(&mut b, false, "sleeping Drive");
+        for fx in [&mut a, &mut b] {
+            fx.set_parameters(on);
+        }
+        for _ in 0..(sr as usize / 8) {
+            a.process([0.0; 2], false);
+        }
+        b.advance_silent_frames(sr as usize / 8, false);
+        for frame in stereo_stimulus(161, sr, 0.7) {
+            assert_eq!(a.process(frame, false), b.process(frame, false));
+        }
+    }
+}
+
 fn step_clock(frame: usize, sr: f64, bpm: f64) -> f64 {
     frame as f64 * bpm / (15.0 * sr)
 }
@@ -962,6 +1069,352 @@ fn all_effects_and_modes_satisfy_reset_determinism_hygiene_and_gr_contracts() {
                     case.name
                 );
                 assert!(gr.iter().all(|&g| g.is_finite() && g >= 0.0));
+            }
+        }
+    }
+}
+
+mod drive_response {
+    use super::*;
+    use crate::rack::DriveModule;
+
+    const PEAK: f64 = 0.125;
+    const RATES: [f64; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
+    const FREQUENCIES: [f64; 6] = [20.0, 60.0, 1000.0, 8000.0, 10_000.0, 16_000.0];
+
+    // Correlate against sine and cosine over whole cycles at every sample rate.
+    // The normalized dry fundamental is (1, 0). Harmonics cannot mask a notch.
+    fn fundamental(sr: f64, hz: f64, mut process: impl FnMut(f64) -> f64) -> (f64, f64) {
+        let frames = sr as usize / if hz < 1000.0 { 20 } else { 100 };
+        let mut i = 0.0;
+        let mut q = 0.0;
+        for n in 0..3 * frames {
+            let (sin, cos) = (TAU * hz * n as f64 / sr).sin_cos();
+            let y = process(PEAK * sin);
+            if n >= 2 * frames {
+                i += y * sin;
+                q += y * cos;
+            }
+        }
+        let scale = 2.0 / (PEAK * frames as f64);
+        (i * scale, q * scale)
+    }
+
+    fn check_near_dry(measure: impl Fn(f64, f64, DriveModule) -> (f64, f64)) {
+        let tiny = math::LIN_FLOOR_F32.next_up();
+        // Probe both axes independently. The permissible error contracts
+        // toward zero, with a wider margin at 1% Drive.
+        let settings = [
+            (0.001, 1.0),
+            (0.35, 0.001),
+            (0.0001, 1.0),
+            (0.35, 0.0001),
+            (tiny, 1.0),
+            (0.35, tiny),
+            (0.01, 1.0),
+        ];
+        for sr in RATES {
+            for mode in DriveMode::ALL {
+                for tone_hz in [DRIVE_MIN_TONE_HZ, 7500.0, DRIVE_MAX_TONE_HZ] {
+                    for (drive, mix) in settings {
+                        let patch = DriveModule {
+                            mode,
+                            drive,
+                            mix,
+                            tone_hz,
+                            asymmetry: 0.2,
+                            output_db: 0.0,
+                        };
+                        let limit = (f64::from(drive.min(mix)) / 0.001).min(2.0);
+                        for hz in FREQUENCIES {
+                            let (i, q) = measure(sr, hz, patch);
+                            let gain = lin_to_db_f64(i.hypot(q));
+                            let phase = q.atan2(i).to_degrees();
+                            let parallel = lin_to_db_f64(0.5 * (1.0 + i).hypot(q));
+                            assert!(
+                                gain.abs() <= 0.1 * limit
+                                    && phase.abs() <= limit
+                                    && parallel.abs() <= 0.1 * limit,
+                                "{sr} Hz, {hz} Hz, {patch:?}: gain {gain:.6} dB, phase {phase:.6}°, parallel sum {parallel:.6} dB"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_preserves_level_and_phase_as_drive_or_mix_approaches_zero() {
+        check_near_dry(|sr, hz, patch| {
+            let mut insert = Drive::new(sr);
+            insert.set_parameters(patch.to_drive_patch());
+            fundamental(sr, hz, |x| {
+                f64::from(insert.process([x as f32; 2], false)[0])
+            })
+        });
+    }
+
+    #[test]
+    fn voice_preserves_level_and_phase_as_drive_cv_or_mix_approaches_zero() {
+        check_near_dry(|sr, hz, patch| {
+            let mut voice = VoiceDrive::new(
+                DriveModule {
+                    drive: 0.0,
+                    ..patch
+                },
+                sr,
+            );
+            fundamental(sr, hz, |x| {
+                voice.process_stereo([x; 2], f64::from(patch.drive))[0]
+            })
+        });
+    }
+
+    #[test]
+    fn active_mix_blends_the_current_input_with_the_wet_frame() {
+        for mode in DriveMode::ALL {
+            let mut inserts = [0.0, 0.25, 0.5, 0.75, 1.0].map(|mix| {
+                let mut fx = Drive::new(48_000.0);
+                fx.set_parameters(DrivePatch {
+                    mode,
+                    mix,
+                    drive: 0.35,
+                    ..DrivePatch::default()
+                });
+                fx
+            });
+            let mut changed = false;
+            for input in [0.75_f32, -0.5, 0.0, 0.125, -0.875, 0.0]
+                .into_iter()
+                .cycle()
+                .take(256)
+            {
+                let [dry, quarter, half, three_quarters, wet] = inserts
+                    .each_mut()
+                    .map(|fx| fx.process([input; 2], false)[0]);
+                assert_eq!(dry, input);
+                changed |= (wet - dry).abs() > 0.05;
+                for (actual, mix) in [(quarter, 0.25), (half, 0.5), (three_quarters, 0.75)] {
+                    let expected = dry * (1.0 - mix) + wet * mix;
+                    assert!(
+                        (actual - expected).abs() < 1e-6,
+                        "{mode:?} Mix {mix}: {actual} vs {expected}"
+                    );
+                }
+            }
+            assert!(changed, "{mode:?} must color the signal");
+        }
+    }
+
+    #[test]
+    fn parallel_drive_does_not_cut_a_deep_notch_in_the_high_register() {
+        // Measure relative to the quieter branch so intentional Tone rolloff
+        // and saturation gain are distinct from cancellation.
+        for sr in [44_100.0, 48_000.0] {
+            for mode in DriveMode::ALL {
+                for tone_hz in [600.0, 7500.0, 12_000.0, DRIVE_MAX_TONE_HZ] {
+                    for drive in [0.2, 0.35, 0.5, 0.75, 1.0] {
+                        let patch = DrivePatch {
+                            mode,
+                            drive,
+                            tone_hz,
+                            ..DrivePatch::default()
+                        };
+                        for hz in [8000.0, 10000.0, 14000.0, 15800.0, 16000.0, 17000.0, 18000.0] {
+                            let mut fx = Drive::new(sr);
+                            fx.set_parameters(patch);
+                            let (i, q) = fundamental(sr, hz, |x| {
+                                f64::from(fx.process([x as f32; 2], false)[0])
+                            });
+                            let weaker = i.hypot(q).min(1.0);
+                            for mix in [0.125, 0.25, 0.5, 0.75, 0.875] {
+                                let level = (1.0 - mix + mix * i).hypot(mix * q);
+                                assert!(level>=0.5*weaker,"{sr}Hz, {hz}Hz, {patch:?} mix {mix}, level {level}, weaker {weaker}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tone_readout_matches_the_driven_branch_and_opens_to_unity() {
+        for sr in RATES {
+            let patch = DrivePatch {
+                mode: DriveMode::HardClip,
+                drive: 1.0,
+                ..DrivePatch::default()
+            };
+            assert!(!patch.tone_active());
+            // At maximum Hard Clip only the processed branch contributes.
+            // Divide out its harmonic response with a fully open reference.
+            let measure = |hz: f64, patch: DrivePatch| {
+                let mut fx = Drive::new(sr);
+                fx.set_parameters(patch);
+                let (i, q) =
+                    fundamental(sr, hz, |x| f64::from(fx.process([x as f32; 2], false)[0]));
+                i.hypot(q)
+            };
+            for hz in [1000.0, 6000.0, 10000.0, 16000.0] {
+                let reference = measure(hz, patch);
+                assert_eq!(patch.tone_response_db(hz, sr), 0.0);
+                for tone_hz in [600.0, 6000.0, 12_000.0, 17_999.0] {
+                    let set = DrivePatch { tone_hz, ..patch };
+                    let gain = lin_to_db_f64(measure(hz, set) / reference);
+                    let shown = set.tone_response_db(hz, sr);
+                    assert!(
+                        (gain - shown).abs() < 0.04,
+                        "{sr}Hz {hz}Hz tone {tone_hz} displayed {shown} measured {gain}"
+                    );
+                    if hz == 6000.0 && tone_hz == 6000.0 {
+                        assert!((gain + 3.0103).abs() < 0.04);
+                    }
+                    if tone_hz == 17999.0 {
+                        assert!(gain.abs() < 0.01);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folding_to_dc_does_not_leave_a_sustained_offset() {
+        // The third harmonic of this input lands exactly at the sample rate.
+        for mode in DriveMode::ALL {
+            let mut fx = Drive::new(48_000.0);
+            fx.set_parameters(DrivePatch {
+                drive: 1.0,
+                asymmetry: 1.0,
+                mode,
+                ..DrivePatch::default()
+            });
+            let mut sum = 0.0;
+            for n in 0..12_000 {
+                let x = (PEAK * (TAU * f64::from(n) / 3.0).sin()) as f32;
+                let y = fx.process([x; 2], false);
+                if n >= 7200 {
+                    sum += f64::from(y[0]);
+                }
+            }
+            assert!((sum / 4800.0).abs() < 0.002, "{mode:?} DC {}", sum / 4800.0);
+        }
+    }
+
+    #[test]
+    fn bipolar_cv_sweeping_through_zero_does_not_switch_the_dry_signal() {
+        for mode in DriveMode::ALL {
+            let patch = DriveModule {
+                mode,
+                drive: 0.0,
+                ..DriveModule::default()
+            };
+            let mut voice = VoiceDrive::new(patch, 48_000.0);
+            for n in 0..4800 {
+                let phase = TAU * f64::from(n) / 4800.0;
+                let cv = -0.001 * phase.cos();
+                let x = PEAK * (800.0 * phase).sin();
+                let y = voice.process_stereo([x; 2], cv)[0];
+                assert!(
+                    (y - x).abs() < 0.03 * PEAK,
+                    "{mode:?} at CV {cv}: {x} -> {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn asymmetric_modulation_rejects_dc_even_when_cv_crosses_zero() {
+        let sr = 48_000.0;
+        for mode in DriveMode::ALL {
+            let patch = DriveModule {
+                mode,
+                drive: 0.0,
+                asymmetry: 1.0,
+                ..DriveModule::default()
+            };
+            let mut voice = VoiceDrive::new(patch, sr);
+            let mut insert = Drive::new(sr);
+            let mut sums = [0.0; 2];
+            for n in 0..96_000 {
+                let t = TAU * f64::from(n) / sr;
+                let x = (0.6 * (1000.0 * t).sin()) as f32;
+                let cv = (10.0 * t).cos();
+                if n % 32 == 0 {
+                    insert.set_parameters(DrivePatch {
+                        drive: 0.5 + 0.5 * cv as f32,
+                        ..patch.to_drive_patch()
+                    });
+                }
+                let a = voice.process_stereo([f64::from(x); 2], cv);
+                let b = insert.process([x; 2], false);
+                if n >= 48_000 {
+                    sums[0] += a[0];
+                    sums[1] += f64::from(b[0]);
+                }
+            }
+            for sum in sums {
+                assert!(sum.abs() / sr < 1e-4, "{mode:?} DC {}", sum / sr);
+            }
+        }
+    }
+
+    #[test]
+    fn reengaging_on_a_rest_cannot_replay_the_neutral_input() {
+        for mode in DriveMode::ALL {
+            let hot = DrivePatch {
+                mode,
+                drive: 0.8,
+                asymmetry: 1.0,
+                ..DrivePatch::default()
+            };
+            for skip in [false, true] {
+                let mut fx = Drive::new(48_000.0);
+                for patch in [hot, DrivePatch { drive: 0.0, ..hot }] {
+                    fx.set_parameters(patch);
+                    for i in 0..4800 {
+                        let x = 0.6 * (TAU * f64::from(i) / 48.0).sin() as f32;
+                        fx.process([x; 2], false);
+                    }
+                }
+                fx.set_parameters(hot);
+                assert!(fx.is_quiet(false));
+                if skip {
+                    fx.advance_silent_frames(64, false);
+                }
+                let mut rest = [[0.0; 2]; 128];
+                fx.process_block(&mut rest, false);
+                assert!(
+                    rest.iter().all(|frame| *frame == [0.0; 2]),
+                    "{mode:?} skip={skip}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interrupting_a_mode_fade_preserves_the_sounding_blend() {
+        let mut fx = Drive::new(48_000.0);
+        let mut prior = 0.0;
+        for (mode, frames) in [
+            (DriveMode::Tape, 24000),
+            (DriveMode::Fold, 64),
+            (DriveMode::Tape, 32),
+            (DriveMode::HardClip, 128),
+            (DriveMode::Fold, 256),
+        ] {
+            fx.set_parameters(DrivePatch {
+                mode,
+                drive: 1.0,
+                ..DrivePatch::default()
+            });
+            for _ in 0..frames {
+                let out = fx.process([0.25; 2], false)[0];
+                if frames != 24000 {
+                    assert!((out - prior).abs() < 0.02, "{mode:?} {prior} -> {out}");
+                }
+                prior = out;
             }
         }
     }

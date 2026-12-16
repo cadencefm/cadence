@@ -5,6 +5,7 @@
 //! the transport step it landed on. Because every change lands on a step and
 //! folds through the same [`PerformanceState`] transition as live playback, a
 //! take replays exactly and renders offline deterministically.
+pub mod relocation;
 mod review;
 pub use review::{TakeBar, TakeReview};
 
@@ -946,8 +947,9 @@ impl Take {
                 },
                 TakeChange::Segment { segment } => Change::Timeline { segment: *segment },
                 TakeChange::Edits { edits } => {
-                    let mut next = (*state.project).clone();
-                    next.apply_transaction_validated(edits)
+                    let next = state
+                        .project
+                        .edited(edits)
                         .with_context(|| format!("Take edit at step {}", event.at))?;
                     Change::Song {
                         project: Arc::new(next),

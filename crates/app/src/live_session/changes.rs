@@ -72,9 +72,7 @@ impl LiveSession {
                         label: label.clone(),
                     });
                 }
-                if doc.flags().muted_lanes != flags.muted_lanes
-                    || doc.flags().solo_lanes != flags.solo_lanes
-                {
+                if !doc.flags().same_lanes(flags) {
                     last = Some(performance.enqueue(
                         batch.at,
                         Change::Flags {

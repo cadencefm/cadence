@@ -318,6 +318,9 @@ mod unix_impl {
                         summary.quit |= quit;
                         summary.audio_reconfigured |= audio_reconfigured;
                         let _ = pending.reply_tx.send(response);
+                        if quit {
+                            break;
+                        }
                     }
                     HostRequestOutcome::DeferredLiveListen(job) => {
                         let req_id = job.request_id().cloned();

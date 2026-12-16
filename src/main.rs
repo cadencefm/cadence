@@ -629,10 +629,10 @@ fn run() -> Result<()> {
         );
     }
 
-    let project_is_import = args
-        .project
-        .as_deref()
-        .is_some_and(cadence_formats::is_known_import_path);
+    let project_is_import = args.project.as_deref().is_some_and(|path| {
+        cadence_formats::find_import_format_for_path(path).is_some()
+            || cadence_formats::is_known_import_path(path)
+    });
     let has_output_producer = args.script.is_some()
         || args.key_script.is_some()
         || args.render.is_some()
@@ -756,62 +756,52 @@ fn run() -> Result<()> {
     let user_config = config_load.config;
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
     let mut startup_warning = config_load.warning;
-    let import_presets = |import_path: &Path| {
-        cadence_formats::presets::discover_presets(
-            &args.preset_dir,
-            Some(import_path),
-            &user_config,
-        )
+    let library = |path: &Path| {
+        if args.sample_roots_only {
+            SampleLibrary::from_roots_only(&args.sample_dir, Some(path))
+        } else {
+            cadence_formats::samples::discover_samples_with_config(
+                &args.sample_dir,
+                Some(path),
+                &user_config,
+            )
+        }
     };
-    let (project, flags, save_path, import_status) = if let Some(path) = &args.import {
-        let catalog = import_presets(path);
+    let io = host::FormatsHostIo::default_os();
+    let import = args
+        .import
+        .as_ref()
+        .or_else(|| args.project.as_ref().filter(|_| project_is_import));
+    let (mut app, import_status) = if let Some(path) = import {
+        let catalog =
+            cadence_formats::presets::discover_presets(&args.preset_dir, Some(path), &user_config);
         let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
+        let suggested = path.with_extension("cadence.json");
+        let samples = library(&suggested);
         (
-            imported.project,
-            LiveFlags::default(),
-            path.with_extension("cadence.json"),
+            App::untitled_with_host_io(imported.project, suggested, samples, io)?,
             Some(imported.status_line),
         )
     } else if let Some(path) = &args.project {
-        if cadence_formats::find_import_format_for_path(path).is_some()
-            || cadence_formats::is_known_import_path(path)
-        {
-            let catalog = import_presets(path);
-            let imported = cadence_formats::import_file_with_presets(path, &catalog)?;
-            (
-                imported.project,
-                LiveFlags::default(),
-                path.with_extension("cadence.json"),
-                Some(imported.status_line),
-            )
+        let (project, flags) = cadence_formats::project::load_document(path)?;
+        (
+            App::with_host_io(project, flags, path.clone(), library(path), io)?,
+            None,
+        )
+    } else {
+        let project = if args.empty {
+            Project::empty_with_config(&user_config)
         } else {
-            let (project, flags) = cadence_formats::project::load_document(path)?;
-            (project, flags, path.clone(), None)
-        }
-    } else if args.empty {
+            Project::demo()
+        };
+        let suggested = PathBuf::from("cadence-project.json");
+        let samples = library(&suggested);
         (
-            Project::empty_with_config(&user_config),
-            LiveFlags::default(),
-            PathBuf::from("cadence-project.json"),
-            None,
-        )
-    } else {
-        (
-            Project::demo(),
-            LiveFlags::default(),
-            PathBuf::from("cadence-project.json"),
+            App::untitled_with_host_io(project, suggested, samples, io)?,
             None,
         )
     };
-    let library = if args.sample_roots_only {
-        SampleLibrary::from_roots_only(&args.sample_dir, Some(&save_path))
-    } else {
-        cadence_formats::samples::discover_samples_with_config(
-            &args.sample_dir,
-            Some(&save_path),
-            &user_config,
-        )
-    };
+    let save_path = app.document().save_path().clone();
     let custom_presets = (!args.preset_dir.is_empty()).then(|| {
         let catalog = cadence_formats::presets::discover_presets(
             &args.preset_dir,
@@ -828,13 +818,6 @@ fn run() -> Result<()> {
             cadence_formats::filter_grooves::discover_filter_grooves(Some(&save_path), &user_config)
         }
     };
-    let mut app = App::with_host_io(
-        project,
-        flags,
-        save_path.clone(),
-        library,
-        host::FormatsHostIo::default_os(),
-    )?;
     app.set_filter_grooves(process_grooves);
     if let Some((catalog, _)) = custom_presets {
         app.set_preset_catalog(catalog);
@@ -909,8 +892,16 @@ fn run() -> Result<()> {
         let reader = BufReader::new(io::Cursor::new(bytes));
         host::process_requests(&mut app, reader, io::stdout().lock(), None)?;
     }
-    if let Some(path) = &args.key_script {
-        let summary = host::replay_key_script(&mut app, path)?;
+    let key_summary = args
+        .key_script
+        .as_deref()
+        .map(|path| host::replay_key_script(&mut app, path))
+        .transpose()?;
+    ensure!(
+        !app.project_replacement_pending(),
+        "Project replacement awaits confirmation. Save, discard or cancel before ending the script."
+    );
+    if let Some(summary) = key_summary {
         println!("{summary}");
     }
     if args.check {

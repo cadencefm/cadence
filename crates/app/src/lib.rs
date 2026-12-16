@@ -1,5 +1,6 @@
 //! Session/controller for the retained material workspace.
 //! Musical edits pass through one validated transaction; key input is an adapter.
+use crate::confirm::{project::ProjectRequest, ConfirmAction};
 use crate::drafts::{Draft, DraftOutcome, DraftView, PropertySheet, WorkflowDraft, WorkflowKind};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::SampleIssue;
@@ -15,13 +16,12 @@ use cadence_core::rack::{
 use cadence_core::runtime::{SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
+pub use cadence_core::store::MAX_PROJECT_BYTES;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
-const HISTORY_LIMIT: usize = 128;
-pub use cadence_core::store::MAX_PROJECT_BYTES;
 
 pub use cadence_core::material::{
     ArpMode, Boundary, ConductorSlots, Consumer, ContextMode, Edit, EditTiming, EventOrigin, Id,
@@ -46,6 +46,7 @@ mod browser;
 mod capture_session;
 mod clipboard;
 pub(crate) mod commands;
+mod confirm;
 mod controls;
 mod devices;
 mod document;
@@ -109,6 +110,7 @@ pub use drafts::workflow;
 pub use editing::snap_note_gate;
 pub use file_hub::{
     ExportMode, ExportScopeKind, ExportSummary, FileDialogRequest, FileEntryKind, FileHubTab,
+    ProjectSaveRequest,
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use host_io::{
@@ -156,6 +158,7 @@ use browser::BrowserTarget;
 use cadence_core::arrangement_view::EventKey;
 use capture_session::CaptureSession;
 pub use document::Document;
+use document::DocumentPath;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
 use live_session::LiveSession;
@@ -214,22 +217,6 @@ pub enum MixerSlot {
     Duck(usize),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ConfirmAction {
-    Quit,
-    New(Option<String>),
-    Open(PathBuf),
-    ImportExternal(PathBuf),
-    LoadTake(PathBuf),
-    DeleteRack(Id),
-    DeleteEffect(Id),
-    DeleteNode(Id),
-    DeleteLane(Id),
-    DeleteSection(Id),
-    DiscardTake,
-    ClearMidiMappings,
-    SwitchMidiProfile(String),
-}
 /// A live voice has one gate for each rack and pitch. Perform attacks and
 /// releases in delivery order, including across merged outcomes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -475,11 +462,38 @@ impl App {
         Self::with_host_io(project, LiveFlags::default(), save_path, library, io)
     }
 
-    /// Full constructor injecting [`HostIo`] alongside explicit `LiveFlags` and `SampleLibrary`.
+    /// Start a demo, blank song or import. Its suggested path locates assets
+    /// but the first save must go through Save As.
+    pub fn untitled_with_host_io(
+        project: Project,
+        suggested_path: PathBuf,
+        library: SampleLibrary,
+        io: Arc<dyn HostIo>,
+    ) -> Result<Self> {
+        Self::initialize(
+            project,
+            LiveFlags::default(),
+            DocumentPath::Suggested(suggested_path),
+            library,
+            io,
+        )
+    }
+
+    /// Start a named native document whose path is the Quick Save destination.
     pub fn with_host_io(
         project: Project,
         flags: LiveFlags,
         save_path: PathBuf,
+        library: SampleLibrary,
+        io: Arc<dyn HostIo>,
+    ) -> Result<Self> {
+        Self::initialize(project, flags, DocumentPath::Native(save_path), library, io)
+    }
+
+    fn initialize(
+        project: Project,
+        flags: LiveFlags,
+        save_path: DocumentPath,
         library: SampleLibrary,
         io: Arc<dyn HostIo>,
     ) -> Result<Self> {
@@ -493,7 +507,7 @@ impl App {
         let assets = AssetCatalogs::discover(
             library,
             io.as_ref(),
-            &save_path,
+            save_path.path(),
             &asset_base,
             preferences.get(),
         );
@@ -881,7 +895,7 @@ impl App {
             .filter(|s| {
                 self.doc
                     .compiled()
-                    .required_rack_ids
+                    .required_rack_ids()
                     .contains(&s.key.rack_id)
             })
             .collect()
@@ -1006,175 +1020,6 @@ impl App {
     }
     pub fn in_confirm_mode(&self) -> bool {
         self.overlays.confirm().is_some()
-    }
-    /// Action-specific labels for the active [`ConfirmAction`]:
-    /// `(confirm_button_label, optional_save_and_continue_button_label)`.
-    pub(crate) fn confirm_button_labels(&self) -> Option<(&'static str, Option<&'static str>)> {
-        let action = self.overlays.confirm()?;
-        let untitled = self.doc.is_untitled();
-        let dirty = self.dirty();
-        Some(match action {
-            ConfirmAction::Quit if dirty => (
-                "Discard & Quit",
-                Some(if untitled {
-                    "Save As…"
-                } else {
-                    "Save & Quit"
-                }),
-            ),
-            ConfirmAction::Quit => ("Quit", None),
-            ConfirmAction::New(_) if dirty => (
-                "Discard & New",
-                Some(if untitled { "Save As…" } else { "Save & New" }),
-            ),
-            ConfirmAction::New(_) => ("New Project", None),
-            ConfirmAction::Open(_) if dirty => (
-                "Discard & Open",
-                Some(if untitled {
-                    "Save As…"
-                } else {
-                    "Save & Open"
-                }),
-            ),
-            ConfirmAction::Open(_) => ("Open", None),
-            ConfirmAction::ImportExternal(_) if dirty => (
-                "Discard & Import",
-                Some(if untitled {
-                    "Save As…"
-                } else {
-                    "Save & Import"
-                }),
-            ),
-            ConfirmAction::ImportExternal(_) => ("Import", None),
-            ConfirmAction::LoadTake(_) if self.session.takes().needs_confirmation() => {
-                ("Discard Take & Load", Some("Save Take & Load"))
-            }
-            ConfirmAction::LoadTake(_) => ("Load Take", None),
-            ConfirmAction::DeleteRack(_)
-            | ConfirmAction::DeleteEffect(_)
-            | ConfirmAction::DeleteNode(_)
-            | ConfirmAction::DeleteLane(_)
-            | ConfirmAction::DeleteSection(_) => ("Delete", None),
-            ConfirmAction::DiscardTake => ("Discard Take", None),
-            ConfirmAction::ClearMidiMappings => ("Clear All", None),
-            ConfirmAction::SwitchMidiProfile(_) => ("Switch", None),
-        })
-    }
-
-    pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
-        let action = self.overlays.confirm()?;
-        Some(match action {
-            ConfirmAction::Quit if self.dirty() && self.doc.is_untitled() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes in this untitled project will be lost.\nChoose Save As… to keep your work before quitting."
-                    .into(),
-            ),
-            ConfirmAction::Quit if self.dirty() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes will be lost.\nSave before quitting, or discard them?".into(),
-            ),
-            ConfirmAction::Quit => ("QUIT CADENCE", "Quit Cadence now?".into()),
-            ConfirmAction::New(_) if self.dirty() && self.doc.is_untitled() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before starting a new project."
-                    .into(),
-            ),
-            ConfirmAction::New(_) if self.dirty() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes will be lost.\nSave before starting a new project, or discard them?"
-                    .into(),
-            ),
-            ConfirmAction::New(_) => ("NEW PROJECT", "Start a fresh blank project?".into()),
-            ConfirmAction::Open(_) if self.dirty() && self.doc.is_untitled() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before opening another project."
-                    .into(),
-            ),
-            ConfirmAction::Open(_) if self.dirty() => (
-                "UNSAVED MATERIAL",
-                "Unsaved changes will be lost.\nSave before opening another project, or discard them?"
-                    .into(),
-            ),
-            ConfirmAction::Open(_) => ("OPEN PROJECT", "Open the selected project?".into()),
-            ConfirmAction::ImportExternal(path) => {
-                let label = find_import_format_for_path(self.io.as_ref(), path)
-                    .map_or("external song", |spec| spec.label);
-                let msg = if self.dirty() && self.doc.is_untitled() {
-                    format!("Unsaved changes in this untitled project will be lost.\nChoose Save As… before importing {label}.")
-                } else if self.dirty() {
-                    format!("Unsaved changes will be lost.\nSave before importing {label}, or discard them?")
-                } else {
-                    format!("Import {label} into a new project?")
-                };
-                ("UNSAVED MATERIAL", msg)
-            }
-            ConfirmAction::LoadTake(_) if self.session.takes().needs_confirmation() => (
-                "UNSAVED TAKE",
-                "The current take has not been saved.\nSave the take before loading, or discard it and load?"
-                    .into(),
-            ),
-            ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
-            ConfirmAction::DeleteRack(id) => (
-                "DELETE RACK",
-                self.rack_delete_summary(*id).unwrap_or_else(|_| "Rack missing".into()),
-            ),
-            ConfirmAction::DeleteEffect(id) => (
-                "DELETE EFFECT",
-                self.effect_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete effect?".into()),
-            ),
-            ConfirmAction::DeleteNode(id) => (
-                "DELETE NODE",
-                self.node_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete node?".into()),
-            ),
-            ConfirmAction::DeleteLane(id) => (
-                "DELETE LANE",
-                self.lane_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete lane?".into()),
-            ),
-            ConfirmAction::DeleteSection(id) => (
-                "DELETE SECTION",
-                self.section_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete section?".into()),
-            ),
-            ConfirmAction::DiscardTake => (
-                "DISCARD TAKE",
-                "Discard this unsaved take and its marks?".into(),
-            ),
-            ConfirmAction::ClearMidiMappings => {
-                let count = self.config().midi_mappings.len();
-                (
-                    "CLEAR USER MIDI MAPPINGS",
-                    format!(
-                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
-                        if count == 1 { "" } else { "s" }
-                    ),
-                )
-            }
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
-                let detail = match (
-                    self.midi().custom_profile(),
-                    self.config().midi_mappings.len(),
-                ) {
-                    (Some(custom), 0) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
-                        custom.name
-                    ),
-                    (Some(custom), n) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' and clears {n} user mapping{}.",
-                        custom.name,
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    (None, n) => format!(
-                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                };
-                ("SWITCH MIDI PROFILE", detail)
-            }
-        })
     }
     pub fn is_transport_prefix(&self) -> bool {
         self.radial()

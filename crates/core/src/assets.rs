@@ -3,11 +3,13 @@
 //! Structural project validity is independent of whether its external assets
 //! can be loaded. Keep the score intact while reporting every unavailable part.
 
+mod relocation;
 use crate::rack::{module_sample_key, ModuleSampleKey};
 use crate::runtime::{lookup_sample_in_bank, sort_sample_bank, SampleBank};
 use crate::sampler::{load_sample_file, SampleData, SampleLibrary};
 use crate::score::ScoreWindow;
 use anyhow::{bail, Result};
+pub use relocation::SampleRelocation;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -149,7 +151,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
     let sorted = bank.is_sorted_by_key(|(id, _)| *id);
     let mut issues = Vec::new();
     for sr in &score.racks {
-        if !score.required_rack_ids.contains(&sr.id()) {
+        if !score.required_rack_ids().contains(&sr.id()) {
             continue;
         }
         let Some(voice) = sr.voice() else {

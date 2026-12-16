@@ -392,26 +392,12 @@ impl SheetOp {
 
     fn activate_overlay_button(app: &mut App, index: usize) -> Result<Outcome> {
         match app.overlays.top() {
-            Some(ActiveOverlay::Confirm(action)) => {
-                let act = action.clone();
-                match index {
-                    0 => app.handle_confirm_overlay(
-                        act,
-                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                    ),
-                    1 => app.dismiss_active_overlay(),
-                    2 if app
-                        .confirm_button_labels()
-                        .is_some_and(|(_, save)| save.is_some()) =>
-                    {
-                        app.handle_confirm_overlay(
-                            act,
-                            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                        )
-                    }
-                    _ => Ok(Outcome::default()),
-                }
-            }
+            Some(ActiveOverlay::Confirm(_)) => match index {
+                0 => app.respond_to_confirm(crate::commands::ConfirmVerb::Confirm),
+                1 => app.dismiss_active_overlay(),
+                2 => app.respond_to_confirm(crate::commands::ConfirmVerb::SaveAndContinue),
+                _ => Ok(Outcome::default()),
+            },
             Some(ActiveOverlay::Properties(sheet)) if index < 2 => {
                 if index == 0 {
                     let modifiers = if sheet.is_chooser() {
@@ -432,8 +418,8 @@ impl SheetOp {
                 }
             }
             Some(ActiveOverlay::FileHub(_)) if index == 0 => {
-                if let Some(hub) = app.overlays.take_file_hub() {
-                    let out = app.request_file_hub_dialog(&hub);
+                if let Some(mut hub) = app.overlays.take_file_hub() {
+                    let out = app.request_file_hub_dialog(&mut hub);
                     app.open_sheet_overlay(ActiveOverlay::FileHub(hub));
                     return Ok(out);
                 }

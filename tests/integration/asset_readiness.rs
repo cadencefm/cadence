@@ -10,7 +10,11 @@ use cadence_core::{
     sampler::SampleLibrary,
 };
 use cadence_formats::project::load_project;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn sampled_project(path: &str) -> Project {
     let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
@@ -104,71 +108,328 @@ fn portable_relative_assets_do_not_fall_back_to_a_different_library_file() {
     assert!(!check(&path, folder.path()).status.success());
 }
 
+fn open_sampled_project(path: &Path, roots: &[PathBuf]) -> App {
+    common::app_with_os_io(
+        load_project(path).unwrap(),
+        path.to_path_buf(),
+        SampleLibrary::from_roots_only(roots, Some(path)),
+    )
+}
+
+#[test]
+fn open_starts_clean_with_its_own_samples_and_empty_history() {
+    let folder = tempfile::tempdir().unwrap();
+    let base = folder.path().canonicalize().unwrap();
+    let first = base.join("first/project.json");
+    let second = base.join("second/project.json");
+    let project = sampled_project("./tone.wav");
+    for (path, frames) in [(&first, 800), (&second, 1600)] {
+        common::write_sine_wav(
+            &path.with_file_name("tone.wav"),
+            1,
+            8000,
+            frames,
+            220.0,
+            0.61,
+        );
+        save(&project, path);
+    }
+    let mut app = open_sampled_project(&first, &[]);
+    let key = module_sample_key(project.racks[0].id, 1, 1);
+    assert_eq!(app.rack_sample(key).unwrap().frames, 800);
+
+    // Leave both an undo and a redo available in the first project.
+    app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
+    app.press_keys(["Ctrl+s"]).unwrap();
+    app.apply(Action::SetTempo { bpm: 143.0 }).unwrap();
+    app.apply(Action::Undo).unwrap();
+    assert!(!app.dirty());
+
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(8);
+    let opened = app
+        .apply(Action::Load {
+            path: second.clone(),
+        })
+        .unwrap();
+    assert!(opened.project_boundary);
+    let take = app.current_take().unwrap().compile(0).unwrap();
+    assert_eq!(app.prepare_take_samples(&take).unwrap()[0][0].1.frames, 800);
+    let revision = app.revision();
+    for action in [Action::Undo, Action::Redo] {
+        assert!(!app.apply(action).unwrap().changed);
+        assert_eq!(app.revision(), revision);
+        assert!(!app.dirty());
+        assert_eq!(app.project(), &project);
+        assert_eq!(app.document().save_path(), &second);
+        let sample = app.rack_sample(key).unwrap();
+        assert_eq!(sample.frames, 1600);
+        assert_eq!(
+            sample.resolved_path.canonicalize().unwrap(),
+            second.with_file_name("tone.wav")
+        );
+    }
+}
+
 #[test]
 fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     let folder = tempfile::tempdir().unwrap();
     let base = folder.path().canonicalize().unwrap();
-    let first = base.join("first");
-    let second = base.join("second");
-    let saved = base.join("saved");
-    for dir in [&first, &second, &saved] {
-        fs::create_dir(dir).unwrap();
+    let source = base.join("source");
+    let copy = base.join("copy");
+    fs::create_dir(&copy).unwrap();
+    let original = source.join("project.json");
+    let destination = copy.join("project.json");
+    let low = ("low.wav", 800);
+    let middle = ("middle.wav", 1200);
+    let high = ("high.wav", 1600);
+    for ((name, frames), hz) in [(low, 220.0), (middle, 330.0), (high, 440.0)] {
+        common::write_sine_wav(&source.join(name), 1, 8000, frames, hz, 0.61);
     }
-    for dir in [&first, &second] {
-        tone(&dir.join("tone.wav"));
-        save(&sampled_project("./tone.wav"), &dir.join("project.json"));
+    let project = sampled_project("./low.wav");
+    save(&project, &original);
+    let mut app = open_sampled_project(&original, &[]);
+    let rack = project.racks[0].id;
+    let key = module_sample_key(rack, 1, 1);
+    for (name, _) in [middle, high] {
+        app.apply(Action::ZoneSetSample {
+            rack: Some(rack),
+            path: format!("./{name}"),
+        })
+        .unwrap();
     }
-    let library = SampleLibrary::from_roots(&[], Some(&first.join("project.json")));
-    let mut app = common::app_with_os_io(
-        sampled_project("./tone.wav"),
-        first.join("project.json"),
-        library,
-    );
-    let id = app.project().racks[0].id;
-    let sample_key = module_sample_key(id, 1, 1);
-    app.ensure_samples_ready().unwrap();
-    app.apply(Action::Load {
-        path: second.join("project.json"),
+    app.apply(Action::Undo).unwrap();
+    assert!(app.dirty());
+    assert_eq!(app.rack_sample(key).unwrap().frames, middle.1);
+    // A directory cannot be overwritten by the project file. A failed
+    // save must not move either side of the history or the current sample.
+    assert!(app.apply(Action::Save { path: copy.clone() }).is_err());
+    assert!(app.dirty());
+    assert_eq!(app.document().save_path(), &original);
+    assert_eq!(app.document().asset_base(), &source);
+    assert_eq!(app.rack_sample(key).unwrap().frames, middle.1);
+    app.apply(Action::Save {
+        path: destination.clone(),
     })
     .unwrap();
-    assert_eq!(
-        app.rack_sample(sample_key)
+
+    let check_copy = |app: &App, (name, frames): (&str, usize), dirty| {
+        assert_eq!(app.dirty(), dirty);
+        assert_eq!(app.document().save_path(), &destination);
+        assert_eq!(app.document().asset_base(), &copy);
+        let (_, _, _, sampler) = app
+            .project()
+            .voice_patch(rack)
             .unwrap()
-            .resolved_path
-            .canonicalize()
-            .unwrap(),
-        second.join("tone.wav")
-    );
-    assert_eq!(app.revision(), 1);
+            .sampler_modules()
+            .next()
+            .unwrap();
+        let locator = Path::new(sampler.path.as_deref().unwrap());
+        assert!(locator.is_relative());
+        assert_eq!(
+            copy.join(locator).canonicalize().unwrap(),
+            source.join(name)
+        );
+        app.ensure_samples_ready().unwrap_or_else(|error| {
+            panic!("Expected {name} at revision {}: {error}", app.revision())
+        });
+        let sample = app.rack_sample(key).unwrap();
+        assert_eq!(sample.frames, frames);
+        assert_eq!(
+            sample.resolved_path.canonicalize().unwrap(),
+            source.join(name)
+        );
+        assert!(!copy.join(name).exists());
+    };
+    check_copy(&open_sampled_project(&destination, &[]), middle, false);
+    check_copy(&app, middle, false);
+    for (action, sample, dirty) in [
+        (Action::Undo, low, true),
+        (Action::Redo, middle, false),
+        (Action::Redo, high, true),
+    ] {
+        let step = app.apply(action).unwrap();
+        assert!(step.changed && !step.project_boundary);
+        check_copy(&app, sample, dirty);
+    }
+
+    app.press_keys(["Ctrl+s"]).unwrap();
+    check_copy(&app, high, false);
+    check_copy(&open_sampled_project(&destination, &[]), high, false);
+    assert_eq!(load_project(&original).unwrap(), project);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(
-        app.rack_sample(sample_key)
-            .unwrap()
-            .resolved_path
-            .canonicalize()
-            .unwrap(),
-        first.join("tone.wav")
-    );
-    assert!(app.dirty());
+    check_copy(&app, middle, true);
     app.apply(Action::Redo).unwrap();
-    assert_eq!(
-        app.rack_sample(sample_key)
-            .unwrap()
-            .resolved_path
-            .canonicalize()
-            .unwrap(),
-        second.join("tone.wav")
+    check_copy(&app, high, false);
+}
+
+#[test]
+fn save_as_keeps_the_catalog_sample_when_the_destination_has_the_same_filename() {
+    let folder = tempfile::tempdir().unwrap();
+    let base = folder.path().canonicalize().unwrap();
+    let original = base.join("A/project.json");
+    let destination = base.join("B/project.json");
+    let roots = [base.join("library")];
+    let source = roots[0].join("tone.wav");
+    tone(&source);
+    common::write_sine_wav(
+        &destination.with_file_name("tone.wav"),
+        1,
+        8000,
+        1600,
+        440.0,
+        0.61,
     );
-    assert!(!app.dirty());
-    let before = app.project().clone();
-    app.save_project(&saved.join("project.json")).unwrap();
-    assert_eq!(app.project(), &before);
-    assert!(check(&saved.join("project.json"), &base).status.success());
-    assert!(!saved.join("tone.wav").exists());
-    assert!(load_project(&saved.join("project.json"))
-        .unwrap()
-        .compile()
-        .is_ok());
+    let project = sampled_project("tone.wav");
+    save(&project, &original);
+    let key = module_sample_key(project.racks[0].id, 1, 1);
+    let assert_catalog_tone = |app: &App| {
+        app.ensure_samples_ready().unwrap();
+        let sample = app.rack_sample(key).unwrap();
+        assert_eq!(sample.resolved_path.canonicalize().unwrap(), source);
+        assert_eq!(sample.frames, 800);
+    };
+    let mut app = open_sampled_project(&original, &roots);
+    assert_catalog_tone(&app);
+    app.apply(Action::Save {
+        path: destination.clone(),
+    })
+    .unwrap();
+    assert_catalog_tone(&app);
+    assert_catalog_tone(&open_sampled_project(&destination, &roots));
+}
+
+#[test]
+fn save_as_through_a_parent_component_preserves_present_and_missing_samples() {
+    for (project_path, locator, present) in [
+        ("A/project.json", "./tone.wav", true),
+        ("A/song/project.json", "../tone.wav", false),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path().canonicalize().unwrap();
+        let original = base.join(project_path);
+        let destination = base.join("A/../B/project.json");
+        let source = base.join("A/tone.wav");
+        if present {
+            tone(&source);
+        }
+        let project = sampled_project(locator);
+        save(&project, &original);
+        let key = module_sample_key(project.racks[0].id, 1, 1);
+        let mut app = open_sampled_project(&original, &[]);
+        assert_eq!(app.ready(), present);
+        assert!(!base.join("B").exists());
+        app.apply(Action::Save { path: destination }).unwrap();
+        assert_eq!(app.ready(), present);
+        assert_eq!(load_project(&original).unwrap(), project);
+
+        if !present {
+            tone(&source);
+        }
+        let reopened = open_sampled_project(&base.join("B/project.json"), &[]);
+        reopened.ensure_samples_ready().unwrap();
+        let sample = reopened.rack_sample(key).unwrap();
+        assert_eq!(sample.resolved_path.canonicalize().unwrap(), source);
+    }
+}
+
+#[test]
+fn save_as_keeps_the_samples_heard_before_and_after_a_queued_song_change() {
+    use cadence_core::material::{Boundary, Edit, EditTiming};
+    for arm_before in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let original = base.join("A/project.json");
+        let copy = base.join("B/project.json");
+        for (name, frames) in [("low.wav", 800), ("high.wav", 1600)] {
+            common::write_sine_wav(&original.with_file_name(name), 1, 8000, frames, 220.0, 0.61);
+            common::write_sine_wav(&copy.with_file_name(name), 1, 8000, 3200, 440.0, 0.61);
+        }
+        let mut project = sampled_project("./low.wav");
+        project.timing.edits = EditTiming::Launch;
+        project.timing.launch = Boundary::Bar;
+        project.end = cadence_core::music::EndRule::Loop;
+        save(&project, &original);
+        let mut app = open_sampled_project(&original, &[]);
+        let rack = project.racks[0].id;
+        let journals = base.join("takes");
+        app.set_session_takes_dir(journals.clone());
+        app.apply(Action::SetTakeArmed { armed: arm_before })
+            .unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(4);
+        app.apply(Action::ZoneSetSample {
+            rack: Some(rack),
+            path: "./high.wav".into(),
+        })
+        .unwrap();
+        let voice = app.project().voice_patch(rack).unwrap().clone();
+        app.apply(Action::Transaction {
+            edits: vec![
+                Edit::UpdateRackVoice { id: rack, voice },
+                Edit::RenameProject {
+                    title: "Refrain".into(),
+                },
+            ],
+        })
+        .unwrap();
+        app.advance(1);
+        let pending = app.live_state().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].at, 16);
+        if arm_before {
+            let prior = app.active_take_path().unwrap().to_path_buf();
+            let before =
+                cadence_formats::take::write_take_jsonl(&app.current_take().unwrap()).unwrap();
+            let blocked = copy.with_file_name("directory.json");
+            fs::create_dir(&blocked).unwrap();
+            assert!(app.apply(Action::Save { path: blocked }).is_err());
+            assert_eq!(app.active_take_path().unwrap(), prior);
+            assert_eq!(app.document().save_path(), &original);
+            assert_eq!(app.live_state().pending, pending);
+            assert_eq!(
+                cadence_formats::take::write_take_jsonl(&app.current_take().unwrap()).unwrap(),
+                before
+            );
+            assert_eq!(fs::read_dir(&journals).unwrap().count(), 1);
+        }
+        app.apply(Action::Save { path: copy.clone() }).unwrap();
+        assert_eq!(app.live_state().pending, pending);
+        assert_eq!(app.sample_bank()[0].1.frames, 1600);
+        if !arm_before {
+            app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        }
+        app.advance(17);
+        assert_eq!(app.live().heard(), app.project());
+        assert_eq!(app.live().heard().title.as_str(), "Refrain");
+        let check_take = |app: &mut App| {
+            let take = app.current_take().unwrap();
+            let states = take.states().unwrap();
+            assert_eq!(
+                states.last().unwrap().1.project.as_ref(),
+                app.live().heard()
+            );
+            let scores = take.compile(0).unwrap();
+            let banks = app.prepare_take_samples(&scores).unwrap();
+            let frames: Vec<_> = banks.iter().map(|bank| bank[0].1.frames).collect();
+            assert_eq!(
+                frames,
+                if arm_before {
+                    vec![800, 1600]
+                } else {
+                    vec![1600]
+                }
+            );
+        };
+        check_take(&mut app);
+        app.apply(Action::Stop).unwrap();
+        app.apply(Action::Save {
+            path: base.join("C/project.json"),
+        })
+        .unwrap();
+        check_take(&mut app);
+    }
 }
 
 #[test]

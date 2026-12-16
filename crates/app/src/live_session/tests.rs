@@ -1,13 +1,18 @@
 //! Exercise rejected and accepted edits against the same recording session.
 use crate::{Action, App, StageChoice};
-use cadence_core::material::{Boundary, Launchable, Project};
+use cadence_core::material::{Boundary, Edit, EditTiming, Launchable, Project};
 use cadence_core::mixer::{LiveFlags, OutParam, RackRef};
 use cadence_core::params::ParamRef;
 use cadence_core::take::TakeChange;
 
 fn recording() -> App {
+    recording_at(Boundary::Now, EditTiming::Now)
+}
+
+fn recording_at(launch: Boundary, edits: EditTiming) -> App {
     let mut project = Project::demo();
-    project.timing.launch = Boundary::Now;
+    project.timing.launch = launch;
+    project.timing.edits = edits;
     project.end = cadence_core::music::EndRule::Loop;
     let mut app = App::new_in_memory(project, "working.json".into()).unwrap();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
@@ -217,7 +222,6 @@ fn arming_mid_ride_replays_the_initial_value_and_release() {
 
 #[test]
 fn stop_preserves_authored_changes_that_have_not_sounded_yet() {
-    use cadence_core::material::{Edit, EditTiming};
     let mut project = Project::demo();
     project.timing.edits = EditTiming::Launch;
     project.timing.launch = Boundary::Bar;
@@ -236,6 +240,209 @@ fn stop_preserves_authored_changes_that_have_not_sounded_yet() {
     assert!(app.current_take().unwrap().events.is_empty());
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project(), &project);
+}
+
+#[test]
+fn mixing_and_undo_leave_the_sounding_phrase_and_queued_bar_intact() {
+    let mut app = recording_at(Boundary::Bar, EditTiming::Launch);
+    app.apply(launch(&app)).unwrap();
+    app.advance(4);
+    let original = app.project().clone();
+    let lead = original.lanes[0].id;
+    let bass = original.lanes[1].id;
+    let drums = original.lanes[2].id;
+    let rack = RackRef::Rack(original.lanes[0].rack);
+    app.commit_edit(Edit::SetNote {
+        node: original.lanes[0].placements[0].node,
+        step: 0,
+        events: Vec::new(),
+    })
+    .unwrap();
+    app.apply(Action::Release {
+        lane: lead,
+        at: None,
+    })
+    .unwrap();
+    app.apply(Action::Launch {
+        lane: bass,
+        entry: original.lanes[1].launch[0],
+        at: None,
+    })
+    .unwrap();
+    app.apply(Action::SetLaneMuted {
+        lane: drums,
+        muted: true,
+    })
+    .unwrap();
+    app.apply(Action::JumpSection {
+        section: original.sections[1].id,
+        at: Some(Boundary::Bar),
+    })
+    .unwrap();
+    let pending = app.live_state().pending;
+    assert_eq!(pending.len(), 5);
+    assert!(pending.iter().all(|p| p.at == 16));
+    let mix = || Action::Transaction {
+        edits: vec![
+            Edit::SetParam {
+                address: ParamRef::Out {
+                    rack,
+                    param: OutParam::Gain,
+                },
+                value: 0.42,
+            },
+            Edit::SetParam {
+                address: ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Pan,
+                },
+                value: -0.3,
+            },
+        ],
+    };
+    reject_window(&mut app, |app| app.apply(mix()).map(drop));
+    app.apply(mix()).unwrap();
+    assert_eq!(app.audio_project().rack_ref(rack).unwrap().out.gain, 0.42);
+    assert_eq!(app.live().heard().master.out.pan, -0.3);
+    assert_eq!(app.live_state().pending, pending);
+    app.advance(1);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.live().heard(), &original);
+    assert_ne!(app.project().nodes, original.nodes);
+    assert_eq!(app.live_state().pending, pending);
+    app.advance(1);
+    app.apply(Action::Redo).unwrap();
+    assert_eq!(app.live_state().pending, pending);
+    assert_eq!(app.live().heard().nodes, original.nodes);
+    assert_eq!(app.live().heard().rack_out(rack).unwrap().gain, 0.42);
+    assert_eq!(app.live().active()[0].lane, lead);
+    assert!(!app.live().heard_flags().lane_muted(drums));
+    assert_eq!(app.live().pending_timeline().unwrap().1.from, 16);
+    let take = app.current_take().unwrap();
+    assert_eq!(
+        take.events.iter().map(|e| e.at).collect::<Vec<_>>(),
+        [0, 4, 5, 6]
+    );
+    assert_eq!(
+        take.states().unwrap().last().unwrap().1.project.as_ref(),
+        app.live().heard()
+    );
+
+    app.advance(11);
+    assert!(app.live().pending().is_empty());
+    assert_eq!(app.live().heard(), app.project());
+    assert_eq!(app.live().active()[0].lane, bass);
+    assert_eq!(app.live().active()[0].anchor, 16);
+    assert!(app.live().heard_flags().lane_muted(drums));
+    assert_eq!(app.live().heard_segment().from, 16);
+    let take = app.current_take().unwrap();
+    assert_eq!(take.events.len(), 9);
+    assert!(take.events[4..].iter().all(|event| event.at == 16));
+    let states = take.states().unwrap();
+    let (_, replay) = states.last().unwrap();
+    assert_eq!(replay.project.as_ref(), app.project());
+    assert_eq!(replay.active, app.live().active());
+    assert_eq!(&replay.flags, app.live().heard_flags());
+    assert_eq!(replay.timeline, Some(app.live().heard_segment()));
+}
+
+#[test]
+fn a_ride_on_a_queued_lane_survives_a_fader_move_in_playback_and_replay() {
+    use cadence_core::material::{Lane, Placement};
+    use cadence_core::params::VoiceSlotParam;
+    let mut project = Project::demo();
+    project.timing.edits = EditTiming::Launch;
+    let lead = &project.lanes[0];
+    let node = lead.placements[0].node;
+    let mut lane = Lane::new(project.max_id() + 1, "Response", lead.rack);
+    let id = lane.id;
+    let mut unplaced = project.node(node).unwrap().clone();
+    unplaced.id = id + 1;
+    unplaced.name = None;
+    lane.placements
+        .push(Placement::new(id + 2, unplaced.id, 16, 32));
+    project.nodes.push(unplaced);
+    let mut app = App::new_in_memory(project, "response.json".into()).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(4);
+    app.commit_edit(Edit::PutLane { lane }).unwrap();
+    let target = ParamRef::Lane {
+        lane: id,
+        slot: VoiceSlotParam::Transpose,
+    };
+    app.apply(Action::LiveValue {
+        target,
+        value: Some(0.6),
+    })
+    .unwrap();
+    app.advance(1);
+    app.commit_edit(Edit::SetParam {
+        address: GAIN,
+        value: 0.44,
+    })
+    .unwrap();
+    assert!(app.live().heard().lane(id).is_none());
+    assert_eq!(app.live().pending()[0].at, 16);
+    app.advance(16);
+    let take = app.current_take().unwrap();
+    let states = take.states().unwrap();
+    assert_eq!(
+        states.last().unwrap().1.live_values,
+        app.live().live_values()
+    );
+    let replay = take.compile(0).unwrap();
+    let pitches = |score: &cadence_core::score::ScoreWindow| {
+        (16..21)
+            .flat_map(|step| score.step_events(step))
+            .filter(|ev| ev.lane_id == Some(id))
+            .map(|ev| ev.midi)
+            .collect::<Vec<_>>()
+    };
+    let live = pitches(app.audio_project());
+    assert!(!live.is_empty());
+    assert_eq!(pitches(&replay.last().unwrap().1), live);
+}
+
+#[test]
+fn queued_redundant_fader_write_cannot_restore_an_old_mix_in_the_take() {
+    let mut app = recording_at(Boundary::Bar, EditTiming::Launch);
+    app.advance(4);
+    let gain = |value| Edit::SetParam {
+        address: GAIN,
+        value,
+    };
+    let old = app.project().master.out.gain;
+    app.apply(Action::Transaction {
+        edits: vec![
+            gain(old),
+            Edit::RenameProject {
+                title: "Next bar".into(),
+            },
+        ],
+    })
+    .unwrap();
+    app.commit_edit(Edit::SetNote {
+        node: app.project().lanes[0].placements[0].node,
+        step: 1,
+        events: Vec::new(),
+    })
+    .unwrap();
+    app.commit_edit(gain(0.6)).unwrap();
+    assert_eq!(app.live().pending().len(), 2);
+    assert_eq!(app.live().heard().master.out.gain, 0.6);
+    assert_ne!(app.live().heard().title, app.project().title);
+    app.advance(13);
+    let take = app.current_take().unwrap();
+    assert_eq!(
+        take.events.iter().map(|e| e.at).collect::<Vec<_>>(),
+        [4, 16, 16]
+    );
+    assert_eq!(app.live().heard(), app.project());
+    assert_eq!(
+        take.states().unwrap().last().unwrap().1.project.as_ref(),
+        app.project()
+    );
 }
 
 #[test]
@@ -267,4 +474,45 @@ fn mixed_pair_rejects_both_axes_and_coalesces_accepted_writes() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project(), &original);
     assert_eq!(app.live().live_value(GAIN), Some(0.3));
+}
+
+#[test]
+fn a_strip_move_preserves_an_unplaced_phrase_playing_or_waiting_for_the_bar() {
+    for boundary in [Boundary::Now, Boundary::Bar] {
+        let mut song = Project::demo();
+        let lane = song.lanes[0].id;
+        let mut phrase = song.node(song.lanes[0].placements[0].node).unwrap().clone();
+        phrase.name = None;
+        let id = song.max_id() + 1;
+        phrase.id = id;
+        song.nodes.push(phrase);
+        let mut app = App::new_in_memory(song, "live.json".into()).unwrap();
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        app.advance(4);
+        app.apply(Action::Launch {
+            lane,
+            entry: Launchable::new(id),
+            at: Some(boundary),
+        })
+        .unwrap();
+        app.advance(1);
+        app.commit_edit(Edit::SetParam {
+            address: GAIN,
+            value: 0.44,
+        })
+        .unwrap();
+        app.advance(12);
+        assert!(app.live().heard().node(id).is_some());
+        let active = app.live().lane_state(lane).unwrap();
+        assert_eq!(active.entry.node, id);
+        assert_eq!(
+            active.anchor,
+            if boundary == Boundary::Bar { 16 } else { 4 }
+        );
+        let states = app.current_take().unwrap().states().unwrap();
+        let (_, replay) = states.last().unwrap();
+        assert_eq!(replay.project.as_ref(), app.live().heard());
+        assert_eq!(replay.active, app.live().active());
+    }
 }

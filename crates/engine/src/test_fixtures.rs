@@ -973,7 +973,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for required_midi in [drum_midi::BD, drum_midi::OH, drum_midi::CH] {
         assert!(
             score
-                .events
+                .events()
                 .iter()
                 .any(|ev| ev.rack_idx == 0 && ev.lane_id == Some(1) && ev.midi == required_midi),
             "kitchen_sink_fixture drum kit must emit MIDI {required_midi} events"

@@ -805,6 +805,104 @@ fn bus_to_bus_chained_routing_pdc_and_mute_solo_ancestry() {
     );
 }
 
+// Use the same patch settings on both sides of the voice/rack boundary.
+pub(crate) fn check_transparent_drive(
+    mut check: impl FnMut(cadence_core::rack::DriveModule, bool),
+) {
+    use cadence_core::dsp::{DRIVE_MAX_TONE_HZ, DRIVE_MIN_TONE_HZ};
+    use cadence_core::rack::{DriveMode, DriveModule};
+
+    for mode in DriveMode::ALL {
+        for (tone_hz, asymmetry) in [
+            (DRIVE_MIN_TONE_HZ, -1.0),
+            (7500.0, 0.0),
+            (DRIVE_MAX_TONE_HZ, 1.0),
+        ] {
+            let mut patch = DriveModule {
+                mode,
+                tone_hz,
+                asymmetry,
+                drive: 0.0,
+                output_db: 0.0,
+                mix: 1.0,
+            };
+            for mix in [1.0, 0.5, 0.125, 0.0] {
+                patch.mix = mix;
+                check(patch, false);
+            }
+            patch.drive = 0.8;
+            patch.output_db = -6.0;
+            patch.mix = 0.0;
+            check(patch, false);
+            patch.mix = 1.0;
+            check(patch, true);
+        }
+    }
+}
+
+#[test]
+fn transparent_drive_insert_preserves_each_stereo_frame_and_headroom() {
+    let mut score = stereo_score();
+    score
+        .rack_mut(1)
+        .unwrap()
+        .chain
+        .push(EffectDevice::drive(10));
+    let mut mixer = MixerEngine::new(&score, RATE);
+    check_transparent_drive(|patch, bypassed| {
+        let device = &mut score.rack_mut(1).unwrap().chain[0];
+        device.kind = EffectKind::Drive(patch.to_drive_patch());
+        device.bypassed = bypassed;
+        mixer.adopt(&score, true);
+        mixer.update_controls(&score, 0.0, 0.0, score.bpm);
+        assert_no_heap_operations(|| {
+            for frame in [[1.25, -0.75], [0.0, 0.0], [-0.375, 1.5], [0.0, 0.0]] {
+                let out = mixer.process(&[frame], [0.0; 2], [0.0; 2]);
+                assert_eq!(out, frame, "{patch:?}, bypassed={bypassed}");
+            }
+        });
+    });
+}
+
+#[test]
+fn drive_automation_returns_to_the_current_frame_after_smoothing() {
+    let mut score = stereo_score();
+    score
+        .rack_mut(1)
+        .unwrap()
+        .chain
+        .push(EffectDevice::drive(10));
+    score.mixer.automations.push(MixerAutomation {
+        target: MixerParamTarget::Device {
+            device_id: 10,
+            param: cadence_core::mixer::EffectParam::Drive,
+        }
+        .into(),
+        mode: ValueMode::Hold,
+        points: vec![
+            MixerBreakpoint {
+                step: 0,
+                value: 0.8,
+            },
+            MixerBreakpoint {
+                step: 1,
+                value: 0.0,
+            },
+        ],
+    });
+    let mut mixer = MixerEngine::new(&score, RATE);
+    let hit = [[0.75, -0.25]];
+    mixer.update_controls(&score, 0.0, 0.0, score.bpm);
+    assert_ne!(mixer.process(&hit, [0.0; 2], [0.0; 2]), hit[0]);
+    mixer.update_controls(&score, 1.0, 1.0, score.bpm);
+    for _ in 0..RATE / 4 {
+        mixer.process(&hit, [0.0; 2], [0.0; 2]);
+    }
+    for frame in [[-0.125, 0.875], [0.0, 0.0], hit[0]] {
+        assert_eq!(mixer.process(&[frame], [0.0; 2], [0.0; 2]), frame);
+    }
+}
+
 #[test]
 fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() {
     use cadence_core::mixer::{DelayMode, DriveMode, EffectParam};

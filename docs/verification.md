@@ -6,6 +6,15 @@ Cadence enforces audio determinism, real-time safety, pure controller hermeticit
 
 ---
 
+## Regression testing and quality assessment
+
+Aim for production-grade results. State the intended improvement, what must remain stable and how to judge both **before** implementing a change.
+
+- **Regression testing** asks what changed unexpectedly. With fixed inputs, seeds, clock, build and platform, use byte-identical comparisons for reproducible renders or unchanged paths. Use justified tolerances where a platform or format requires them. Attribute differences before accepting a new reference.
+- **Quality assessment** asks whether the instrument is better. Set measurable bounds and try a real musical task. Listen at matched levels, then at the authored levels. Sweep across control settings, inspect transients, phase and tails, and try the busiest passage. For the editor, inspect useful detail and exercise the gesture during playback. For engineering, check the next caller and measure resource costs.
+
+A repeatable render can sound bad. An improved render can differ intentionally. Explain the tradeoff, recalibrate affected sources and regenerate dependent outputs. Keep the tests for the desired behavior independent of the reference files.
+
 ## 1. Compiler Guarantees Before Tests
 
 Structural invariants — crate dependency firewalls, zero `serde` inside core/engine/app/gui, parse-don't-validate domain types, private clip/color constructors, cohesive traits, and exhaustive enum matching — are enforced by **Cargo and `rustc`** rather than fragile source-parsing meta-tests (see [ARCHITECTURE.md §4](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)).
@@ -17,14 +26,25 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 | 1 | `cargo fmt --all -- --check` | Uniform formatting across all crates, tests, and examples |
 | 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Zero lint warnings across default features (`audio`, `midi`, `gui`, `rbs`) |
 | 3 | `cargo clippy --no-default-features --all-targets -- -D warnings` | Zero lint warnings in minimal headless configuration |
-| 4 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
-| 5 | `cargo test --workspace` | Full workspace unit, integration, protocol, and headless Metal/Vulkan GPU suites |
-| 6 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and showcase signal hygiene |
-| 7 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |
+| 4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Rustdoc rejects warnings such as unresolved references to Rust items. |
+| 5 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
+| 6 | `cargo test --workspace` | Full workspace unit, integration, protocol, and headless Metal/Vulkan GPU suites |
+| 7 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and showcase signal hygiene |
+| 8 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |
 
 ---
 
 Set `CADENCE_DUMP_GPU_DIR` to a fresh directory for visual verification. The GPU and Slug suites require an available adapter when captures are requested. Without a capture request they can skip rendering on a machine without an adapter. Check the exported images at each scale before reporting visual coverage.
+
+## Live mixer edits
+
+Run the same gesture on the same machine before and after changing the live edit path.
+
+```sh
+cargo test --release --test integration -- --exact live_workflow::afterglow_fader_drag_updates_playback_and_undo_restores_the_mix --nocapture
+```
+
+The test drives the Anthem Lead fader through the pointer controller with simulated transport. For each move, it checks the host notification and the gain in both the document and the prepared score. It advances one step, checks the gain heard by the performance, then verifies the same path on undo. The timing covers each controller update, including preparation of the playback window. It excludes transport advancement, the GUI, control socket and device callback. Compare several runs under similar load. Only behavior determines pass or fail.
 
 ## Factory content and repeatability
 

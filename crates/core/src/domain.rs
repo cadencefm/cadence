@@ -78,7 +78,7 @@ impl Bpm {
     }
 
     /// Construct a valid tempo by sanitizing non-finite inputs to [`Self::DEFAULT`] and clamping
-    /// into [`MIN_TEMPO_BPM..=MAX_TEMPO_BPM`].
+    /// to the range from [`Self::MIN`] to [`Self::MAX`].
     #[inline]
     pub fn clamped(bpm: f64) -> Self {
         Self(sanitize_bpm(bpm))
@@ -239,7 +239,7 @@ impl NoteGate {
     }
 
     /// Construct a valid gate length by sanitizing non-finite values to [`Self::DEFAULT`] and
-    /// clamping into [`MIN_GATE_STEPS..=MAX_GATE_STEPS`].
+    /// clamping to the range from [`Self::MIN`] to [`Self::MAX`].
     #[inline]
     pub fn clamped(steps: f32) -> Self {
         Self(sanitize_clamp_f32(

@@ -78,7 +78,7 @@ Every instrument is a unified Eurorack **Rack** (`Panel | Patchbay | Zones`) —
 
 An unclipped 32-bit float console feeds native effects, nested buses, and dual interactive patchable graphs of the whole project:
 
-- **8 studio effects:** 4-band EQ, rhythmic step-envelope Filter (with browsable/editable groove banks and project-node binding), soft-knee Compressor, lookahead PDC Limiter, 3-mode 2×-oversampled Drive (`Tape` / `HardClip` / `Fold`), Chorus, dual-mode Delay (`PingPong` / `Stereo`), and Hadamard FDN Reverb.
+- **8 studio effects:** 4-band EQ, rhythmic step-envelope Filter (with browsable/editable groove banks and project-node binding), soft-knee Compressor, lookahead PDC Limiter, 3-mode 4×-oversampled Drive (`Tape` / `HardClip` / `Fold`), Chorus, dual-mode Delay (`PingPong` / `Stereo`), and Hadamard FDN Reverb.
 - **Console routing:** Nested `Group → Group` buses, parallel aux sends, lane-triggered sidechain ducking, equal-power stereo panning, `+6 dB` fader headroom, and up to 8 song-level **Project Macros** (`G` → `E` → `1`) with inverted-range support.
 - **Signal & Composition Graphs** (`G` → `E` → `2`) · Use the Lens pie (`V`) to choose **Signal Graph** for audio, modulation, send and duck routing, or **Composition Graph** to trace sources, transforms, lanes and instruments.
 - Full reference: [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md).
@@ -204,5 +204,6 @@ See [CLI, Scripting & Remote Control](docs/guide/08-cli-scripting-and-live-ctl.m
 ## Documentation & Contributing
 
 - **User Guide ([cadence.fm](https://cadence.fm)):** [Overview](docs/guide/README.md) · [Quick Tour](docs/guide/01-quick-tour.md) · [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Instruments & Assets](docs/guide/03-instruments-and-assets.md) · [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md) · [Audio & MIDI](docs/guide/06-devices-audio-and-midi.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md) · [CLI & `--ctl`](docs/guide/08-cli-scripting-and-live-ctl.md)
+- **Quality goal** · Help make Cadence a production-grade instrument. [Test what must stay stable and assess what should improve](docs/verification.md#regression-testing-and-quality-assessment).
 - **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
 - **Development:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Verification & Testing](docs/verification.md) · [Issues & Roadmap](https://github.com/cadencefm/cadence/issues) · [MIT License](LICENSE)

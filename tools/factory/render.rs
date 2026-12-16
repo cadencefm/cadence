@@ -127,12 +127,12 @@ fn verify_source(bytes: &[u8]) -> Result<()> {
     for rack in &project.racks {
         let idx = score.rack_index(rack.id).context("Missing source rack")?;
         let mut hits = score
-            .events
+            .events()
             .iter()
             .filter(|e| usize::from(e.rack_idx) == idx);
         ensure!(
             hits.next()
-                .is_some_and(|e| e.chord_tones().is_empty() && e.lock_len == 0)
+                .is_some_and(|e| e.chord_tones().is_empty() && score.event_locks(e).is_empty())
                 && hits.next().is_none(),
             "{}: provide one trigger without chord tones or control locks",
             rack.name

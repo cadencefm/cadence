@@ -1865,7 +1865,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         "legato retarget increasing post-VCA resonator decay to 4000 ms must outlive 2.0 s default tail cap"
     );
 
-    // 5. DriveNode and NoiseNode legato retarget across a sample-rate change refreshes filter coeffs.
+    // 5. VoiceDrive and NoiseNode legato retarget across a sample-rate change refreshes filter coeffs.
     let z_sr = build_zone(
         vec![
             RackModule::new(
@@ -1900,7 +1900,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         let _ = v_sr.next_frame(&empty_bank, None);
     }
     v_sr.retarget_from_zone(&spec(&z_sr, &g_sr, 96_000.0, 120.0), start(62, None), true);
-    // Run enough frames to pass control_tick; NoiseNode & DriveNode cached keys must refresh for 96 kHz.
+    // Run enough frames to pass control_tick; NoiseNode & VoiceDrive cached keys must refresh for 96 kHz.
     let mut energy = 0.0_f64;
     for _ in 0..256 {
         let f = v_sr.next_frame(&empty_bank, None);
@@ -1908,7 +1908,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         energy += f64::from(f[0] * f[0]);
     }
     assert!(energy > 0.0);
-    // Verify NoiseNode and DriveNode filter caches refreshed for 96 kHz.
+    // Verify NoiseNode and VoiceDrive filter caches refreshed for 96 kHz.
     let noise_slot = g_sr.slot_for_module(1).unwrap();
     let drive_slot = g_sr.slot_for_module(2).unwrap();
     if let ModuleNode::Noise(ref n) = v_sr.nodes[noise_slot] {
@@ -1920,69 +1920,106 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         panic!("expected NoiseNode at slot {noise_slot}");
     }
     if let ModuleNode::Drive(ref d) = v_sr.nodes[drive_slot] {
-        assert_eq!(d.cached_tone_sr_bits(), 96_000.0_f64.to_bits());
+        assert_eq!(d.sample_rate(), 96_000.0);
     } else {
-        panic!("expected DriveNode at slot {drive_slot}");
+        panic!("expected VoiceDrive at slot {drive_slot}");
+    }
+}
+
+fn sine_voice(sr: f64, insert: Option<(DriveModule, bool)>, cv: f32) -> Box<ModularVoice> {
+    let mut modules = vec![
+        RackModule::new(
+            1,
+            "Sine",
+            ModuleKind::Vco(VcoModule {
+                waveform: Waveform::Sine,
+                ..VcoModule::default()
+            }),
+        ),
+        RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
+    ];
+    let mut cables = Vec::new();
+    let source = if let Some((patch, bypassed)) = insert {
+        let mut drive = RackModule::new(2, "Drive", ModuleKind::Drive(patch));
+        drive.bypassed = bypassed;
+        modules.push(drive);
+        cables.push(PatchCable::new(1, 1, 2, InPort::In, 1.0));
+        if cv != 0.0 {
+            // The first half of a retriggered square LFO supplies a constant +1.
+            modules.push(RackModule::new(
+                4,
+                "CV",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    ..LfoModule::default()
+                }),
+            ));
+            cables.push(PatchCable::new(3, 4, 2, InPort::Cv, cv));
+        }
+        2
+    } else {
+        1
+    };
+    cables.push(PatchCable::new(2, source, 3, InPort::In, 1.0));
+    let zone = build_zone(modules, cables);
+    let graph = compile_zone_graph(&zone).unwrap();
+    ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(119, None))
+}
+
+#[test]
+fn transparent_drive_module_matches_a_direct_cable_from_the_first_frame() {
+    let bank = Vec::new();
+    for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let mut dry = sine_voice(sr, None, 0.0);
+        let reference: [_; 128] = std::array::from_fn(|_| dry.next_frame(&bank, None));
+        assert!(reference.iter().any(|frame| frame[0] != 0.0));
+        crate::mix_engine::tests::check_transparent_drive(|patch, bypassed| {
+            let mut voice = sine_voice(sr, Some((patch, bypassed)), 0.0);
+            assert_no_heap_operations(|| {
+                for expected in reference {
+                    assert_eq!(
+                        voice.next_frame(&bank, None),
+                        expected,
+                        "{sr} Hz, {patch:?}, bypassed={bypassed}"
+                    );
+                }
+            });
+        });
     }
 }
 
 #[test]
-fn drive_node_parallel_mix_stays_phase_aligned_across_sample_rates() {
-    let bank: SampleBank = Vec::new();
-    // High-frequency sine VCO (MIDI 119 ~= 7902 Hz, where unaligned oversampled dry/wet paths
-    // would create a comb notch at 44.1/48 kHz) through DriveNode(drive=0.0, mix=0.5, tone_hz=18000 Hz)
-    // must stay phase-aligned without a comb notch.
-    let dry_zone = build_zone(
-        vec![
-            RackModule::new(
-                1,
-                "Sine",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    ..VcoModule::default()
-                }),
-            ),
-            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
-    );
-    let par_zone = build_zone(
-        vec![
-            RackModule::new(
-                1,
-                "Sine",
-                ModuleKind::Vco(VcoModule {
-                    waveform: Waveform::Sine,
-                    ..VcoModule::default()
-                }),
-            ),
-            RackModule::new(
-                2,
-                "ParDrive",
-                ModuleKind::Drive(DriveModule {
-                    mode: DriveMode::Tape,
-                    drive: 0.0,
-                    asymmetry: 0.0,
-                    tone_hz: 18_000.0,
-                    output_db: 0.0,
-                    mix: 0.5,
-                }),
-            ),
-            RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 2, 3, InPort::In, 1.0),
-        ],
-    );
-    let g_dry = compile_zone_graph(&dry_zone).unwrap();
-    let g_par = compile_zone_graph(&par_zone).unwrap();
+fn drive_module_uses_the_amount_after_cv() {
+    let bank = Vec::new();
+    let render = |drive, cv| {
+        let patch = DriveModule {
+            drive,
+            ..DriveModule::default()
+        };
+        let mut voice = sine_voice(48_000.0, Some((patch, false)), cv);
+        std::array::from_fn::<_, 128, _>(|_| voice.next_frame(&bank, None))
+    };
+    let dry = render(0.0, 0.0);
+    let wet = render(0.75, 0.0);
+    assert_ne!(dry, wet);
+    assert_eq!(render(0.0, 0.75), wet);
+    assert_eq!(render(0.75, -0.75), dry);
+}
 
+#[test]
+fn active_parallel_drive_preserves_the_high_register_across_sample_rates() {
+    // A delayed wet path mixed with the direct cable would notch MIDI 119 (~7.9 kHz).
+    let patch = DriveModule {
+        mode: DriveMode::Tape,
+        drive: 0.1,
+        tone_hz: cadence_core::dsp::DRIVE_MAX_TONE_HZ,
+        mix: 0.5,
+        ..DriveModule::default()
+    };
+    let bank = Vec::new();
     for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-        let mut v_dry =
-            ModularVoice::new_boxed(&spec(&dry_zone, &g_dry, sr, 120.0), start(119, None));
-        let mut v_par =
-            ModularVoice::new_boxed(&spec(&par_zone, &g_par, sr, 120.0), start(119, None));
+        let mut v_dry = sine_voice(sr, None, 0.0);
+        let mut v_par = sine_voice(sr, Some((patch, false)), 0.0);
         let warmup = (sr * 0.02) as usize;
         let measure = (sr * 0.02) as usize;
         let mut dry_sq = 0.0_f64;
@@ -1998,7 +2035,7 @@ fn drive_node_parallel_mix_stays_phase_aligned_across_sample_rates() {
         let diff_db = cadence_core::dsp::lin_to_db_f64((par_sq / dry_sq).sqrt());
         assert!(
             diff_db > -1.5 && diff_db < 0.25,
-            "sr={sr}: parallel DriveNode combed 7.9 kHz sine to {diff_db:+.2} dB"
+            "sr={sr}: parallel VoiceDrive combed 7.9 kHz sine to {diff_db:+.2} dB"
         );
     }
 }

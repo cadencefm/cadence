@@ -474,7 +474,7 @@ pub fn glide_coeff_ms(ms: f32, sample_rate: f64) -> f64 {
 ///
 /// Used as `level *= coeff` (or `level = target + (level - target) * coeff`).
 /// Clamps `ms` to `>= 0.1` ms (defaulting non-finite values to `0.1` ms) and rounds the
-/// stage length to at least `1.0` sample frame at [`sanitize_sample_rate(sr)`].
+/// stage length to at least `1.0` sample frame at the rate returned by [`sanitize_sample_rate`].
 #[inline]
 pub fn decay_coeff_60db_ms(ms: f64, sr: f64) -> f64 {
     let sr = sanitize_sample_rate(sr);
@@ -1006,8 +1006,8 @@ pub const MIN_TEMPO_BPM: f64 = 20.0;
 pub const MAX_TEMPO_BPM: f64 = 300.0;
 pub const DEFAULT_TEMPO_BPM: f64 = 120.0;
 
-/// Sanitize and clamp a tempo value into [`MIN_TEMPO_BPM..=MAX_TEMPO_BPM`], defaulting non-finite
-/// inputs to [`DEFAULT_TEMPO_BPM`].
+/// Clamp a tempo between [`MIN_TEMPO_BPM`] and [`MAX_TEMPO_BPM`].
+/// Non-finite inputs use [`DEFAULT_TEMPO_BPM`].
 #[inline]
 pub fn sanitize_bpm(bpm: f64) -> f64 {
     sanitize_clamp_f64(bpm, MIN_TEMPO_BPM, MAX_TEMPO_BPM, DEFAULT_TEMPO_BPM)

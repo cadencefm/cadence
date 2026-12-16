@@ -161,6 +161,30 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
 }
 
 #[test]
+fn saving_mid_drag_makes_the_saved_level_reachable_with_undo() {
+    let mut app = demo_app();
+    let rack = RackRef::Master;
+    let drag = |norm| DragOp::SetRackFader { rack, norm };
+    app.begin_pointer_drag();
+    app.apply_pointer_op(drag(0.6)).unwrap();
+    app.apply(Action::Save {
+        path: "mix.json".into(),
+    })
+    .unwrap();
+    let saved = app.project().clone();
+    app.apply_pointer_op(drag(0.3)).unwrap();
+    app.apply_pointer_op(drag(0.2)).unwrap();
+    app.end_pointer_drag();
+    assert!(app.dirty());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &saved);
+    assert!(!app.dirty());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project(), &Project::demo());
+    assert!(app.dirty());
+}
+
+#[test]
 fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     let mut app = demo_app();
     let r = RackRef::Rack(app.project().racks[0].id);
@@ -1214,6 +1238,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!(score_view(&fv).vertical_zoom.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
     app.apply(Action::New { title: None }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
     assert!((app.workspace.score_state().v_zoom - 1.0).abs() < 1e-6);
     assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);

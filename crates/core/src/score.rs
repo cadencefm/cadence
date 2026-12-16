@@ -10,6 +10,7 @@ use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, ModuleParam, RackPatch};
 use anyhow::{ensure, Context, Result};
+use std::sync::Arc;
 
 pub use crate::mixer::MAX_VOICE_RACKS;
 pub const MAX_BARS: usize = crate::material::MAX_BARS;
@@ -139,8 +140,8 @@ pub struct ScoreEvent {
     pub gate: f32,
     pub chord: [ResolvedChordTone; MAX_CHORD_TONES],
     pub chord_len: u8,
-    pub lock_start: u32,
-    pub lock_len: u16,
+    pub(crate) lock_start: u32,
+    pub(crate) lock_len: u16,
 }
 
 impl ScoreEvent {
@@ -278,6 +279,55 @@ impl ModLane<FrameValue> {
     }
 }
 
+/// Events, step index, parameter locks and origins form one immutable unit.
+/// Every sound using these events shares their indexes and sample requirements.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Notes {
+    events: Vec<ScoreEvent>,
+    step_ranges: Vec<(u32, u32)>,
+    locks: Vec<ParamLock>,
+    required_rack_ids: Vec<Id>,
+    provenance: Vec<EventOrigin>,
+}
+
+impl Notes {
+    pub(crate) fn from_steps(
+        buckets: Vec<Vec<(usize, ScoreEvent)>>,
+        locks: Vec<ParamLock>,
+        mut provenance: Vec<EventOrigin>,
+    ) -> Result<Self> {
+        let mut events = Vec::new();
+        let mut step_ranges = Vec::with_capacity(buckets.len());
+        let mut start = 0;
+        for mut bucket in buckets {
+            bucket.sort_by(|(lane_a, a), (lane_b, b)| {
+                a.offset
+                    .total_cmp(&b.offset)
+                    .then_with(|| a.rack_idx.cmp(&b.rack_idx))
+                    .then_with(|| lane_a.cmp(lane_b))
+            });
+            events.extend(bucket.into_iter().map(|(_, event)| event));
+            let end = u32::try_from(events.len()).context("Too many events for the step index")?;
+            step_ranges.push((start, end));
+            start = end;
+        }
+        provenance.sort_by_key(|p| (p.song_step, p.rack, p.placement));
+        let required_rack_ids = provenance
+            .iter()
+            .map(|p| p.rack)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(Self {
+            events,
+            step_ranges,
+            locks,
+            required_rack_ids,
+            provenance,
+        })
+    }
+}
+
 /// Flat executable score for a finite song or live sliding ring.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreWindow {
@@ -295,25 +345,31 @@ pub struct ScoreWindow {
     pub master: Rack,
     /// Compiled runtime mixer state (automations, ducks, live flags, filter grooves).
     pub mixer: MixerState,
-    /// Flat per-step events sorted by `(step_slot, offset, rack_idx)`.
-    pub events: Vec<ScoreEvent>,
-    /// `(start, end)` bounds into `events` for each step slot `0..timeline_steps`.
-    pub step_ranges: Vec<(u32, u32)>,
+    pub(crate) notes: Arc<Notes>,
     /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
     pub step_bpm: Vec<f64>,
-    /// Flat per-event parameter locks referenced by `ScoreEvent::{lock_start, lock_len}`.
-    pub locks: Vec<ParamLock>,
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Grouped by rack, zone and sampler. Read at note-on only.
     pub frame_lanes: Vec<ModLane<FrameValue>>,
-    /// Sorted unique Voice Rack IDs that emit at least one event in this window.
-    pub required_rack_ids: Vec<Id>,
-    /// Provenance records linking emitted events back to source lanes, placements, and nodes.
-    pub provenance: Vec<EventOrigin>,
 }
 
 impl ScoreWindow {
+    /// All compiled events in slot order, then by offset, rack and lane.
+    pub fn events(&self) -> &[ScoreEvent] {
+        &self.notes.events
+    }
+
+    /// Which musical occurrence gave rise to each hit, in song-step order.
+    pub fn provenance(&self) -> &[EventOrigin] {
+        &self.notes.provenance
+    }
+
+    /// Sorted unique Voice Rack IDs that play at least one event.
+    pub fn required_rack_ids(&self) -> &[Id] {
+        &self.notes.required_rack_ids
+    }
+
     /// Yield only samplers on the triggered zone, with both bounds resolved together.
     pub fn sampler_controls(
         &self,
@@ -348,11 +404,7 @@ impl ScoreWindow {
     }
 
     pub fn arrangement_steps(&self) -> usize {
-        if self.step_ranges.is_empty() {
-            self.bars() * self.time_signature.steps_per_bar()
-        } else {
-            self.step_ranges.len()
-        }
+        self.notes.step_ranges.len()
     }
 
     pub fn step_seconds(&self) -> f64 {
@@ -412,7 +464,7 @@ impl ScoreWindow {
     /// Map an absolute transport step to its slot in `step_ranges` (`0..timeline_steps`).
     #[inline]
     pub fn step_slot(&self, abs_step: u64) -> Option<usize> {
-        let len = self.step_ranges.len();
+        let len = self.notes.step_ranges.len();
         if len == 0 {
             return None;
         }
@@ -436,10 +488,13 @@ impl ScoreWindow {
         let Some(slot) = self.step_slot(abs_step) else {
             return &[];
         };
-        let Some(&(start, end)) = self.step_ranges.get(slot) else {
+        let Some(&(start, end)) = self.notes.step_ranges.get(slot) else {
             return &[];
         };
-        self.events.get(start as usize..end as usize).unwrap_or(&[])
+        self.notes
+            .events
+            .get(start as usize..end as usize)
+            .unwrap_or(&[])
     }
 
     /// First event emitted by Rack slot `rack_idx` at `abs_step`, if any.
@@ -457,7 +512,7 @@ impl ScoreWindow {
         let Some(end) = start.checked_add(usize::from(event.lock_len)) else {
             return &[];
         };
-        self.locks.get(start..end).unwrap_or(&[])
+        self.notes.locks.get(start..end).unwrap_or(&[])
     }
 
     /// Find an effect device on any Rack or Master by its stable ID.
@@ -634,26 +689,26 @@ impl ScoreWindow {
         }
         self.time_signature.validate()?;
         ensure!(
-            !self.step_ranges.is_empty()
-                && self.step_ranges.len() <= crate::material::MAX_SONG_STEPS,
+            !self.notes.step_ranges.is_empty()
+                && self.notes.step_ranges.len() <= crate::material::MAX_SONG_STEPS,
             "Score step_ranges length {} out of bounds",
-            self.step_ranges.len()
+            self.notes.step_ranges.len()
         );
-        for &(start, end) in &self.step_ranges {
+        for &(start, end) in &self.notes.step_ranges {
             ensure!(
-                start <= end && (end as usize) <= self.events.len(),
+                start <= end && (end as usize) <= self.notes.events.len(),
                 "Score step_ranges entry ({start}, {end}) exceeds events length {}",
-                self.events.len()
+                self.notes.events.len()
             );
         }
         ensure!(
-            self.step_bpm.is_empty() || self.step_bpm.len() == self.step_ranges.len(),
+            self.step_bpm.is_empty() || self.step_bpm.len() == self.notes.step_ranges.len(),
             "Score step_bpm length must be empty or match step_ranges"
         );
         for &bpm in &self.step_bpm {
             crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
         }
-        for ev in &self.events {
+        for ev in self.events() {
             let rack = self.racks.get(usize::from(ev.rack_idx)).with_context(|| {
                 format!(
                     "Score event rack_idx {} out of bounds ({} racks)",
@@ -702,14 +757,14 @@ impl ScoreWindow {
             );
             let lock_end = (ev.lock_start as usize).checked_add(usize::from(ev.lock_len));
             ensure!(
-                lock_end.is_some_and(|e| e <= self.locks.len()),
+                lock_end.is_some_and(|e| e <= self.notes.locks.len()),
                 "Score event lock range ({}, +{}) exceeds locks length {}",
                 ev.lock_start,
                 ev.lock_len,
-                self.locks.len()
+                self.notes.locks.len()
             );
         }
-        for lock in &self.locks {
+        for lock in &self.notes.locks {
             ensure!(
                 lock.value.is_finite() && (0.0..=1.0).contains(&lock.value),
                 "Score param lock value {} must be finite in [0.0, 1.0]",
@@ -776,7 +831,7 @@ impl ScoreWindow {
 
     /// Fast sound-only patch update: updates BPM, compiled Racks, Master, and runtime mixer
     /// state while reusing all evaluated events, locks, modulations, and provenance.
-    pub fn with_sound_updates(
+    pub(crate) fn with_sound_updates(
         &self,
         bpm: f64,
         racks: Vec<ScoreRack>,
@@ -810,14 +865,10 @@ mod tests {
             racks: Vec::new(),
             master: Rack::master(),
             mixer: MixerState::default(),
-            events: Vec::new(),
-            step_ranges: vec![(0, 0); 16],
+            notes: Arc::new(Notes::from_steps(vec![Vec::new(); 16], vec![], vec![]).unwrap()),
             step_bpm: Vec::new(),
-            locks: Vec::new(),
             mod_lanes: Vec::new(),
             frame_lanes: Vec::new(),
-            required_rack_ids: Vec::new(),
-            provenance: Vec::new(),
         };
         score.validate().unwrap();
         assert_eq!(score.bpm_at(0), 120.0);
@@ -846,12 +897,13 @@ mod tests {
             },
             value: 0.5,
         };
-        let first = score.locks.len();
-        score.locks.extend(std::iter::repeat_n(lock, MAX_LINKS + 1));
-        score.events[0].lock_start = first as u32;
-        score.events[0].lock_len = MAX_LINKS as u16;
+        let notes = Arc::make_mut(&mut score.notes);
+        let first = notes.locks.len();
+        notes.locks.extend(std::iter::repeat_n(lock, MAX_LINKS + 1));
+        notes.events[0].lock_start = first as u32;
+        notes.events[0].lock_len = MAX_LINKS as u16;
         score.validate().unwrap();
-        score.events[0].lock_len += 1;
+        Arc::make_mut(&mut score.notes).events[0].lock_len += 1;
         let error = score.validate().unwrap_err().to_string();
         assert!(error.contains("per-note controls"), "{error}");
     }
@@ -871,23 +923,24 @@ mod tests {
 
         // OOB step_ranges rejected.
         let mut bad_range = score.clone();
-        bad_range.step_ranges[0] = (0, bad_range.events.len() as u32 + 5);
+        Arc::make_mut(&mut bad_range.notes).step_ranges[0] =
+            (0, bad_range.events().len() as u32 + 5);
         assert!(bad_range.validate().is_err());
 
         // OOB rack_idx rejected.
         let mut bad_rack = score.clone();
-        bad_rack.events[0].rack_idx = 250;
+        Arc::make_mut(&mut bad_rack.notes).events[0].rack_idx = 250;
         assert!(bad_rack.validate().is_err());
 
         // OOB chord_len rejected.
         let mut bad_chord = score.clone();
-        bad_chord.events[0].chord_len = (MAX_CHORD_TONES + 1) as u8;
+        Arc::make_mut(&mut bad_chord.notes).events[0].chord_len = (MAX_CHORD_TONES + 1) as u8;
         assert!(bad_chord.validate().is_err());
 
         // OOB lock range rejected.
         let mut bad_lock = score.clone();
-        bad_lock.events[0].lock_start = u32::MAX;
-        bad_lock.events[0].lock_len = 2;
+        Arc::make_mut(&mut bad_lock.notes).events[0].lock_start = u32::MAX;
+        Arc::make_mut(&mut bad_lock.notes).events[0].lock_len = 2;
         assert!(bad_lock.validate().is_err());
 
         // Empty / NaN ModLane rejected, and ModLane::evaluate(NaN) stays finite.

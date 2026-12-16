@@ -641,7 +641,7 @@ fn stopping_preserves_direct_lens_and_step_navigation() {
 }
 
 #[test]
-fn new_document_and_cross_document_undo_clear_pending_entry_state() {
+fn new_document_clears_pending_entry_and_starts_with_its_own_history() {
     let mut a = app();
     harmony(&mut a);
     let before = a.project().clone();
@@ -650,11 +650,15 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
         title: Some("Fresh".into()),
     })
     .unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!(!a.is_value_input());
     assert!(!a.is_authoring());
     assert_eq!(a.mode_name(), "STUDIO");
-    a.apply(Action::Undo).unwrap();
-    assert_eq!(a.project(), &before);
+    assert_ne!(a.project(), &before);
+    assert!(!a.dirty());
+    assert!(!a.apply(Action::Undo).unwrap().changed);
+    assert_eq!(a.project().title.as_str(), "Fresh");
+    a.apply(Action::SetTempo { bpm: 141.0 }).unwrap();
     a.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::text("dUnfinished"),
@@ -662,6 +666,7 @@ fn new_document_and_cross_document_undo_clear_pending_entry_state() {
     .unwrap();
     assert!(a.is_authoring());
     a.apply(Action::New { title: None }).unwrap();
+    assert!(a.press_keys(["y"]).unwrap()[0].project_boundary);
     assert!(!a.is_authoring());
     assert_eq!(a.mode_name(), "STUDIO");
 }

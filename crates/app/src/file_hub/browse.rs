@@ -693,16 +693,7 @@ impl App {
             Some(FileVerb::Open) => {
                 if let Some(entry) = hub.entries.get(hub.cursor).cloned() {
                     match entry.kind {
-                        FileEntryKind::NewProject => {
-                            if self.dirty() {
-                                self.open_confirm_overlay(ConfirmAction::New(None));
-                                self.feedback.show(
-                                    "Save unsaved changes before starting a new project?".into(),
-                                );
-                                return Ok(Outcome::default());
-                            }
-                            return self.apply_new(None);
-                        }
+                        FileEntryKind::NewProject => return self.request_new_project(None),
                         FileEntryKind::ParentDir => {
                             self.navigate_file_hub_parent(hub);
                         }
@@ -713,8 +704,9 @@ impl App {
                             self.navigate_file_hub_dir(hub, entry.path);
                         }
                         FileEntryKind::Bundle => {
-                            return self
-                                .load_or_confirm_project(entry.path.join("project.json"), false);
+                            return self.request_project(ProjectRequest::Open(
+                                entry.path.join("project.json"),
+                            ));
                         }
                         FileEntryKind::Take => {
                             return self.load_or_confirm_take(entry.path);
@@ -735,7 +727,8 @@ impl App {
                             return self.import_file_hub_asset(&entry.path, true);
                         }
                         FileEntryKind::ExternalImport(_) => {
-                            return self.load_or_confirm_project(entry.path, true);
+                            return self
+                                .request_project(ProjectRequest::ImportExternal(entry.path));
                         }
                         FileEntryKind::Project | FileEntryKind::Example => {
                             return self.open_file_hub_json(entry.path);

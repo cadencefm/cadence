@@ -330,21 +330,17 @@ impl HintList {
         self.gesture("Alt-Click", PropertyVerb::ResetRow, "reset");
     }
 
-    fn confirm(&mut self, quit_dirty: bool, untitled: bool) {
-        if quit_dirty {
-            self.command(
-                ConfirmVerb::SaveAndContinue,
-                if untitled { "save as" } else { "save & quit" },
+    fn confirm(&mut self, buttons: crate::confirm::ConfirmButtons) {
+        let label = buttons.confirm_label.to_ascii_lowercase();
+        if let Some(save) = buttons.save_label() {
+            self.group(
+                [ConfirmVerb::Primary, ConfirmVerb::SaveAndContinue],
+                &save.to_ascii_lowercase(),
             );
+            self.command(ConfirmVerb::Confirm, &label);
+        } else {
+            self.group([ConfirmVerb::Primary, ConfirmVerb::Confirm], &label);
         }
-        self.command(
-            ConfirmVerb::Confirm,
-            if quit_dirty {
-                "discard & quit"
-            } else {
-                "confirm"
-            },
-        );
         self.add(DialogAction::Cancel.label(), "cancel");
     }
 
@@ -487,8 +483,7 @@ impl crate::state::OverlayStack {
     fn append_hints(
         &self,
         hints: &mut HintList,
-        dirty: bool,
-        untitled: bool,
+        buttons: impl FnOnce(&ConfirmAction) -> crate::confirm::ConfirmButtons,
         sample_query: &str,
     ) -> bool {
         use crate::state::ActiveOverlay;
@@ -496,9 +491,7 @@ impl crate::state::OverlayStack {
             return false;
         };
         match top {
-            ActiveOverlay::Confirm(action) => {
-                hints.confirm(matches!(action, ConfirmAction::Quit) && dirty, untitled)
-            }
+            ActiveOverlay::Confirm(action) => hints.confirm(buttons(action)),
             ActiveOverlay::ValueInput(_) => {
                 hints.add(DialogAction::Accept.label(), "commit value");
                 hints.add(DialogAction::Cancel.label(), "cancel");
@@ -748,8 +741,7 @@ impl App {
         let mut hints = HintList::new(self.binding_hints());
         if self.overlays.append_hints(
             &mut hints,
-            self.dirty(),
-            self.doc.is_untitled(),
+            |action| self.confirmation(action).buttons,
             self.assets.sample_query(),
         ) {
             return hints.rows;

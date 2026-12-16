@@ -224,13 +224,8 @@ impl StepScheduler {
         mut on_immediate: impl FnMut(&ScoreEvent, &[ParamLock], u32, f64),
     ) {
         self.last_abs_step = abs_step;
-        let Some(slot) = project.step_slot(abs_step) else {
-            return;
-        };
-        let Some(&(start, end)) = project.step_ranges.get(slot) else {
-            return;
-        };
-        if start == end {
+        let events = project.step_events(abs_step);
+        if events.is_empty() {
             return;
         }
         let step_frames = (step_seconds * sample_rate).max(1.0);
@@ -238,10 +233,7 @@ impl StepScheduler {
         // always fires before the next downbeat.
         let max_delay = (step_frames.floor() as u64).saturating_sub(1).max(1);
         let mut sub_counts = [0_u32; MAX_RACKS];
-        for idx in start as usize..end as usize {
-            let Some(ev) = project.events.get(idx) else {
-                continue;
-            };
+        for ev in events {
             let rack_idx = usize::from(ev.rack_idx);
             let Some(sr) = project.racks.get(rack_idx) else {
                 continue;

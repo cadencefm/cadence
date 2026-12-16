@@ -357,7 +357,7 @@ impl std::error::Error for ControlResolveError {}
 ///
 /// Unifies [`InstrumentParam::parse_for_rack`] and [`resolve_control_for_rack`] across both
 /// `'.'` and `':'` path separators, delegating zone ID and module lookup to
-/// [`RackPatch::explicit_zone_id`] and [`RackZone::resolve_module_id`].
+/// `RackPatch::explicit_zone_id` and [`RackZone::resolve_module_id`].
 pub struct RackPathResolver<'a> {
     rack: &'a RackPatch,
     require_automatable: bool,

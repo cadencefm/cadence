@@ -946,7 +946,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
         let lane_id = project.lanes[lane].id;
         let score = project.compile().unwrap();
         let origins: Vec<_> = score
-            .provenance
+            .provenance()
             .iter()
             .filter(|o| o.lane == lane_id && u64::from(o.song_step) == step)
             .map(|o| o.rack)
@@ -4175,6 +4175,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 1. Action::New resets cursor, scroll, folded lanes, and deck zoom cleanly.
     app.apply(Action::New { title: None }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
@@ -4210,6 +4211,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
     app.apply(Action::Load { path: saved_path }).unwrap();
+    assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
     assert!(app.arrange_ui().folded_racks.is_empty());
@@ -4632,7 +4634,7 @@ fn capture_section_syncs_selection_unlocks_pickup_sliding_tail_dup_paste_and_det
 }
 
 #[test]
-fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_history() {
+fn replacing_a_project_resets_cursors_once_and_empty_history_leaves_them_alone() {
     use cadence_app::MixerSlot;
     use std::path::PathBuf;
 
@@ -4689,16 +4691,21 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
     assert_cursors_reset(&app, "after Action::New");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Load { path: saved_path }).unwrap();
+    assert!(
+        app.apply(Action::Load { path: saved_path })
+            .unwrap()
+            .project_boundary
+    );
     assert_cursors_reset(&app, "after Action::Load");
 
     dirty_cursors(&mut app);
-    app.apply(Action::Undo).unwrap();
-    assert_cursors_reset(&app, "after cross-document Undo");
-
-    dirty_cursors(&mut app);
-    app.apply(Action::Redo).unwrap();
-    assert_cursors_reset(&app, "after cross-document Redo");
+    let position = app.graph_position();
+    for step in [Action::Undo, Action::Redo] {
+        assert!(!app.apply(step).unwrap().changed);
+        assert_eq!(app.mixer_ui().slot(), MixerSlot::Output);
+        assert_eq!(app.graph_position(), position);
+        assert_eq!(app.macro_ui().slot(), 6);
+    }
 }
 
 #[test]
@@ -4878,7 +4885,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     let score = app.project().compile().unwrap();
     let origin_node_at = |step: u32| -> Id {
         score
-            .provenance
+            .provenance()
             .iter()
             .find(|o| o.lane == lead_lane && o.song_step == step)
             .expect("provenance at step")

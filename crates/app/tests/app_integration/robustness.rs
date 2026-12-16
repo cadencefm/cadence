@@ -194,22 +194,23 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     // Take was sealed cleanly on Open
     assert!(load_take(&open_take_path).is_ok());
 
-    // Undo across Open restores first file's save path so saving writes to `first`
-    app.apply(Action::Undo).unwrap();
-    assert_eq!(app.document().save_path(), &first);
+    for action in [Action::Undo, Action::Redo] {
+        let result = app.apply(action).unwrap();
+        assert!(!result.changed && !result.project_boundary);
+        assert!(!app.dirty());
+        assert_eq!(app.document().save_path(), &second);
+    }
     app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
-    let restored_path = app.document().save_path().clone();
-    app.apply(Action::Save {
-        path: restored_path,
-    })
-    .unwrap();
-    assert_eq!(load_project(&first).unwrap().bpm.as_f64(), 144.0);
-    assert_eq!(load_project(&second).unwrap().bpm.as_f64(), 136.0);
+    app.press_keys(["Ctrl+s"]).unwrap();
+    assert_eq!(load_project(&first).unwrap().bpm.as_f64(), 136.0);
+    assert_eq!(load_project(&second).unwrap().bpm.as_f64(), 144.0);
 
     // `Action::New` starts untitled with a fresh default path (never overwriting `first`)
     app.apply(Action::New { title: None }).unwrap();
     assert!(app.document().is_untitled());
     assert_ne!(app.document().save_path(), &first);
+    assert!(!app.dirty());
+    assert!(!app.apply(Action::Undo).unwrap().changed);
 
     // Quitting mid-take via shutdown() leaves a loadable take on disk
     app.apply(Action::Play { playing: true }).unwrap();

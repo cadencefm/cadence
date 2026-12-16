@@ -5,6 +5,12 @@
 //! song revision. Song edits made while performing are applied to the document
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
+mod notes;
+mod strip;
+
+pub(crate) use notes::Window;
+use notes::WindowNotes;
+
 use crate::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
     LIVE_RING_STEPS,
@@ -120,10 +126,14 @@ impl PerformanceState {
         match change {
             Change::Timeline { segment } => self.timeline = Some(*segment),
             Change::Song { project, .. } => {
+                // A live control may already address a lane scheduled for a
+                // later boundary. Retire it only when this change removes it.
+                self.live_values.retain(|(target, _)| {
+                    project.validate_address(*target).is_ok()
+                        || self.project.validate_address(*target).is_err()
+                });
                 self.project = Arc::clone(project);
                 self.active.retain(|a| self.project.override_valid(a));
-                self.live_values
-                    .retain(|(target, _)| self.project.validate_address(*target).is_ok());
                 if let Some(seg) = &mut self.timeline {
                     seg.end = self.project.end;
                 }
@@ -146,6 +156,8 @@ impl PerformanceState {
 
 #[derive(Clone, Debug)]
 pub struct Performance {
+    /// Last single-segment reading. Cloned candidates share it until publication.
+    notes: Option<Arc<WindowNotes>>,
     /// Landed state after every change reached by the transport.
     state: PerformanceState,
     /// Landed plus pending timeline segments, for O(log n) future step queries.
@@ -175,6 +187,7 @@ impl Performance {
     pub fn new_with_flags(project: &Project, flags: LiveFlags) -> Self {
         let initial = Segment::new(0, 0, None, project.end);
         Self {
+            notes: None,
             state: PerformanceState {
                 project: Arc::new(project.clone()),
                 flags,
@@ -263,6 +276,21 @@ impl Performance {
             tl.remap(segment);
         }
         self.timeline = tl;
+    }
+
+    /// Saving changes the base directory of the whole performance without
+    /// landing a launch or creating a musical change in the take.
+    pub fn relocate_samples(&mut self, paths: &crate::assets::SampleRelocation) {
+        paths.apply_to_project(Arc::make_mut(&mut self.state.project));
+        let mut previous = &self.state.project;
+        for pending in Arc::make_mut(&mut self.pending) {
+            if let Change::Song { project, edits } = &mut pending.change {
+                paths.apply_to_project(Arc::make_mut(project));
+                strip::retain_replay_edits(previous, edits, project);
+                previous = project;
+            }
+        }
+        self.notes = None;
     }
 
     /// Forget pending changes and treat `project` and `flags` as heard now.
@@ -582,10 +610,6 @@ impl Performance {
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
         let base = statics.bar_map().snap_bar_down(last);
-        anyhow::ensure!(
-            base.checked_add(LIVE_RING_STEPS).is_some(),
-            "Live transport window exceeds step range"
-        );
         let mut owned: Vec<(u64, PerformanceState)> = vec![(0, self.state.clone())];
         for pending in self.ordered() {
             let (from, state) = owned.last_mut().expect("initial live state");
@@ -609,14 +633,15 @@ impl Performance {
                 live_values: &state.live_values,
             })
             .collect();
-        let audio = statics.compile_live_steps_with_grooves(
+        let window = notes::Window::for_performance(base, self.notes.as_deref());
+        let audio = statics.compile_window(
             current_flags,
-            base,
-            LIVE_RING_STEPS,
+            window,
             &segments,
             audition_patch,
             filter_grooves,
         )?;
+        self.notes = WindowNotes::remember(statics, self.audition, owned, base, &audio);
         self.base = base;
         Ok(audio)
     }

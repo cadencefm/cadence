@@ -147,15 +147,15 @@ pub fn arrangement_notes(
             enabled: flags.lane_enabled(lane.id),
         })
         .collect();
-    let first = compiled.provenance.partition_point(|origin| {
+    let first = compiled.provenance().partition_point(|origin| {
         origin.song_step < request.start_step.saturating_sub(MAX_GATE_STEPS)
     });
     let last = compiled
-        .provenance
+        .provenance()
         .partition_point(|origin| origin.song_step < end);
     let mut resolver = Resolver::new(project, compiled, flags);
     let mut notes = Vec::new();
-    for origin in &compiled.provenance[first..last] {
+    for origin in &compiled.provenance()[first..last] {
         if request.lane.is_some_and(|id| origin.lane != id) {
             continue;
         }
@@ -200,10 +200,10 @@ pub fn event_by_key(
 ) -> Result<Option<ArrangementNote>> {
     check_snapshot_shape(project, compiled)?;
     let start = compiled
-        .provenance
+        .provenance()
         .partition_point(|origin| origin.song_step < key.song_step);
     let occurrence = usize::from(key.sub_step);
-    let origin = compiled.provenance[start..]
+    let origin = compiled.provenance()[start..]
         .iter()
         .take_while(|origin| origin.song_step == key.song_step)
         .filter(|origin| origin.placement == key.placement)
@@ -284,11 +284,11 @@ pub fn adjacent_event(
     let mut resolver = Resolver::new(project, compiled, flags);
     if forward {
         let first = compiled
-            .provenance
+            .provenance()
             .partition_point(|origin| origin.song_step < song_step);
         let mut cur_step: Option<u32> = None;
         let mut occ: usize = 0;
-        for origin in &compiled.provenance[first..] {
+        for origin in &compiled.provenance()[first..] {
             if origin.lane != lane {
                 continue;
             }
@@ -345,9 +345,9 @@ pub fn adjacent_event(
         }
     } else {
         let end = compiled
-            .provenance
+            .provenance()
             .partition_point(|origin| origin.song_step <= song_step);
-        let slice = &compiled.provenance[..end];
+        let slice = &compiled.provenance()[..end];
         let mut i = slice.len();
         let mut step_origins: Vec<&EventOrigin> = Vec::with_capacity(8);
         while i > 0 {

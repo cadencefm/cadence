@@ -1,5 +1,7 @@
 # Edge Persistence Codecs, External Formats & Host Wire Protocols
 
+Aim for production-grade interchange and recovery. Verify the musical result and exercise failures that could lose work or change what plays. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines **System 6 (Edge Codecs & Host Shell)**: all on-disk persistence formats, external song-format codecs, and external wire control protocols (`--script`, `--stdio`, `--ctl`, `cadence mcp`).
 
 In accordance with [Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md), **`serde` and `serde_json` are strictly quarantined to System 6**:
@@ -42,6 +44,8 @@ A recording starts only after its sink accepts the header. Create a new journal 
 
 Sealing a nonempty journal has two outcomes. A successful seal publishes the take and its session path. A failed seal returns the take with the error. The session retains that performance in memory, clears any claim that it has a sealed path and blocks replacement, rearming over it and normal exit until an explicit save succeeds or the user discards it. A failed manual save of an unsaved take receives the same protection. Stop still sends the transport stop command. A forced process exit can only recover data that reached storage.
 
+When Save As changes the project folder, keep the same audio sources across every edit and recorded segment, including when another file has the same name. If the active recording needs different locators, prepare a separate journal with its translated header and events before publishing the save. A failed save leaves the original recording active. On success the new journal continues at the same clock position. The prior stream closes with its original references. A manually saved take stays on disk unchanged.
+
 Settings activation prepares layout and monitor visibility before changing take arming. A failed open or seal leaves the previous configuration and layout in force. The recovery state remains visible independently of transient prompts.
 
 ---
@@ -70,6 +74,7 @@ All four external machine-control surfaces share one edge request envelope and d
 - **Request envelope (`#[serde(deny_unknown_fields)]`):**
   - Optional `id`, `expected_revision` (optimistic concurrency — rejects mismatched revisions without side effects), `compact` response toggle, and **exactly one** operation:
     - **`action`** — edge wire DTO translating into pure Rust domain edits (`EditTx`), transport/live operations, or session operations.
+      - With unsaved project changes, `new`, `load` and `import_external` return `mode: "CONFIRM"` and leave the current revision in place. Send `{"keys":["Esc"]}` to cancel, `{"keys":["y"]}` to discard, or `{"keys":["Enter"]}` to save and continue. An untitled project opens Save As. Until the prompt and any Save As sheet are resolved, direct actions are limited to state and inspection queries, Stop and Audio Panic. Edits and saves return an error. Both `--script` and `--key-script` must resolve the request before batch output or rendering.
       - `cue_bar` takes a zero-based bar index. The editor's cue prompt uses the displayed bar number. To play the first bar of the Drop in Afterglow, send `{"op":"cue_bar","bar":24}`. To hear just that bar, request Listen bars 25 through 26 with the end excluded. To bounce it, use `start_bar: 25` and `end_bar: 25` with the end included.
       - **Bounce and audio recording targets** use `{"kind":"new_sampler"}`, `{"kind":"replace_zone","rack":7,"zone_id":3}` or `{"kind":"new_zone","rack":7,"midi":60}`. Both zone targets accept an optional `zone_name`. Read `zone_id` from the rack in the project response. The visible row number can differ. A replacement follows the original zone across a rename or reorder. Removing the zone or replacing its voice patch expires the request even when undo restores the number. Appending a zone requires the original rack. Creating a sampler requires the original document.
       - The host publishes a generated recording or bounce only under an unused filename. An intervening file creation fails the write and preserves the existing file. If the WAV was written but its destination expired, the host reports the path for recovery. A cancelled recording cannot finish a subsequent capture.

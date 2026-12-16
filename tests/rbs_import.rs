@@ -1707,7 +1707,7 @@ fn bank_launchpad_populates_all_non_empty_slots_up_to_32_without_altering_song_a
     );
     let base_score = base_proj.compile().unwrap();
     let rich_score = rich_proj.compile().unwrap();
-    assert_eq!(base_score.events, rich_score.events);
+    assert_eq!(base_score.events(), rich_score.events());
 }
 
 #[test]
@@ -2689,5 +2689,51 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
                 "{tag}: VCO {vco_id} missing Song-Mode Tune automation lane"
             );
         }
+    }
+}
+
+#[test]
+fn launch_import_save_as_leaves_a_neighboring_native_project_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("tour.rbs");
+    std::fs::write(&source, SyntheticRbs::new(2).build("Tour")).unwrap();
+    let native = source.with_extension("cadence.json");
+    let original = Project::empty();
+    cadence_formats::project::save_document(&native, &original, &LiveFlags::default()).unwrap();
+    let script = dir.path().join("save-on-quit.jsonl");
+    std::fs::write(
+        &script,
+        r#"{"action":{"op":"set_tempo","bpm":137.0}}
+{"keys":["Ctrl+q","Enter"]}
+{"keys":["Esc"]}
+"#,
+    )
+    .unwrap();
+    for flag in ["--import", "--project"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_cadence"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env_remove("CADENCE_CONFIG_PATH")
+            .args(["--sample-roots-only", flag])
+            .arg(&source)
+            .arg("--script")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let replies = String::from_utf8(output.stdout).unwrap();
+        let prompt: serde_json::Value =
+            serde_json::from_str(replies.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(prompt["quit"], false);
+        assert_eq!(prompt["mode"], "FILES");
+        assert_eq!(
+            cadence_formats::project::load_project(&native).unwrap(),
+            original
+        );
     }
 }

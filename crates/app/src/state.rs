@@ -121,7 +121,6 @@ pub(crate) struct OverlayStack {
     stack: Vec<ActiveOverlay>,
     rows: Generation,
     keyboard_session: Generation,
-    pending_confirm: Option<ConfirmAction>,
     settings: SettingsUiState,
     help: HelpUiState,
     inspection: crate::view::InspectionViewport,
@@ -186,7 +185,6 @@ impl OverlayStack {
                 self.close_radial();
                 return Dismissal::RestorePrompt;
             }
-            Some(FileHub(_)) => self.clear_pending_confirm(),
             Some(Card {
                 kind: OverlayCard::Help,
                 ..
@@ -200,7 +198,7 @@ impl OverlayStack {
                 self.pop();
                 return Dismissal::ReleaseNotes;
             }
-            Some(Card { .. } | SongProperties(_) | Palette(_) | ValueInput(_)) => {}
+            Some(FileHub(_) | Card { .. } | SongProperties(_) | Palette(_) | ValueInput(_)) => {}
         }
         self.pop();
         Dismissal::Done
@@ -233,12 +231,6 @@ impl OverlayStack {
 
     pub(crate) fn close_inspection(&mut self) {
         self.pop_if(|sheet| matches!(sheet, ActiveOverlay::ArrangementInspect));
-    }
-
-    pub(crate) fn close_file_hub(&mut self) {
-        if self.take_file_hub().is_some() {
-            self.clear_pending_confirm();
-        }
     }
 
     pub(crate) fn help(&self) -> &HelpUiState {
@@ -334,20 +326,6 @@ impl OverlayStack {
     }
 
     #[inline]
-    pub(crate) fn set_pending_confirm(&mut self, action: ConfirmAction) {
-        self.pending_confirm = Some(action);
-    }
-
-    #[inline]
-    pub(crate) fn take_pending_confirm(&mut self) -> Option<ConfirmAction> {
-        self.pending_confirm.take()
-    }
-
-    #[inline]
-    pub(crate) fn clear_pending_confirm(&mut self) {
-        self.pending_confirm = None;
-    }
-    #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
@@ -386,7 +364,6 @@ impl OverlayStack {
     pub(crate) fn clear(&mut self) {
         self.rows.invalidate();
         self.stack.clear();
-        self.clear_pending_confirm();
         self.settings.clear_editing();
         self.help.clear_search();
     }
@@ -499,6 +476,14 @@ impl OverlayStack {
                 Some(&gb.session.checked_original(doc).ok()?.document)
             }
             _ => None,
+        })
+    }
+
+    pub(crate) fn project_replacement_pending(&self) -> bool {
+        self.stack.iter().any(|frame| match frame {
+            ActiveOverlay::Confirm(ConfirmAction::Project(_)) => true,
+            ActiveOverlay::FileHub(hub) => hub.saving_before_replacement(),
+            _ => false,
         })
     }
 

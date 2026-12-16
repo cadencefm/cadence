@@ -3,7 +3,6 @@
 use super::{Document, Edit, HashMap, Id, Project};
 use crate::generation::Generation;
 use cadence_core::rack::ZoneIds;
-use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ZoneIdentity(Generation);
@@ -48,15 +47,11 @@ impl Retirement {
     }
 }
 
-/// Only allocation history travels across a New/Open undo boundary.
-#[derive(Default, Clone)]
-pub(super) struct ZoneHistory(Arc<HashMap<Id, ZoneIds>>);
-
 #[derive(Default)]
 pub(super) struct Identities {
     document: Generation,
     racks: HashMap<Id, RackLifetime>,
-    pub(super) history: ZoneHistory,
+    zone_ids: HashMap<Id, ZoneIds>,
 }
 
 impl Identities {
@@ -99,11 +94,7 @@ impl Identities {
                 live.zones.entry(zone.id).or_default();
             }
 
-            let mut cursor = self.history.0.get(&rack.id).copied().unwrap_or_default();
-            cursor.observe(patch);
-            if self.history.0.get(&rack.id) != Some(&cursor) {
-                Arc::make_mut(&mut self.history.0).insert(rack.id, cursor);
-            }
+            self.zone_ids.entry(rack.id).or_default().observe(patch);
         }
     }
 }
@@ -112,8 +103,7 @@ impl Document {
     pub(crate) fn zone_ids(&self, rack: Id) -> anyhow::Result<ZoneIds> {
         use anyhow::Context;
         self.identities
-            .history
-            .0
+            .zone_ids
             .get(&rack)
             .copied()
             .context("Sound Rack missing")

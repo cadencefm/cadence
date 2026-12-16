@@ -120,17 +120,32 @@ impl ExportScopeKind {
     }
 }
 
+/// Identifies one native project save prompt in its originating File Hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSaveRequest(crate::generation::Generation);
+
 /// Request from `cadence-app` for the GUI host to open a native OS Finder / file dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDialogRequest {
     OpenProject,
-    SaveProjectAs { default_name: String },
+    SaveProjectAs {
+        default_name: String,
+        request: ProjectSaveRequest,
+    },
     SaveBundleDir,
-    SaveRackPreset { default_name: String },
-    SaveMidiProfile { default_name: String },
-    SaveTake { default_name: String },
+    SaveRackPreset {
+        default_name: String,
+    },
+    SaveMidiProfile {
+        default_name: String,
+    },
+    SaveTake {
+        default_name: String,
+    },
     ImportAsset,
-    ExportWav { default_name: String },
+    ExportWav {
+        default_name: String,
+    },
     ExportStemsDir,
     PickSampleDir,
     PickPresetDir,
@@ -230,6 +245,8 @@ impl FileHubDispatch {
 #[derive(Debug, Default)]
 pub(crate) struct FileHubState {
     pending: Option<Arc<()>>,
+    after_save: Option<ConfirmAction>,
+    save_dialog: Option<ProjectSaveRequest>,
     pub tab: FileHubTab,
     pub dir: PathBuf,
     pub entries: Vec<FileHubEntry>,
@@ -261,6 +278,10 @@ pub(crate) enum HubRow {
 }
 
 impl FileHubState {
+    pub(crate) fn saving_before_replacement(&self) -> bool {
+        matches!(self.after_save, Some(ConfirmAction::Project(_)))
+    }
+
     pub(crate) fn select_row(&mut self, row: usize, preview: Option<String>) -> Option<HubRow> {
         if row >= self.row_count() {
             return None;
@@ -355,6 +376,16 @@ pub(super) fn slugify(title: &str) -> String {
 impl App {
     /// Open the tabbed GPU File Hub modal directly onto `tab`.
     pub fn open_file_hub(&mut self, tab: FileHubTab) {
+        self.open_file_hub_sheet(tab, None);
+    }
+
+    pub(crate) fn open_save_before(&mut self, action: ConfirmAction) {
+        self.open_file_hub_sheet(FileHubTab::Save, Some(action));
+        self.feedback
+            .show("Choose a save path before continuing".into());
+    }
+
+    fn open_file_hub_sheet(&mut self, tab: FileHubTab, after_save: Option<ConfirmAction>) {
         let slug = slugify(&self.doc.project().title);
         let dir = self.doc.asset_base().clone();
         let save_as_path = if self.doc.is_untitled() {
@@ -396,6 +427,8 @@ impl App {
 
         let mut state = FileHubState {
             pending: None,
+            save_dialog: None,
+            after_save,
             tab,
             dir,
             entries: Vec::new(),
@@ -420,6 +453,9 @@ impl App {
             preview_cache: HashMap::new(),
         };
         self.refresh_file_hub_entries(&mut state);
+        if state.after_save.is_some() {
+            state.cursor = 1;
+        }
         if tab == FileHubTab::Browse {
             state.cursor = browse::first_dir_entry_cursor(&state.entries);
             self.warm_file_hub_preview(&mut state);
@@ -431,6 +467,10 @@ impl App {
     /// Switch active File Hub tab cleanly, clearing any search filter and setting
     /// the initial cursor (`Browse` lands on the first child entry rather than `..`).
     pub(super) fn switch_file_hub_tab(&mut self, hub: &mut FileHubState, tab: FileHubTab) {
+        hub.save_dialog = None;
+        if tab != FileHubTab::Save {
+            hub.after_save = None;
+        }
         hub.tab = tab;
         self.feedback.show(format!("File Hub · {}", tab.label()));
         hub.query.clear();
@@ -645,7 +685,7 @@ impl App {
         let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
-                self.overlays.close_file_hub();
+                self.overlays.take_file_hub();
                 return Ok(Outcome::default());
             }
             crate::commands::browser::PLAY if key.kind != KeyEventKind::Repeat => {
@@ -718,6 +758,57 @@ mod tests {
     use cadence_core::material::Project;
 
     #[test]
+    fn save_before_open_cannot_overwrite_the_untitled_destination() {
+        let io = Arc::new(MemoryHostIo::new("/virtual"));
+        let mut app =
+            App::new_with_host_io(Project::empty(), "song.json".into(), io.clone()).unwrap();
+        app.apply(Action::New {
+            title: Some("Untitled".into()),
+        })
+        .unwrap();
+        app.apply(Action::SetTempo { bpm: 137.0 }).unwrap();
+        let target = PathBuf::from("/virtual/untitled.json");
+        let existing = Project::empty();
+        let bpm = existing.bpm;
+        io.insert_document(&target, existing, LiveFlags::default());
+        app.apply_file_dialog_result(FileDialogRequest::OpenProject, target.clone())
+            .unwrap();
+        app.press_keys(["Enter"]).unwrap();
+        assert!(app.press_keys(["Enter"]).is_err());
+        assert_eq!(io.saved_document(&target).unwrap().0.bpm, bpm);
+        assert_eq!(app.project().bpm.as_f64(), 137.0);
+        assert!(app.dirty());
+        assert_eq!(app.mode_name(), "FILES");
+    }
+
+    #[test]
+    fn stale_native_save_cannot_accept_a_new_quit_confirmation() {
+        let mut app = App::new_in_memory(Project::empty(), "song.json".into()).unwrap();
+        app.apply(Action::New { title: None }).unwrap();
+        app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
+        let prompt = |app: &mut App| {
+            app.press_keys(["Ctrl+q", "Enter", "F"])
+                .unwrap()
+                .pop()
+                .unwrap()
+                .file_dialog
+                .unwrap()
+        };
+        let stale = prompt(&mut app);
+        app.press_keys(["Esc"]).unwrap();
+        let current = prompt(&mut app);
+        assert!(app
+            .apply_file_dialog_result(stale, "old.json".into())
+            .is_err());
+        assert!(app.dirty());
+        assert!(
+            app.apply_file_dialog_result(current, "new.json".into())
+                .unwrap()
+                .quit
+        );
+    }
+
+    #[test]
     fn hub_dispatch_follows_the_origin_through_confirmation_and_replacement() {
         let mut app = App::new_in_memory(Project::demo(), "dispatch.json".into()).unwrap();
         app.open_file_hub(FileHubTab::Save);
@@ -740,7 +831,7 @@ mod tests {
             .unwrap()
             .begin_dispatch()
             .unwrap();
-        app.overlays.close_file_hub();
+        app.overlays.take_file_hub();
         app.open_file_hub(FileHubTab::Save);
         app.overlays.finish_file_hub(stale);
         assert_eq!(app.overlays.file_hub().unwrap().cursor, 0);
@@ -870,13 +961,16 @@ mod tests {
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
         let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");
-        app.apply_file_dialog_result(
-            FileDialogRequest::SaveProjectAs {
-                default_name: "demo.json".into(),
-            },
-            save_target.clone(),
-        )
-        .unwrap();
+        app.open_file_hub(FileHubTab::Save);
+        let request = app
+            .press_keys(["F"])
+            .unwrap()
+            .pop()
+            .unwrap()
+            .file_dialog
+            .unwrap();
+        app.apply_file_dialog_result(request, save_target.clone())
+            .unwrap();
         assert!(io.saved_document(&save_target).is_some());
         assert_eq!(app.mode_name(), "STUDIO");
     }
@@ -955,8 +1049,8 @@ mod tests {
         io.insert_file(&corrupt_generic, b"{ not valid json");
 
         let mut app = App::new_with_host_io(Project::demo(), proj_path, io).unwrap();
-        // Make document dirty so any accidental fallthrough to `load_or_confirm_project`
-        // would close FileHub and open `ActiveOverlay::Confirm(ConfirmAction::Open(_))`.
+        // Make document dirty so any accidental fallthrough to project loading
+        // would close FileHub and open a confirmation.
         app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
         assert!(app.dirty(), "project must be dirty before opening FileHub");
 
@@ -974,7 +1068,7 @@ mod tests {
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(
             err.is_err(),
-            "corrupt .preset.json while dirty must return parse error, not ConfirmAction::Open"
+            "corrupt .preset.json while dirty must return parse error, before any project confirmation"
         );
         assert_eq!(app.mode_name(), "FILES");
         assert!(
@@ -997,7 +1091,7 @@ mod tests {
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(
             err.is_err(),
-            "corrupt .midi.json while dirty must return parse error, not ConfirmAction::Open"
+            "corrupt .midi.json while dirty must return parse error, before any project confirmation"
         );
         assert_eq!(app.mode_name(), "FILES");
         assert!(app.overlays.file_hub().is_some());
@@ -1396,7 +1490,7 @@ mod tests {
         assert!(app.overlays.file_hub().is_none());
         assert_eq!(app.filter_grooves().preset(5).name, "05 Weird Polyrhythm");
 
-        // 6. Corrupt explicit `*.grooves.json` while project is dirty returns Err, stays in FileHub (never ConfirmAction::Open),
+        // 6. Corrupt explicit `*.grooves.json` while project is dirty returns Err, stays in FileHub (without prompting for a project),
         //    and preserves the active bank.
         app.apply(Action::SetTempo { bpm: 131.0 }).unwrap();
         assert!(app.dirty());

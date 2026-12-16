@@ -283,7 +283,7 @@ impl Default for DrivePatch {
             mode: DriveMode::Tape,
             drive: 0.35,
             asymmetry: 0.0,
-            tone_hz: 7500.0,
+            tone_hz: crate::dsp::DRIVE_MAX_TONE_HZ,
             output_db: 0.0,
             mix: 1.0,
         }
