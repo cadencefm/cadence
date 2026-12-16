@@ -21,7 +21,14 @@ impl Ramp for f32 {
     }
 
     fn ramp(self, next: Self, frac: f32) -> Self {
-        ramp_normalized(self, next, frac)
+        let f = sanitize_unit(frac);
+        if f == 0.0 {
+            sanitize_unit(self)
+        } else if f == 1.0 {
+            sanitize_unit(next)
+        } else {
+            ramp_normalized(self, next, f)
+        }
     }
 }
 
@@ -36,7 +43,10 @@ impl Ramp for FrameValue {
     }
 
     fn ramp(self, next: Self, frac: f32) -> Self {
-        self.interpolate(next, frac)
+        match (self, next) {
+            (Self::Normalized(a), Self::Normalized(b)) => Self::Normalized(a.ramp(b, frac)),
+            _ => self,
+        }
     }
 }
 
@@ -84,18 +94,34 @@ impl<T: Ramp> Moving<T> {
             return self.first;
         }
         let within = position.rem_euclid(steps as f64);
-        let step = (within.floor() as usize) % steps;
-        let held = self.values.get(step).copied().unwrap_or(self.first);
+        let step = (within.floor() as u64) % steps as u64;
+        let frac = ((within - within.floor()) as f32).clamp(0.0, 1.0);
+        self.at_within_step(step, frac)
+    }
+
+    /// The value at `frac` (`0.0..=1.0`) of the way through `step`, never crossing into
+    /// `step + 1` on a [`ValueMode::Hold`] lane even at `frac == 1.0`.
+    ///
+    /// On a [`ValueMode::Ramp`] lane, `frac == 0.0` lands on `values[step % len]` and
+    /// `frac == 1.0` lands exact on `values[(step + 1) % len]`. Non-finite or out-of-range
+    /// `frac` is clamped to `0.0..=1.0` (NaN reads as `0.0`).
+    pub fn at_within_step(&self, step: u64, frac: f32) -> T {
+        let steps = self.values.len();
+        if steps <= 1 {
+            return self.first;
+        }
+        let idx = (step % steps as u64) as usize;
+        let held = self.values.get(idx).copied().unwrap_or(self.first);
         if self.mode == ValueMode::Hold {
             return held;
         }
-        let frac = ((within - within.floor()) as f32).clamp(0.0, 1.0);
+        let f = sanitize_unit(frac);
         let next = self
             .values
-            .get((step + 1) % steps)
+            .get((idx + 1) % steps)
             .copied()
             .unwrap_or(self.first);
-        held.ramp(next, frac)
+        held.ramp(next, f)
     }
 }
 
@@ -143,5 +169,47 @@ mod tests {
         assert_eq!(moving.at(1.5), position(1.0));
         assert_eq!(moving.at(2.5), FrameValue::Native(480));
         assert_eq!(moving.values()[3], position(1.0));
+    }
+
+    #[test]
+    fn within_step_reads_never_peek_held_lanes_and_land_exact_on_ramped_endpoints() {
+        let held = Moving::new(ValueMode::Hold, [0.3, 0.1, 0.9]).unwrap();
+        // Hold lanes stay constant through frac == 1.0, never anticipating step + 1.
+        assert_eq!(held.at_within_step(0, 0.0), 0.3);
+        assert_eq!(held.at_within_step(0, 0.5), 0.3);
+        assert_eq!(held.at_within_step(0, 1.0), 0.3);
+        assert_eq!(held.at_within_step(1, 0.0), 0.1);
+        assert_eq!(held.at_within_step(2, 1.0), 0.9);
+        assert_eq!(held.at_within_step(3, 0.0), 0.3);
+
+        // Ramp lanes hit bit-exact endpoints at 0.0 and 1.0 (even where a + (b - a) * 1.0
+        // would suffer 1-ULP rounding, e.g. 0.3 -> 0.1) and wrap cleanly at loop end.
+        let ramped = Moving::new(ValueMode::Ramp, [0.3, 0.1, 0.9]).unwrap();
+        assert_eq!(ramped.at_within_step(0, 0.0).to_bits(), 0.3_f32.to_bits());
+        assert!((ramped.at_within_step(0, 0.5) - 0.2).abs() < 1e-6);
+        assert_eq!(ramped.at_within_step(0, 1.0).to_bits(), 0.1_f32.to_bits());
+        assert_eq!(ramped.at_within_step(2, 0.0).to_bits(), 0.9_f32.to_bits());
+        assert_eq!(ramped.at_within_step(2, 0.5), 0.6);
+        assert_eq!(ramped.at_within_step(2, 1.0).to_bits(), 0.3_f32.to_bits());
+        assert_eq!(ramped.at_within_step(5, 1.0).to_bits(), 0.3_f32.to_bits());
+
+        // Non-finite and out-of-range frac clamps safely into 0.0..=1.0.
+        assert_eq!(ramped.at_within_step(0, f32::NAN), 0.3);
+        assert_eq!(ramped.at_within_step(0, -2.0), 0.3);
+        assert_eq!(ramped.at_within_step(0, 2.0), 0.1);
+
+        // FrameValue ramps only between normalized positions and lands bit-exact.
+        let frames = Moving::new(
+            ValueMode::Ramp,
+            [
+                FrameValue::Normalized(0.3),
+                FrameValue::Normalized(0.1),
+                FrameValue::Native(480),
+            ],
+        )
+        .unwrap();
+        assert_eq!(frames.at_within_step(0, 1.0), FrameValue::Normalized(0.1));
+        assert_eq!(frames.at_within_step(1, 1.0), FrameValue::Normalized(0.1));
+        assert_eq!(frames.at_within_step(2, 1.0), FrameValue::Native(480));
     }
 }

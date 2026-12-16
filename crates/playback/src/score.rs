@@ -323,6 +323,29 @@ impl Score {
         }
     }
 
+    /// Where the lanes of this score's sound are read at `frac` (`0.0..=1.0`) of the way
+    /// through `step`, without crossing into `step + 1` on held lanes.
+    ///
+    /// A song that ends, by stopping or by playing on past its end, holds what its last
+    /// step has from that step on (`frac == 0.0`); only one that loops or a live window
+    /// ramps through its last step towards the first again.
+    pub fn lanes_within_step(&self, step: u64, frac: f32) -> (u64, f32) {
+        let f = sanitize_unit(frac);
+        match self.span {
+            Span::Song {
+                end: EndRule::Stop | EndRule::Continue,
+            } => {
+                let last = self.steps.len().saturating_sub(1) as u64;
+                if step >= last {
+                    (last, 0.0)
+                } else {
+                    (step, f)
+                }
+            }
+            Span::Song { end: EndRule::Loop } | Span::Live { .. } => (step, f),
+        }
+    }
+
     /// The locks an entry of this score holds.
     fn locks_of(&self, entry: &Entry) -> &[Lock] {
         let (start, count) = entry.locks;
@@ -775,9 +798,25 @@ mod tests {
                 ),
                 (2.5, 3.0, 3.0)
             );
+            assert_eq!(
+                (
+                    ending.lanes_within_step(2, 1.0),
+                    ending.lanes_within_step(3, 0.5),
+                    ending.lanes_within_step(3, 1.0),
+                    ending.lanes_within_step(9, 0.75),
+                ),
+                ((2, 1.0), (3, 0.0), (3, 0.0), (3, 0.0))
+            );
         }
         for score in [&looping, &live] {
             assert_eq!((score.lanes_at(2.5), score.lanes_at(9.25)), (2.5, 9.25));
+            assert_eq!(
+                (
+                    score.lanes_within_step(3, 1.0),
+                    score.lanes_within_step(9, 0.25),
+                ),
+                ((3, 1.0), (9, 0.25))
+            );
         }
     }
 
