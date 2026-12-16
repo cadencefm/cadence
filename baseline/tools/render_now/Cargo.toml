@@ -14,9 +14,10 @@ cadence-audio-codec = { path = "../../../crates/audio-codec" }
 cadence-dsp = { path = "../../../crates/dsp" }
 cadence-engine = { path = "../../../crates/engine" }
 cadence-eval = { path = "../../../crates/eval" }
+cadence-model = { path = "../../../crates/model" }
 cadence-playback = { path = "../../../crates/playback" }
 cadence-sound = { path = "../../../crates/sound" }
-scores-now = { path = "../scores_now" }
+cadence-store = { path = "../../../crates/store" }
 
 [profile.release]
 debug-assertions = false

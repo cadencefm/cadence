@@ -9,26 +9,25 @@
 //! rendered alone, to a numbered file in a folder named for the example, as the
 //! released editor writes stems. With `--against`, each render is compared with the
 //! file of the same name there, or the stem of the same number, which the released
-//! editor rendered; [`compare`] says how, and with `--profile` second by second. Each is read by the reader of the released
-//! file format, compiled by `cadence-eval`, rendered whole by `cadence-engine` at
-//! 48 kHz, and written as the released editor writes a render: 16 bits to a sample,
-//! with the last five milliseconds faded out. A line says what each came to.
+//! editor rendered; [`compare`] says how, and with `--profile` second by second. Each
+//! is opened through `cadence-store`, compiled by `cadence-eval`, rendered whole by
+//! `cadence-engine` at 48 kHz, and written as the released editor writes a render:
+//! 16 bits to a sample, with the last five milliseconds faded out. A line says what
+//! each came to.
 
 mod compare;
 
-use cadence_audio_codec::{decode, encode, MAX_SAMPLE_FILE_BYTES};
 use cadence_dsp::sampler_voice::SampleFrames;
 use cadence_engine::render::render;
 use cadence_eval::walk::Walk;
+use cadence_model::project::Project;
+use cadence_model::store::SongStore;
 use cadence_playback::samples::SampleBank;
 use cadence_sound::filter_grooves::GrooveBank;
-use cadence_sound::instrument::ModuleKind;
-use cadence_sound::mixer::{LiveFlags, Mixer, StripRef};
-use cadence_sound::sample::{ModuleSampleKey, SampleData, SampleMetadata};
+use cadence_sound::mixer::LiveFlags;
+use cadence_store::Disk;
 use compare::Mono;
-use scores_now::old_project;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const RATE: u32 = 48_000;
 
@@ -48,47 +47,6 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// The sample each sampler of a mixer plays, read from the file the sampler names
-/// beside the project in `folder`. A file that is not read is said and left out.
-fn samples(mixer: &Mixer, folder: &Path) -> SampleBank {
-    let mut bank = Vec::new();
-    for rack in mixer.racks() {
-        let zones = rack.instrument().into_iter().flat_map(|held| held.zones());
-        for (zone, held) in zones {
-            for module in held.graph().modules() {
-                let ModuleKind::Sampler(sampler) = &module.kind else {
-                    continue;
-                };
-                let Some(path) = &sampler.path else {
-                    continue;
-                };
-                let key = ModuleSampleKey {
-                    rack: rack.id(),
-                    zone: *zone,
-                    module: module.id,
-                };
-                match sample(&folder.join(path)) {
-                    Ok(sample) => bank.push((key, Arc::new(sample))),
-                    Err(why) => eprintln!("  {path}: not read: {why}"),
-                }
-            }
-        }
-    }
-    bank.into_iter().collect()
-}
-
-fn sample(path: &Path) -> Result<SampleData, String> {
-    let length = std::fs::metadata(path)
-        .map_err(|why| why.to_string())?
-        .len();
-    if length > MAX_SAMPLE_FILE_BYTES {
-        return Err(format!("{length} bytes is more than a sample file holds"));
-    }
-    let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
-    let extension = path.extension().and_then(|extension| extension.to_str());
-    decode(bytes, extension).map_err(|why| format!("{why:?}"))
-}
-
 /// What a render came to, for the line that says so.
 struct Heard {
     mono: Mono,
@@ -97,31 +55,32 @@ struct Heard {
     rms: f64,
 }
 
-/// An example as it is read: its project, the flags it was saved with and the samples
-/// its samplers play.
+/// An example as it is read: its project, its groove bank and the samples its
+/// samplers play.
 struct Example {
-    read: old_project::Read,
+    project: Project,
     grooves: GrooveBank,
     bank: SampleBank,
 }
 
 impl Example {
-    fn read(name: &str) -> Result<Self, String> {
-        let root = root();
-        let folder = root.join("examples").join(name);
-        let grooves = old_project::grooves(&root.join("presets/filter_grooves.json"))?;
-        let read = old_project::read(&folder.join("project.json"))?;
-        let bank = samples(read.project.mixer(), &folder);
+    fn read(disk: &Disk, name: &str) -> Result<Self, String> {
+        let path = root().join("examples").join(name).join("project.json");
+        let kept = disk.open(&path).map_err(|why| format!("{why:?}"))?;
+        if !kept.unread.is_empty() {
+            return Err(format!("not all named files were read: {:?}", kept.unread));
+        }
+        let bank = kept.samples.into_iter().collect();
         Ok(Self {
-            read,
-            grooves,
+            project: kept.project,
+            grooves: kept.grooves,
             bank,
         })
     }
 
     /// Renders the whole song as it sounds under some flags and writes it to `out`.
-    fn render(&self, flags: &LiveFlags, out: &Path) -> Result<Heard, String> {
-        let score = Walk::new(self.read.project.parts(), &self.grooves).song(flags);
+    fn render(&self, disk: &Disk, flags: &LiveFlags, out: &Path) -> Result<Heard, String> {
+        let score = Walk::new(self.project.parts(), &self.grooves).song(flags);
         let score = score.map_err(|why| format!("not compiled: {why:?}"))?;
 
         let (mut left, mut right) = (Vec::new(), Vec::new());
@@ -146,8 +105,8 @@ impl Example {
         let mono = Mono::of(&left, &right, RATE);
         let audio = SampleFrames::new(RATE, left.into(), Some(right.into()));
         let audio = audio.ok_or("no frames were rendered")?;
-        let wav = encode(&audio, &SampleMetadata::default()).map_err(|why| format!("{why:?}"))?;
-        std::fs::write(out, wav).map_err(|why| why.to_string())?;
+        disk.save_wav(out, &audio)
+            .map_err(|why| format!("{why:?}"))?;
         Ok(Heard {
             mono,
             frames,
@@ -156,16 +115,14 @@ impl Example {
         })
     }
 
-    /// The flags that leave one rack heard alone, for each rack that plays and is not
-    /// muted, with the rack's name: the stems the released editor writes, in its order.
+    /// The flags that leave one rack heard alone, for each rack that plays, with the
+    /// rack's name: the stems the released editor writes, in its order.
     fn stems(&self) -> Vec<(String, LiveFlags)> {
-        let racks = self.read.project.mixer().racks().iter();
-        let playing = racks.filter(|rack| {
-            rack.instrument().is_some() && !self.read.flags.strip_muted(StripRef::Rack(rack.id()))
-        });
+        let racks = self.project.mixer().racks().iter();
+        let playing = racks.filter(|rack| rack.instrument().is_some());
         let alone = playing.map(|rack| {
-            let mut flags = self.read.flags.clone();
-            for other in self.read.project.mixer().racks() {
+            let mut flags = LiveFlags::default();
+            for other in self.project.mixer().racks() {
                 flags.set_rack_solo(other.id(), other.id() == rack.id());
             }
             (rack.strip().name().to_string(), flags)
@@ -255,9 +212,10 @@ fn main() {
         true => EXAMPLES.to_vec(),
         false => named.iter().map(String::as_str).collect(),
     };
+    let disk = Disk::new(Some(root()));
     for name in examples {
         eprintln!("{name}:");
-        let example = match Example::read(name) {
+        let example = match Example::read(&disk, name) {
             Ok(example) => example,
             Err(why) => {
                 println!("{name}\tnot read: {why}");
@@ -269,7 +227,7 @@ fn main() {
             said.say(
                 name,
                 &file,
-                example.render(&example.read.flags, &dir.join(&file)),
+                example.render(&disk, &LiveFlags::default(), &dir.join(&file)),
             );
             continue;
         }
@@ -278,8 +236,8 @@ fn main() {
         let rendered: Vec<_> = std::thread::scope(|scope| {
             let jobs = alone.iter().enumerate().map(|(at, (_, flags))| {
                 let out = dir.join(name).join(format!("{:02}.wav", at + 1));
-                let example = &example;
-                scope.spawn(move || example.render(flags, &out))
+                let (disk, example) = (&disk, &example);
+                scope.spawn(move || example.render(disk, flags, &out))
             });
             let jobs: Vec<_> = jobs.collect();
             jobs.into_iter()

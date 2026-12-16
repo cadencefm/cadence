@@ -6,7 +6,8 @@
 //! when one is taken from the other, and how the loudness of one follows the
 //! loudness of the other over short windows, which does not depend on phase.
 
-use cadence_audio_codec::decode;
+use cadence_audio_codec::{decode, MAX_SAMPLE_FILE_BYTES};
+use std::io::Read;
 use std::path::Path;
 
 /// A render as one channel: the two sides averaged.
@@ -25,7 +26,17 @@ impl Mono {
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|why| why.to_string())?;
+        let file = std::fs::File::open(path).map_err(|why| why.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SAMPLE_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|why| why.to_string())?;
+        if bytes.len() as u64 > MAX_SAMPLE_FILE_BYTES {
+            return Err(format!(
+                "{} is more than {MAX_SAMPLE_FILE_BYTES} bytes",
+                path.display()
+            ));
+        }
         let sample = decode(bytes, Some("wav")).map_err(|why| format!("{why:?}"))?;
         let audio = sample.audio();
         let left = audio.left();
