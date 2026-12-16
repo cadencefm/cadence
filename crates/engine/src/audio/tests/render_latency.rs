@@ -124,6 +124,63 @@ fn take_keeps_both_sides_of_a_latency_change() {
 }
 
 #[test]
+fn solo_changes_keep_each_attack_on_its_side_of_the_musical_boundary() {
+    use cadence_core::mixer::LiveFlags;
+
+    let positions = [0, 23_999, 24_000, 47_999];
+    let bank = impulses(48_000, &positions);
+    let mut project = passage(0);
+    let dry = project.compile().unwrap();
+    let (_, reference) = render_schedule_f32(&[(0, &dry)], 0, 8, bank.clone(), 48_000).unwrap();
+
+    let mut echo = Rack::return_rack(2, "Echo");
+    echo.chain.push(bypassed(11));
+    project.racks.push(echo);
+    project.racks.push(Rack::return_rack(3, "Hall"));
+    project.racks[0].out.sends = vec![
+        RackSend {
+            target: 2,
+            amount: 0.5,
+        },
+        RackSend {
+            target: 3,
+            amount: 0.25,
+        },
+    ];
+    let solo = |ids: &[u64]| {
+        let flags = LiveFlags {
+            solo_racks: ids.iter().copied().collect(),
+            ..LiveFlags::default()
+        };
+        project.compile_with_flags(&flags).unwrap()
+    };
+    let all = solo(&[1]);
+    let wet = solo(&[2]);
+    let echo = solo(&[1, 2]);
+    let hall = solo(&[1, 3]);
+    for (before, after, first_gain, second_gain) in [
+        (&all, &echo, 1.75, 1.5),
+        (&wet, &echo, 0.5, 1.5),
+        (&echo, &wet, 1.5, 0.5),
+        (&echo, &hall, 1.5, 1.25),
+        (&hall, &echo, 1.25, 1.5),
+    ] {
+        let (report, output) =
+            render_schedule_f32(&[(0, before), (4, after)], 0, 8, bank.clone(), 48_000).unwrap();
+        check_interval(&report, &output, &positions);
+        for i in positions {
+            let gain = if i < 24_000 { first_gain } else { second_gain };
+            let expected = reference[i][0] * gain;
+            assert!(
+                (output[i][0] - expected).abs() < 1e-6,
+                "gain {first_gain} to {second_gain} at frame {i}: {} vs {expected}",
+                output[i][0],
+            );
+        }
+    }
+}
+
+#[test]
 fn lookahead_drain_cannot_trigger_the_next_beat() {
     let mut project = passage(0);
     project.master.chain.push(EffectDevice::limiter(11));

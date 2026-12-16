@@ -122,38 +122,153 @@ fn voice_rack_gain_pan_bus_routing_and_master_metering() {
 }
 
 #[test]
-fn rack_mute_solo_and_return_wet_only_isolation() {
+fn solo_selects_sources_and_returns_independently() {
+    // Left goes through Keys and Music, right joins at Music. Both feed Echo.
+    // Music also sends to Hall. Put the outer bus first to exercise route order.
+    let mut score = stereo_score();
+    score.racks.push(ScoreRack::new(Rack::bus(5, "Keys")));
+    score
+        .racks
+        .push(ScoreRack::new(Rack::return_rack(6, "Hall")));
+    score.rack_mut(1).unwrap().out.output = RackRef::Rack(5);
+    score.rack_mut(5).unwrap().out.output = RackRef::Rack(3);
+    score.rack_mut(2).unwrap().out.output = RackRef::Rack(3);
+    for id in [5, 2] {
+        score.rack_mut(id).unwrap().out.sends.push(RackSend {
+            target: 4,
+            amount: 0.5,
+        });
+    }
+    score.rack_mut(3).unwrap().out.sends.push(RackSend {
+        target: 6,
+        amount: 0.25,
+    });
+    score.validate().unwrap();
+    let mut mix = MixerEngine::new(&score, RATE);
+    let input = [[0.4, 0.0], [0.0, 0.2]];
+    // Switch in both orders on the same running mixer. The last pair checks
+    // which voice auditions belong on the direct path instead of Cue.
+    for (solos, mutes, expected, direct) in [
+        (&[][..], &[][..], [0.7, 0.35], [true, true]),
+        (&[5], &[], [0.7, 0.0], [true, false]),
+        (&[5, 4], &[], [0.6, 0.0], [true, false]),
+        (&[4], &[], [0.2, 0.1], [false, false]),
+        (&[4, 5], &[], [0.6, 0.0], [true, false]),
+        (&[5, 4, 6], &[], [0.7, 0.0], [true, false]),
+        (&[4, 6], &[], [0.3, 0.15], [false, false]),
+        (&[1, 4], &[], [0.6, 0.0], [true, false]),
+        (&[1, 2, 6], &[], [0.5, 0.25], [true, true]),
+        (&[3, 4], &[], [0.6, 0.3], [true, true]),
+        (&[5, 4], &[4], [0.5, 0.0], [true, false]),
+        (&[5, 4], &[3], [0.0, 0.0], [false, false]),
+        (&[5, 4], &[5], [0.0, 0.0], [false, false]),
+    ] {
+        let flags = &mut score.mixer.flags;
+        flags.solo_racks = solos.iter().copied().collect();
+        flags.muted_racks = mutes.iter().copied().collect();
+        let mut out = [0.0; 2];
+        assert_no_heap_operations(|| {
+            mix.adopt(&score, false);
+            mix.update_controls(&score, 0.0, 0.0, score.bpm);
+            out = mix.process(&input, [0.0; 2], [0.0; 2]);
+        });
+        for (actual, target) in out.into_iter().zip(expected) {
+            assert!(
+                (actual - target).abs() < 1e-6,
+                "solo {solos:?}, mute {mutes:?}: {out:?} vs {expected:?}"
+            );
+        }
+        assert_eq!([mix.is_rack_audible(0), mix.is_rack_audible(1)], direct);
+    }
+}
+
+#[test]
+fn soloed_voice_without_a_send_reaches_master_alongside_a_delayed_return() {
     let mut score = stereo_score();
     score.rack_mut(1).unwrap().out.sends.push(RackSend {
         target: 4,
         amount: 0.5,
     });
-    // Solo rack 1 -> silences rack 2
-    score
-        .mixer
-        .flags
-        .set_rack_solo(RackRef::Rack(1), true)
-        .unwrap();
+    let mut limiter = EffectDevice::limiter(27);
+    limiter.bypassed = true;
+    score.rack_mut(4).unwrap().chain.push(limiter);
+    score.mixer.flags.solo_racks.extend([1, 2, 4]);
+    score.validate().unwrap();
     let mut mix = MixerEngine::new(&score, RATE);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
+    let latency = limiter_lookahead_frames(f64::from(RATE));
+    assert_eq!(mix.total_output_latency_frames(), latency);
+    for i in 0..=latency * 2 {
+        let input = if i == 0 {
+            [[0.4, 0.0], [0.0, 0.2]]
+        } else {
+            [[0.0; 2]; 2]
+        };
+        let out = mix.process(&input, [0.0; 2], [0.0; 2]);
+        if i == latency {
+            close(out[0], 0.6);
+            close(out[1], 0.2);
+        } else {
+            assert_eq!(out, [0.0; 2]);
+        }
+    }
+}
 
-    let mut sources = [[0.0; 2]; MAX_RACKS];
-    sources[0] = [0.4, 0.4];
-    sources[1] = [0.6, 0.6];
-    let out = settle(&mut mix, sources);
-    // Rack 1 dry (0.4) + return 4 (0.4 * 0.5 = 0.2) = 0.6; Rack 2 muted by solo.
-    close(out[0], 0.6);
+#[test]
+fn rapid_solo_changes_follow_their_audio_through_lookahead() {
+    let mut base = stereo_score();
+    let mut limiter = EffectDevice::limiter(13);
+    limiter.bypassed = true;
+    base.rack_mut(4).unwrap().chain.push(limiter);
+    base.rack_mut(1).unwrap().out.sends.push(RackSend {
+        target: 4,
+        amount: 0.5,
+    });
+    let mut wet = base.clone();
+    wet.mixer.flags.solo_racks.insert(4);
+    let mut mixed = wet.clone();
+    mixed.mixer.flags.solo_racks.insert(1);
+    // Adding an unrelated return must leave the existing paths in flight.
+    let mut expanded = mixed.clone();
+    expanded
+        .racks
+        .push(ScoreRack::new(Rack::return_rack(5, "Room")));
+    let mut mix = MixerEngine::new(&wet, RATE);
+    let latency = mix.total_output_latency_frames();
+    assert!(latency > AUDIO_SUB_BLOCK_FRAMES);
 
-    // Solo return 4 -> wet-only monitoring!
-    score
-        .mixer
-        .flags
-        .set_rack_solo(RackRef::Rack(4), true)
-        .unwrap();
-    mix.adopt(&score, true);
-    mix.update_controls(&score, 0.0, 0.0, score.bpm);
-    let wet = settle(&mut mix, sources);
-    close(wet[0], 0.2);
+    // A has a send. B has none and must never leak onto the direct path
+    // when switching from return-only to A + Echo.
+    let sources = [
+        [[0.4, 0.0]; AUDIO_SUB_BLOCK_FRAMES],
+        [[0.0, 0.2]; AUDIO_SUB_BLOCK_FRAMES],
+    ];
+    let mut expected = vec![[0.0; 2]; latency];
+    let mut output = Vec::new();
+    for (score, frames, signal) in [
+        (&wet, 54, [0.2, 0.0]),
+        (&expanded, 17, [0.6, 0.0]),
+        (&wet, 3, [0.2, 0.0]),
+        (&base, 35, [0.6, 0.2]),
+        (&mixed, 64, [0.6, 0.0]),
+        (&wet, 57, [0.2, 0.0]),
+        (&wet, 64, [0.2, 0.0]),
+    ] {
+        let mut block = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        assert_no_heap_operations(|| {
+            mix.adopt(score, false);
+            mix.update_controls(score, 0.0, 0.0, score.bpm);
+            mix.process_block(&sources, 0b11, &[], &[], &mut block[..frames]);
+        });
+        expected.extend(std::iter::repeat_n(signal, frames));
+        output.extend_from_slice(&block[..frames]);
+    }
+    for (i, (actual, target)) in output.iter().zip(expected).enumerate() {
+        assert!(
+            (actual[0] - target[0]).abs() < 1e-6 && (actual[1] - target[1]).abs() < 1e-6,
+            "frame {i}: {actual:?} vs {target:?}"
+        );
+    }
 }
 
 #[test]
