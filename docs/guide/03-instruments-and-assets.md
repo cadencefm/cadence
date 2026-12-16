@@ -38,6 +38,8 @@ The **Quick** panel gathers controls for performance. Select a module in the str
 | **VCA** | Control the amplitude of an audio path with a second signal. |
 | **Out** | Set the zone’s final level, stereo placement and spread. Every zone needs an Out. |
 
+The rack low-pass sits after each zone’s modules. Set **Cutoff** to 20 kHz and **Resonance** to zero to hear the unfiltered rack output. As you open the last 2 kHz of the sweep, low resonance lets the high end return gradually. Raise resonance to keep the filter character at the top of the dial.
+
 ## Patchbay
 
 Open **Patchbay** on the same voice. The cables are connections within the selected zone. Select a module to follow its connections. Drag an output to a compatible input. Select the cable amount to change its strength and sign. A negative amount inverts the contribution. Watch the activity indicators while a note plays.
