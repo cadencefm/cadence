@@ -94,6 +94,7 @@ The audio router executes all active Racks inside fixed, bounded tables:
 ## 4. 32-Bit Float Signal Chain, Pan Laws & `+6 dB` Headroom
 
 ### 4.1 Unclipped 32-Bit Float Headroom & Clipping Semantics
+- **Sample import.** Preserve floating-point peaks above unity so a musician can recover the original waveform with gain reduction before nonlinear processing. Normalize integer PCM by its signed range. Silence individual non-finite values and reject finite magnitudes above +120 dBFS before waveform analysis or playback.
 - **Zero hidden Master soft-clipping:** All voices, rack chains, buses, sends, returns, and Master processors run in uncolored 32-bit float.
 - **Strict final boundary clamping:** Samples clamp to `[-1.0, 1.0]` **only** at final DAC conversion and PCM WAV export (preceded by shared `dsp` fade-out ramps on offline renders).
 - **`hot` vs. `clipped` metering:**

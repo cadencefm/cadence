@@ -128,6 +128,85 @@ fn wait_until(pred: impl Fn() -> bool) {
 }
 
 #[test]
+fn float_import_recovers_the_original_transient_with_rack_trim() {
+    let mut rack = RackPatch::default_sampler();
+    rack.panel_pins.clear();
+    rack.zones = vec![RackZone::blank_sample(1, "Hit")];
+    sampler_mut(&mut rack).path = Some("./hit.wav".into());
+    let hit = NoteEvent::midi(0, 60).with_velocity(Velocity::new(1.0).unwrap());
+    let mut project = rack_project(16, vec![hit], rack);
+    let unity = project.compile().unwrap();
+    project.racks[0].out.gain = 0.25;
+    let trimmed = project.compile().unwrap();
+    project.racks[0].out.gain = 1.0;
+    sampler_mut(project.racks[0].voice_patch_mut().unwrap()).level = 0.25;
+    let source_trimmed = project.compile().unwrap();
+
+    for channels in [1, 2] {
+        let bank = |scale: f32| {
+            let mut wav = std::io::Cursor::new(Vec::new());
+            let spec = hound::WavSpec {
+                channels,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut writer = hound::WavWriter::new(&mut wav, spec).unwrap();
+            for i in 0..256 {
+                let sample = [2.5, -2.0, 1.25, -0.5].get(i).copied().unwrap_or(0.0) * scale;
+                writer.write_sample(sample).unwrap();
+                if channels == 2 {
+                    writer.write_sample(-sample * 0.75).unwrap();
+                }
+            }
+            writer.finalize().unwrap();
+            let audio = cadence_core::sampler::decode_sample_bytes(
+                wav.get_ref(),
+                "hit".into(),
+                "./hit.wav".into(),
+                "hit.wav".into(),
+            )
+            .unwrap();
+            vec![(module_sample_key(1, 1, 1), audio)]
+        };
+        let (report, actual) =
+            render_schedule_f32(&[(0, &trimmed)], 0, 1, bank(1.0), 48_000).unwrap();
+        let (_, reference) = render_schedule_f32(&[(0, &unity)], 0, 1, bank(0.25), 48_000).unwrap();
+        assert!(actual[0][0] > 0.4 && actual[1][0] < -0.3);
+        let (_, recovered) =
+            render_schedule_f32(&[(0, &source_trimmed)], 0, 1, bank(1.0), 48_000).unwrap();
+        assert_eq!(actual.len(), reference.len());
+        assert_eq!(recovered.len(), reference.len());
+        for (frame, (a, b)) in actual.iter().zip(&reference).enumerate() {
+            // Source trim precedes the voice, so every sample must null exactly.
+            assert_eq!(&recovered[frame], b, "{channels} channels, frame {frame}");
+            // Rack trim follows the voice. Its DC tail can retire at a different
+            // frame, but any residual must be below half a signed 16-bit step.
+            for (&x, &y) in a.iter().zip(b) {
+                if y != 0.0 {
+                    assert_eq!(x, y);
+                } else {
+                    assert!(x.abs() < 0.5 / f32::from(i16::MAX));
+                }
+            }
+        }
+        assert!(report
+            .racks
+            .iter()
+            .any(|r| r.rack == RackRef::Rack(1) && r.hot));
+        assert!(report.racks.iter().all(|r| !r.clipped && !r.non_finite));
+        assert_eq!(report.output.full_scale_samples, 0);
+
+        let (loud, pcm) = render_schedule_pcm(&[(0, &unity)], 0, 1, bank(1.0), 48_000).unwrap();
+        assert!(loud
+            .racks
+            .iter()
+            .any(|r| r.rack == RackRef::Master && r.clipped));
+        assert_eq!([pcm[0][0], pcm[1][0]], [i16::MAX, -i16::MAX]);
+    }
+}
+
+#[test]
 fn offline_render_is_deterministic_and_produces_non_silent_wav() {
     let fx = crate::test_fixtures::kitchen_sink_fixture(24_000);
     let (r1, pcm1) =

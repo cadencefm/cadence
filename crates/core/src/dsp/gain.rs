@@ -348,7 +348,7 @@ pub struct StereoMeterBallistics {
 impl StereoMeterBallistics {
     /// Instantaneous sample cap (`±1e6`, `+120 dBFS`) preventing overflow or multi-minute
     /// RMS pegging on extreme finite spikes.
-    const SAMPLE_CAP: f64 = 1.0e6;
+    const SAMPLE_CAP: f64 = crate::dsp::math::MAX_SAMPLE_MAGNITUDE as f64;
 
     #[inline]
     pub const fn new() -> Self {
