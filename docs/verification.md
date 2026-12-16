@@ -14,6 +14,10 @@ A change to the workspace version in `Cargo.toml` also requires the macOS worksp
 
 Before tagging, verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
 
+## Gesture checks
+
+Run `cargo gestures` to exercise the editor’s projected hit maps, pointer gestures and command dispatch without opening a window. Pass a Rust test filter to narrow the run. For example, `cargo gestures mixer_shortcuts` starts playback in an in-memory song and checks what changes when the musician reaches from the Score into the Mixer and back. Check the intended target, untouched neighbors, focus and selection through the next gesture.
+
 ## Regression testing and quality assessment
 
 Aim for production-grade results. State the intended improvement, what must remain stable and how to judge both **before** implementing a change.
