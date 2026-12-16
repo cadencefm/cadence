@@ -425,7 +425,7 @@ fn mixer_view_in_second_visit() {
         .iter()
         .find(|r| r.rack == RackRef::Master)
         .unwrap();
-    let compiled_pan = OutParam::Pan.denormalize(compiled.mixer.automations[0].points[32].value);
+    let compiled_pan = OutParam::Pan.denormalize(compiled.mixer.automations[0].evaluate(32.0));
     assert_eq!(master.effective_pan.unwrap(), compiled_pan);
 }
 #[test]

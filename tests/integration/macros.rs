@@ -367,8 +367,8 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
         .iter()
         .find(|l| l.target == saw_cutoff_param)
         .expect("ModLane emitted for Rack Filter Cutoff");
-    assert!((cutoff_lane.values[0] - 0.08).abs() < 1e-4);
-    assert!((cutoff_lane.values[20] - 0.96).abs() < 1e-4);
+    assert!((cutoff_lane.evaluate(0.0) - 0.08).abs() < 1e-4);
+    assert!((cutoff_lane.evaluate(20.0) - 0.96).abs() < 1e-4);
 
     let pan_auto = compiled
         .mixer
@@ -382,8 +382,8 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
                 }
         })
         .expect("MixerAutomation emitted for inverted Out Pan");
-    assert!((pan_auto.points[0].value - 0.95).abs() < 1e-4);
-    assert!((pan_auto.points[20].value - 0.05).abs() < 1e-4);
+    assert!((pan_auto.evaluate(0.0) - 0.95).abs() < 1e-4);
+    assert!((pan_auto.evaluate(20.0) - 0.05).abs() < 1e-4);
 
     // Render 32 steps of the automated song and verify early window is Right+Dark while late window is Left+Bright!
     let (_, pcm_auto) = render_schedule_pcm(&[(0, compiled)], 0, 32, Vec::new(), 24_000).unwrap();
@@ -1031,13 +1031,13 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         .iter()
         .find(|l| usize::from(l.rack_idx) == saw_idx && l.target == saw_cutoff_param)
         .unwrap()
-        .values[0];
+        .evaluate(0.0);
     let val_b = score_b
         .mod_lanes
         .iter()
         .find(|l| usize::from(l.rack_idx) == saw_idx && l.target == saw_cutoff_param)
         .unwrap()
-        .values[0];
+        .evaluate(0.0);
     assert!((val_a - 0.12).abs() < 1e-5);
     assert!((val_b - 0.12).abs() < 1e-5);
 }

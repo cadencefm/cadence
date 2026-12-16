@@ -187,6 +187,14 @@ Gain and pan apply immediately to the heard mix and each queued song revision. A
 
 The score stores each sampler marker in its native or normalized units. A frame lane distinguishes a written value from a pin in frames and a live, curve or Macro value in normalized units. Resolve the full crop and loop at trigger time against the decoded buffer. The same resolution supplies the Sound Rack readouts. A missing sample has no frame scale.
 
+### Sound automation between steps
+
+A control interval belongs to the source active when that step begins. A ride, pin, release or section override takes effect on its own step. Until then, an authored Ramp continues on its own clock. Hold, live values and native frame pins stay fixed. A reversed chain selects the child being entered. A live ring stores its final interval independently of the next physical slot.
+
+For example, if a pan ramp rises from 0.5 to 0.6 during step 3, it reads 0.55 at step 3.5 even when a live ride lands at 1.0 on step 4. Render and replay must agree on the first changed frame. Gain scale and fader trim each follow their own source.
+
+The engine samples note attacks and the sends that route those triggers at the hit position. Control-rate updates and smoothing shape the response of sustained sound. They cannot pull a later edit into earlier audio.
+
 ### Exact 5-Tier Parameter Precedence
 One pure resolver shared by compilation and live UI projection resolves every automatable `ParamRef` in strict descending order:
 

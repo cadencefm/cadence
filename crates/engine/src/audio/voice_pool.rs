@@ -76,6 +76,7 @@ pub(super) struct ZoneTriggerCtx<'a> {
     pub(super) sample_rate: f64,
     pub(super) bpm: f64,
     pub(super) rendered_frames: u64,
+    pub(super) position: f64,
 }
 
 impl ZoneTriggerCtx<'_> {
@@ -834,7 +835,7 @@ impl VoicePool {
                 velocity,
                 gate_seconds: 0.22,
                 seed,
-                mod_pos: None,
+                mod_pos: Some(ctx.position),
                 locks: &[],
             },
         );
@@ -858,7 +859,7 @@ impl VoicePool {
                 velocity: note.velocity * 0.90,
                 gate_seconds: 25.0,
                 seed,
-                mod_pos: None,
+                mod_pos: Some(ctx.position),
                 locks: &[],
             },
         );
@@ -946,7 +947,7 @@ impl VoicePool {
                     velocity: hv,
                     gate_seconds: 25.0,
                     seed: *audition_serial,
-                    mod_pos: None,
+                    mod_pos: Some(ctx.position),
                     locks: &[],
                 },
             );

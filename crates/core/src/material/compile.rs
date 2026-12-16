@@ -1,7 +1,6 @@
 //! Project-to-`ScoreWindow` compilation, unified Sound/Score parameter & Macro resolution,
 //! per-note Control lock resolution, tempo maps, and Filter envelope patterns.
 
-use super::eval::lookup_live_value;
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
     MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
@@ -9,15 +8,17 @@ use super::{
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
-    CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget,
-    MixerState, OutParam, Rack, RackRef, RackSend,
+    CompiledMixerTarget, EffectKind, MixerAutomation, MixerParamTarget, MixerState, OutParam, Rack,
+    RackRef, RackSend,
 };
 use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
     ValueMode,
 };
-use crate::score::{FrameValue, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
+use crate::score::{
+    AutomationStep, FrameStep, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow,
+};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -1213,11 +1214,11 @@ impl ScoreBuilder {
 #[derive(Default)]
 struct VoiceAutomation {
     normalized: Vec<ModLane>,
-    frames: Vec<ModLane<FrameValue>>,
+    frames: Vec<ModLane<FrameStep>>,
 }
 
 impl VoiceAutomation {
-    fn set_frame_lane(&mut self, lane: ModLane<FrameValue>) {
+    fn set_frame_lane(&mut self, lane: ModLane<FrameStep>) {
         upsert_mod_lane(&mut self.frames, lane);
     }
 
@@ -1341,7 +1342,11 @@ fn write_sound_automation_into<'a>(
             param: OutParam::Gain,
         } = addr
         {
-            if direct_gain_racks.contains(&rack) {
+            if direct_gain_racks.contains(&rack)
+                && unique_projects
+                    .iter()
+                    .all(|song| song.driver(addr).is_some())
+            {
                 // Live value on a directly modulated Out gain rides `OutGainScale`.
                 continue;
             }
@@ -1349,94 +1354,50 @@ fn write_sound_automation_into<'a>(
         push_sound(addr);
     }
 
-    // 4. Emit multiplicative `OutGainScale` automations.
-    for rack in &direct_gain_racks {
+    // Only an active direct driver owns gain scale. Other slots retain
+    // unity scale and a live fader edit there still belongs to the trim.
+    for rack in direct_gain_racks {
         let addr = ParamRef::Out {
-            rack: *rack,
+            rack,
             param: OutParam::Gain,
         };
-        let mode = statics
-            .driver(addr)
-            .and_then(|m| statics.value_mode(m.node).ok())
-            .unwrap_or(ValueMode::Hold);
-        let mut points = Vec::with_capacity(length);
-        for (at, &(song, song_step_opt, live)) in slots.iter().enumerate() {
-            let value = if let Some(v) = lookup_live_value(live, addr) {
-                v
-            } else if let Some(m) = song.driver(addr).or_else(|| statics.driver(addr)) {
-                let step = song_step_opt.unwrap_or(0);
-                let source = if song.node(m.node).is_some() {
-                    song
-                } else {
-                    statics
-                };
-                let raw = source.value_inner_at(m.node, step as f64, song_step_opt, live)?;
-                if raw.is_finite() {
-                    raw.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                }
-            } else {
-                1.0
-            };
-            points.push(MixerBreakpoint {
-                step: at as u32,
-                value,
-            });
-        }
+        let steps = slots
+            .iter()
+            .map(|&(song, step, live)| song.reading(step, live).gain_scale(addr))
+            .collect::<Result<_>>()?;
         upsert_mixer_automation(
             &mut mixer.automations,
-            MixerAutomation {
-                target: CompiledMixerTarget::OutGainScale { rack: *rack },
-                mode,
-                points,
-            },
+            MixerAutomation::new(CompiledMixerTarget::OutGainScale { rack }, steps),
         );
     }
 
-    // 5. Emit `ModLane` and `MixerAutomation` lanes for all other dynamic Sound targets.
     for addr in sound_targets {
-        let mode = statics.sound_lane_mode(addr);
         if let Some((rack, target)) = addr.as_voice().filter(|(_, param)| param.is_frame_based()) {
             if let Some(index) = racks.iter().position(|r| r.rack.id == rack) {
-                let values = slots
+                let steps = slots
                     .iter()
-                    .map(|&(song, step, live)| song.frame_value_at(addr, step, live))
-                    .collect();
+                    .map(|&(song, step, live)| song.reading(step, live).marker(addr))
+                    .collect::<Result<_>>()?;
                 mod_lanes.set_frame_lane(ModLane {
                     rack_idx: index as u8,
                     target,
-                    mode,
-                    values,
+                    steps,
                 });
             }
             continue;
         }
-        let is_direct_gain = matches!(
-            addr,
-            ParamRef::Out {
-                rack,
-                param: OutParam::Gain,
-            } if direct_gain_racks.contains(&rack)
-        );
-        let mut values = Vec::with_capacity(length);
-        for &(song, song_step_opt, live) in &slots {
-            let value = if is_direct_gain {
-                // Direct gain modulation + live value ride `OutGainScale`; fader trim
-                // still follows section values, macro fan-out, and written fader level.
-                resolve_out_fader_only(song, statics, addr, song_step_opt, live)
-            } else {
-                song.resolve_param_at(addr, song_step_opt, live)
-                    .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
-                    .unwrap_or(0.0)
-            };
-            let clean = if value.is_finite() {
-                value.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            values.push(clean);
-        }
+        let steps: Box<[_]> = slots
+            .iter()
+            .map(|&(song, step, live)| {
+                if let Some(value) = song.reading(step, live).control(addr)? {
+                    return Ok(value);
+                }
+                Ok(statics
+                    .reading(step, live)
+                    .control(addr)?
+                    .unwrap_or(AutomationStep::hold(0.0)))
+            })
+            .collect::<Result<_>>()?;
         if let Some((rack_id, param)) = addr.as_voice() {
             if param.is_automatable() {
                 if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
@@ -1445,97 +1406,47 @@ fn write_sound_automation_into<'a>(
                         ModLane {
                             rack_idx: rack_idx as u8,
                             target: param,
-                            mode,
-                            values,
+                            steps,
                         },
                     );
                 }
             }
             continue;
         }
-        let make_points = |vals: &[f32]| -> Vec<MixerBreakpoint> {
-            vals.iter()
-                .enumerate()
-                .map(|(at, &value)| MixerBreakpoint {
-                    step: at as u32,
-                    value,
-                })
-                .collect()
-        };
-        match addr {
-            ParamRef::Effect { device, param } => {
-                upsert_mixer_automation(
-                    &mut mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::Device {
-                            device_id: device,
-                            param,
-                        }
-                        .into(),
-                        mode,
-                        points: make_points(&values),
-                    },
-                );
-            }
+        let target = match addr {
+            ParamRef::Effect { device, param } => MixerParamTarget::Device {
+                device_id: device,
+                param,
+            },
             ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
+            } => MixerParamTarget::RackMod {
+                rack,
+                modulator,
+                param,
+            },
+            ParamRef::RackModLink { rack, link } => MixerParamTarget::RackModLink { rack, link },
+            ParamRef::Out { rack, param } => MixerParamTarget::Out { rack, param },
+            ParamRef::Send {
+                rack: rack @ RackRef::Rack(_),
+                target,
             } => {
-                upsert_mixer_automation(
-                    &mut mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::RackMod {
-                            rack,
-                            modulator,
-                            param,
-                        }
-                        .into(),
-                        mode,
-                        points: make_points(&values),
-                    },
+                upsert_rack_send(
+                    racks,
+                    rack,
+                    target,
+                    steps.first().map_or(0.0, |step| step.start()),
+                    false,
                 );
+                MixerParamTarget::Send { rack, target }
             }
-            ParamRef::RackModLink { rack, link } => {
-                upsert_mixer_automation(
-                    &mut mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::RackModLink { rack, link }.into(),
-                        mode,
-                        points: make_points(&values),
-                    },
-                );
+            ParamRef::Send {
+                rack: RackRef::Master,
+                ..
             }
-            ParamRef::Out { rack, param } => {
-                upsert_mixer_automation(
-                    &mut mixer.automations,
-                    MixerAutomation {
-                        target: MixerParamTarget::Out { rack, param }.into(),
-                        mode,
-                        points: make_points(&values),
-                    },
-                );
-            }
-            ParamRef::Send { rack, target } => {
-                if matches!(rack, RackRef::Rack(_)) {
-                    upsert_rack_send(
-                        racks,
-                        rack,
-                        target,
-                        values.first().copied().unwrap_or(0.0),
-                        false,
-                    );
-                    upsert_mixer_automation(
-                        &mut mixer.automations,
-                        MixerAutomation {
-                            target: MixerParamTarget::Send { rack, target }.into(),
-                            mode,
-                            points: make_points(&values),
-                        },
-                    );
-                }
-            }
-            ParamRef::Rack { .. }
+            | ParamRef::Rack { .. }
             | ParamRef::Zone { .. }
             | ParamRef::Module { .. }
             | ParamRef::Cable { .. }
@@ -1544,59 +1455,15 @@ fn write_sound_automation_into<'a>(
             | ParamRef::Lane { .. }
             | ParamRef::Placement { .. }
             | ParamRef::Song { .. }
-            | ParamRef::Section { .. } => {}
-        }
+            | ParamRef::Section { .. } => continue,
+        };
+        upsert_mixer_automation(
+            &mut mixer.automations,
+            MixerAutomation::new(target.into(), steps),
+        );
     }
     mod_lanes.group_samplers();
     Ok(())
-}
-
-impl Project {
-    pub(super) fn sound_lane_mode(&self, target: ParamRef) -> ValueMode {
-        self.driver(target)
-            .or_else(|| {
-                let (mac, _) = self.controlling_macro(target)?;
-                self.driver(ParamRef::Macro { index: mac.index })
-            })
-            .and_then(|m| self.value_mode(m.node).ok())
-            .unwrap_or(ValueMode::Hold)
-    }
-}
-
-fn resolve_out_fader_only(
-    song: &Project,
-    statics: &Project,
-    addr: ParamRef,
-    song_step: Option<u64>,
-    live_values: &[(ParamRef, f32)],
-) -> f32 {
-    if let Some(step) = song_step {
-        if let Some(native) = song
-            .section_value_at(addr, step)
-            .or_else(|| statics.section_value_at(addr, step))
-        {
-            if let Some(norm) = song.normalize_param_native(addr, native) {
-                return norm;
-            }
-        }
-    }
-    let macro_val = |proj: &Project| -> Option<f32> {
-        let (mac, binding) = proj.controlling_macro(addr)?;
-        let x =
-            proj.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
-        Some(binding.evaluate(x))
-    };
-    if let Some(v) = macro_val(song).or_else(|| macro_val(statics)) {
-        return v;
-    }
-    song.read_param_native(addr)
-        .and_then(|v| song.normalize_param_native(addr, v))
-        .or_else(|| {
-            statics
-                .read_param_native(addr)
-                .and_then(|v| statics.normalize_param_native(addr, v))
-        })
-        .unwrap_or(0.0)
 }
 
 fn build_score_racks(
@@ -1683,8 +1550,9 @@ fn apply_static_macros(
                             mod_lanes.set_frame_lane(ModLane {
                                 rack_idx: rack_idx as u8,
                                 target: param,
-                                mode: ValueMode::Hold,
-                                values: vec![FrameValue::Normalized(norm.clamp(0.0, 1.0))],
+                                steps: Box::new([FrameStep::Normalized(AutomationStep::hold(
+                                    norm.clamp(0.0, 1.0),
+                                ))]),
                             });
                         }
                     }
@@ -1823,6 +1691,7 @@ mod tests {
     use crate::mixer::Rack;
     use crate::music::{ChordTone, Pitch};
     use crate::rack::RackPatch;
+    use crate::score::FrameValue;
 
     #[test]
     fn sampler_frame_drivers_keep_native_pins_between_normalized_sources() {
@@ -1902,7 +1771,7 @@ mod tests {
         let curve = project.compile().unwrap();
         for (position, expected) in [
             (2.5, FrameValue::Normalized(0.5)),
-            (3.5, FrameValue::Normalized(1.0)),
+            (3.5, FrameValue::Normalized(0.5)),
             (11.75, FrameValue::Native(1_301)),
             (12.5, FrameValue::Normalized(0.5)),
         ] {

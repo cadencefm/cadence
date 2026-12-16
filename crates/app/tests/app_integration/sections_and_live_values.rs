@@ -255,16 +255,9 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     let norm_40 = OutParam::Gain.normalize(0.40);
     let norm_90 = OutParam::Gain.normalize(0.90);
     let norm_song = OutParam::Gain.normalize(app.rack(rack_id).unwrap().out.gain);
-    let gain_at = |auto: &cadence_core::mixer::MixerAutomation, step: u32| {
-        auto.points
-            .iter()
-            .find(|p| p.step == step)
-            .unwrap_or_else(|| panic!("missing breakpoint at step {step}"))
-            .value
-    };
-    assert!((gain_at(gain_lane, 0) - norm_40).abs() < 1e-3);
-    assert!((gain_at(gain_lane, 64) - norm_song).abs() < 1e-3);
-    assert!((gain_at(gain_lane, 128) - norm_90).abs() < 1e-3);
+    assert!((gain_lane.evaluate(0.0) - norm_40).abs() < 1e-3);
+    assert!((gain_lane.evaluate(64.0) - norm_song).abs() < 1e-3);
+    assert!((gain_lane.evaluate(128.0) - norm_90).abs() < 1e-3);
 
     // Clearing instance value reverts inst_a2 back to SecA's pinned 0.40.
     app.apply(Action::SetInstanceValue {
@@ -286,7 +279,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
                 }
         })
         .unwrap();
-    assert!((gain_at(gain_lane_after, 128) - norm_40).abs() < 1e-3);
+    assert!((gain_lane_after.evaluate(128.0) - norm_40).abs() < 1e-3);
     assert!(app.project().instance(inst_a1).is_some());
 }
 

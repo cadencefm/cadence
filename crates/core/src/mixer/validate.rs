@@ -185,25 +185,13 @@ pub fn validate_mixer_automations(
             "Duplicate mixer automation target"
         );
         ensure!(
-            !lane.points.is_empty(),
-            "Mixer automation needs at least one point"
+            lane.steps.len() == song_steps as usize && !lane.steps.is_empty(),
+            "Mixer automation must cover the score"
         );
-        let mut previous = None;
-        for point in &lane.points {
-            ensure!(
-                point.step < song_steps,
-                "Mixer automation point outside song"
-            );
-            ensure!(
-                previous.is_none_or(|step| point.step > step),
-                "Mixer automation points must be unique and sorted"
-            );
-            ensure!(
-                point.value.is_finite() && (0.0..=1.0).contains(&point.value),
-                "Mixer automation value must be within 0..1"
-            );
-            previous = Some(point.step);
-        }
+        ensure!(
+            lane.steps.iter().all(|step| step.is_normalized()),
+            "Mixer automation values must be within 0..1"
+        );
         match lane.target {
             CompiledMixerTarget::Param(MixerParamTarget::Out { rack, .. })
             | CompiledMixerTarget::OutGainScale { rack } => {

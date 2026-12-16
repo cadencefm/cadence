@@ -1451,8 +1451,8 @@ mod tests {
             .iter()
             .find(|l| l.rack_idx == 0)
             .expect("cutoff mod lane");
-        assert!((lane.values[0] - 0.2).abs() < 1e-4);
-        assert!((lane.values[32] - 0.9).abs() < 1e-4);
+        assert!((lane.evaluate(0.0) - 0.2).abs() < 1e-4);
+        assert!((lane.evaluate(32.0) - 0.9).abs() < 1e-4);
 
         // Inheritance opt-out under override: Song harmony (+2 deg) applies to raw Chord Cell (1),
         // unless Build II overrides it with Pad Chords (3, which contains active Follow with +0 deg at step 0).

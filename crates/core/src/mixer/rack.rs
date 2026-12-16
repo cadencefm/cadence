@@ -6,8 +6,9 @@ use super::{
     channel_gain_to_norm, norm_to_channel_gain, EffectDevice, EffectParam, MAX_CHANNEL_GAIN,
 };
 use crate::filter_patterns::FilterGrooveCatalog;
-use crate::params::{InstrumentParam, ValueMode};
+use crate::params::InstrumentParam;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
+use crate::score::{automation_at, AutomationStep};
 use anyhow::{bail, ensure, Context, Result};
 use std::fmt;
 
@@ -780,15 +781,20 @@ impl CompiledMixerTarget {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MixerBreakpoint {
-    pub step: u32,
-    pub value: f32,
-}
-
+/// One independently resolved interval per score slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MixerAutomation {
     pub target: CompiledMixerTarget,
-    pub mode: ValueMode,
-    pub points: Vec<MixerBreakpoint>,
+    pub(super) steps: Box<[AutomationStep]>,
+}
+
+impl MixerAutomation {
+    pub fn new(target: CompiledMixerTarget, steps: Box<[AutomationStep]>) -> Self {
+        Self { target, steps }
+    }
+
+    #[inline]
+    pub fn evaluate(&self, position: f64) -> f32 {
+        automation_at(&self.steps, position).map_or(0.0, |(step, f)| step.sample(f))
+    }
 }

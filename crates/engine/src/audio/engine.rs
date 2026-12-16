@@ -42,6 +42,7 @@ macro_rules! trigger_ctx {
             sample_rate: $this.sample_rate,
             bpm: $this.active_bpm,
             rendered_frames: $this.rendered_frames,
+            position: $this.transport_position(),
         }
     };
 }
@@ -659,6 +660,15 @@ impl Engine {
             .trigger_audition(&ctx, request, self.audition_serial);
     }
 
+    fn transport_position(&self) -> f64 {
+        let playing = self.shared.playing.load(Ordering::Relaxed);
+        if playing && self.scheduler.is_step_due() {
+            return self.play_step as f64;
+        }
+        let (step, frac) = self.scheduler.step_position(playing);
+        step as f64 + frac
+    }
+
     fn handle_live_event(&mut self, event: LiveEvent) {
         if event.project_generation != self.project_generation {
             self.shared
@@ -707,8 +717,13 @@ impl Engine {
             let gate_frames = (step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
                 .round()
                 .clamp(1.0, u32::MAX as f64) as u32;
-            self.mixer
-                .trigger_rack_modulators(Some(track_idx), event.source_lane, gate_frames);
+            self.mixer.trigger_rack_modulators(
+                &self.project,
+                automation_position(&self.project, self.transport_position()),
+                Some(track_idx),
+                event.source_lane,
+                gate_frames,
+            );
         }
         let note = LiveNote {
             track_idx,
@@ -1127,6 +1142,8 @@ fn score_trigger<'a>(
             .round()
             .clamp(1.0, u32::MAX as f64) as u32;
         mixer.trigger_rack_modulators(
+            ctx.project,
+            automation_position(ctx.project, mod_pos),
             Some(usize::from(event.rack_idx)),
             event.lane_id,
             gate_frames,

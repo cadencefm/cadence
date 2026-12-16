@@ -609,10 +609,14 @@ fn value_mode_ramp_preserved_filter_pattern_64_substep_and_consumers() {
     assert_eq!(p.value_mode(shifted).unwrap(), ValueMode::Ramp);
     assert_eq!(p.value_mode(reversed).unwrap(), ValueMode::Ramp);
 
-    // Compiling a modulation referencing a derived Ramp emits ValueMode::Ramp.
+    // The compiled gain curve follows the reversed ramp between steps.
     p.modulations[0].node = reversed;
     let score = p.compile().unwrap();
-    assert_eq!(score.mixer.automations[0].mode, ValueMode::Ramp);
+    let gain = &score.mixer.automations[0];
+    for step in [0.5, 1.25, 3.75] {
+        let expected = p.modulation_at(p.modulations[0].target, step, &[]).unwrap();
+        assert!((gain.evaluate(step) - expected).abs() < 1e-6);
+    }
 
     // FreezeNode preserves ValueMode::Ramp through derived node.
     let frozen_id = p.max_id() + 1;
@@ -2962,7 +2966,7 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
 /// The values compiled for the demo's driven rack output gain, one per step of the window.
 fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
     use crate::mixer::{CompiledMixerTarget, RackRef};
-    score
+    let lane = score
         .mixer
         .automations
         .iter()
@@ -2974,10 +2978,9 @@ fn demo_gain_curve(score: &crate::score::ScoreWindow) -> Vec<f32> {
                 }
             )
         })
-        .expect("the demo drives rack 4's output gain")
-        .points
-        .iter()
-        .map(|point| point.value)
+        .expect("the demo drives rack 4's output gain");
+    (0..score.arrangement_steps())
+        .map(|step| lane.evaluate(step as f64))
         .collect()
 }
 
@@ -6019,7 +6022,7 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
                 }
         })
         .expect("cutoff mod lane");
-    assert!((cut_lane.values[1] - 0.95).abs() < 1e-4);
+    assert!((cut_lane.evaluate(1.0) - 0.95).abs() < 1e-4);
 
     // Peel off layer 1 (live) -> layer 2 (direct modulation = 0.8 -> swing 0.36) wins everywhere.
     assert!((p.resolve_param_at(sound_addr, Some(1), &[]).unwrap() - 0.8).abs() < 1e-4);
@@ -7227,3 +7230,5 @@ fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
         "PutLane dropping a placement must prune dangling ParamRef::Placement references"
     );
 }
+
+mod automation;

@@ -22,15 +22,13 @@ pub use effects::{
 };
 pub use flags::LiveFlags;
 pub use rack::{
-    normalize_duck_recovery_ms, CompiledMixerTarget, Duck, MixerAutomation, MixerBreakpoint,
-    MixerParamTarget, OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink,
-    RackModTarget, RackModulator, RackRef, RackRole, RackSend, DUCK_RECOVERY_MAX_MS,
-    DUCK_RECOVERY_MIN_MS,
+    normalize_duck_recovery_ms, CompiledMixerTarget, Duck, MixerAutomation, MixerParamTarget,
+    OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink, RackModTarget,
+    RackModulator, RackRef, RackRole, RackSend, DUCK_RECOVERY_MAX_MS, DUCK_RECOVERY_MIN_MS,
 };
 pub use validate::{valid_output_targets, validate_mixer_automations, validate_rack_graph};
 
 use crate::filter_patterns::CompiledFilterPattern;
-use crate::params::ValueMode;
 use std::sync::Arc;
 
 pub const MAX_MIXER_NAME_LEN: usize = 80;
@@ -92,40 +90,4 @@ impl MixerState {
             .copied()
             .unwrap_or_else(CompiledFilterPattern::neutral)
     }
-}
-
-/// Cyclic song automation; the final Ramp point interpolates to the first.
-pub fn resolve_automation(lane: &MixerAutomation, song_step: f64, song_steps: u32) -> f32 {
-    let Some(first) = lane.points.first() else {
-        return 0.0;
-    };
-    if lane.points.len() == 1 {
-        return first.value;
-    }
-    let length = f64::from(song_steps.max(1));
-    let position = if song_step.is_finite() {
-        song_step.rem_euclid(length)
-    } else {
-        0.0
-    };
-    let next = lane
-        .points
-        .partition_point(|p| f64::from(p.step) <= position);
-    let next = if next == lane.points.len() { 0 } else { next };
-    let previous = if next == 0 {
-        lane.points.len() - 1
-    } else {
-        next - 1
-    };
-    let a = lane.points[previous];
-    if lane.mode == ValueMode::Hold {
-        return a.value;
-    }
-    let b = lane.points[next];
-    let span = (f64::from(b.step) - f64::from(a.step)).rem_euclid(length);
-    if span == 0.0 {
-        return a.value;
-    }
-    let elapsed = (position - f64::from(a.step)).rem_euclid(length);
-    a.value + (b.value - a.value) * (elapsed / span) as f32
 }

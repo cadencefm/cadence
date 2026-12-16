@@ -493,7 +493,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .audio_compiled()
         .mod_lanes
         .iter()
-        .any(|l| { l.target == saw_cutoff_param && (l.values[8] - 1.0).abs() < 1e-3 }));
+        .any(|l| { l.target == saw_cutoff_param && (l.evaluate(8.0) - 1.0).abs() < 1e-3 }));
 
     // Undo once: coalesced CC pass reverts atomically (removes lazy node + modulation)!
     app.apply(Action::Undo).unwrap();
@@ -697,8 +697,8 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
                 }
         })
         .expect("compiled OutPan MixerAutomation");
-    assert!(pan_auto.points[0].value < 0.01);
-    assert!(pan_auto.points[32].value > 0.99);
+    assert!(pan_auto.evaluate(0.0) < 0.01);
+    assert!(pan_auto.evaluate(32.0) > 0.99);
 
     // 3. Real 24 kHz audio render verifies L-dominant energy in bar 1 and R-dominant energy in bar 3-4!
     let (rep, pcm) = render_schedule_pcm(&[(0, &score)], 0, 64, Vec::new(), 24_000).unwrap();
