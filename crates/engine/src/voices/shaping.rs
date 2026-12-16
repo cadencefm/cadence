@@ -6,7 +6,7 @@ use cadence_dsp::filter::{Asked, EndStops, FilterMode, FilterStage, Tuning};
 use cadence_dsp::finite::flush_denormal;
 use cadence_dsp::gain::{pan_stereo_balance, stereo_mid};
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
-use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Smoother, GLIDE_MS};
+use cadence_dsp::smooth::{one_pole_coeff_ms, LogSmoother, Pace, Smoother, GLIDE_MS};
 use cadence_sound::instrument::RackParam;
 
 /// How often the filter is tuned again while its cutoff or its resonance moves.
@@ -41,6 +41,24 @@ pub(super) struct Shaped {
     pub(super) last: Option<[f32; 2]>,
     /// Whether the voice has finished and nothing of it rings on in the filter.
     pub(super) over: bool,
+}
+
+/// Per-parameter smoothing pace for a voice's instrument shaping stage.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ShapingPace {
+    pub(super) level: Pace,
+    pub(super) pan: Pace,
+    pub(super) cutoff: Pace,
+    pub(super) resonance: Pace,
+}
+
+impl ShapingPace {
+    pub(super) const GLIDE: Self = Self {
+        level: Pace::Glide,
+        pan: Pace::Glide,
+        cutoff: Pace::Glide,
+        resonance: Pace::Glide,
+    };
 }
 
 /// The shaping of one voice.
@@ -130,14 +148,21 @@ impl Shaping {
         self.stride = 0;
     }
 
-    /// Sends everything towards where a note now has it, for a voice that is
-    /// sounding. The filter keeps what is ringing in it.
+    /// Sends everything towards where a note now has it, gliding over [`GLIDE_MS`].
+    /// The filter keeps what is ringing in it.
     pub(super) fn aim(&mut self, given: &Given) {
+        self.aim_paced(given, ShapingPace::GLIDE);
+    }
+
+    /// Sends everything towards where a note now has it at `pace`. The filter keeps what
+    /// is ringing in it.
+    pub(super) fn aim_paced(&mut self, given: &Given, pace: ShapingPace) {
         let common = given.common();
-        self.level.set_target(f64::from(given.level()));
-        self.pan.set_target(f64::from(common.pan()));
-        self.cutoff.set_target(f64::from(common.cutoff_hz()));
-        self.resonance.set_target(f64::from(common.resonance()));
+        self.level.aim(f64::from(given.level()), pace.level);
+        self.pan.aim(f64::from(common.pan()), pace.pan);
+        self.cutoff.aim(f64::from(common.cutoff_hz()), pace.cutoff);
+        self.resonance
+            .aim(f64::from(common.resonance()), pace.resonance);
     }
 
     /// The two channel gains at a pan, worked out only when the pan has moved.

@@ -3,7 +3,7 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::noise::XorShift32;
 use cadence_dsp::osc::phase_wrap;
-use cadence_dsp::smooth::LogSmoother;
+use cadence_dsp::smooth::{LogSmoother, Pace};
 use cadence_sound::instrument::LfoModule;
 
 #[derive(Clone, Copy, Debug)]
@@ -39,8 +39,8 @@ impl VoiceModule for LfoNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.rate.set_target(f64::from(self.target.rate_hz));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.rate.aim(f64::from(self.target.rate_hz), pace);
     }
 
     #[inline]
@@ -49,7 +49,7 @@ impl VoiceModule for LfoNode {
         // Its rate is where its smoother has it on every frame, so only the rate glides.
         self.current = lfo;
         if ctx.taking_over {
-            self.rate.set_target(f64::from(lfo.rate_hz));
+            self.sync_targets(Pace::Glide);
             if !ctx.carrying_on && lfo.retrigger {
                 self.phase = 0.0;
             }

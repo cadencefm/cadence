@@ -4,12 +4,14 @@
 use super::align::{waited, Held};
 use super::insert::{Insert, Moment};
 use super::modulation::{Modulation, Strike};
-use super::value::{Driven, Glide};
+use super::value::{Driven, Reading};
 use crate::frames::{first, first_mut};
+use crate::lanes::LanePos;
 use crate::voices::Block;
 use cadence_dsp::finite::sanitize_frame;
 use cadence_dsp::gain::{apply_fader_gain, pan_stereo_balance};
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_id::RackId;
 use cadence_playback::sound::{MixerTarget, Slot, Sound};
 use cadence_sound::mixer::{
@@ -60,9 +62,14 @@ impl Placed<'_> {
 /// What every strip is given for one block.
 pub(super) struct Pass<'a> {
     pub moment: Moment<'a>,
+    /// Where lanes stood at the start of a fresh ramped interval so strip levels and
+    /// effects snap there before arming their ramp to `moment`.
+    pub start_lanes: Option<LanePos>,
+    /// How strip levels and effects move toward `moment`.
+    pub pace: Pace,
     pub voices: &'a Block,
     pub frames: usize,
-    /// The share of the way to where it is sent that a level moves each frame.
+    /// The share of the way to where it is sent that a level moves each frame when gliding.
     pub glide: f32,
     /// Whether nothing has been mixed yet, so that every level starts where it is
     /// sent.
@@ -113,26 +120,39 @@ struct Sent {
     way: Way,
     target: RackId,
     level: Driven,
-    amount: Glide,
+    amount: Smooth<f32>,
 }
 
 /// A strip's pan, and the level it gives each side.
 struct Pan {
-    at: Glide,
+    at: Smooth<f32>,
     sides: [f32; 2],
 }
 
 impl Pan {
     fn new(pan: f32) -> Self {
+        let at = Smooth::new(pan);
         Self {
-            at: Glide::at(pan),
-            sides: pan_stereo_balance(pan),
+            sides: pan_stereo_balance(at.current()),
+            at,
         }
     }
 
+    fn snap(&mut self, pan: f32) {
+        self.at.snap(pan);
+        self.sides = pan_stereo_balance(self.at.current());
+    }
+
     fn land(&mut self) {
-        self.at.land();
-        self.sides = pan_stereo_balance(self.at.now());
+        self.at.snap_to_target();
+        self.sides = pan_stereo_balance(self.at.current());
+    }
+
+    fn advance_silent(&mut self, glide: f32, frames: usize) {
+        if !self.at.is_settled() {
+            self.at.advance_silent(glide, frames);
+            self.sides = pan_stereo_balance(self.at.current());
+        }
     }
 
     /// The level of each side for the next frame.
@@ -152,9 +172,9 @@ pub(super) struct Channel {
     /// Its effects, in order. Each kernel is of the kind its settings are.
     chain: Box<[Insert]>,
     modulation: Modulation,
-    gain: (Driven, Glide),
+    gain: (Driven, Smooth<f32>),
     /// The share of its fader's level that a lane shaping the level lets through.
-    scale: (Driven, Glide),
+    scale: (Driven, Smooth<f32>),
     pan: (Driven, Pan),
     sends: Box<[Sent]>,
     /// Where its sound goes. The master, which has nowhere, is what is heard.
@@ -215,11 +235,11 @@ impl Channel {
             chain,
             gain: (
                 Driven::new(sound, param(StripParam::Gain), strip.gain()),
-                Glide::at(strip.gain()),
+                Smooth::new(strip.gain()),
             ),
             scale: (
                 Driven::new(sound, MixerTarget::GainScale(at), 1.0),
-                Glide::at(1.0),
+                Smooth::new(1.0),
             ),
             pan: (
                 Driven::new(sound, param(StripParam::Pan), strip.pan()),
@@ -269,7 +289,7 @@ impl Channel {
                 way: way(StripRef::Rack(target))?,
                 target,
                 level: Driven::new(sound, level, send.amount()),
-                amount: Glide::at(send.amount()),
+                amount: Smooth::new(send.amount()),
             })
         };
         let output = way(rack.output());
@@ -311,9 +331,8 @@ impl Channel {
         self.modulation.frames_before_due(most)
     }
 
-    /// Sends every level to where it stands at this moment.
-    fn aim(&mut self, pass: &Pass<'_>) {
-        let reading = &pass.moment.reading;
+    /// Snaps every strip level immediately to where it stands at `reading`.
+    fn snap_levels(&mut self, reading: &Reading<'_>) {
         let Self {
             modulation,
             gain,
@@ -324,29 +343,71 @@ impl Channel {
         } = self;
         let strip = |param| modulation.pushed(ModTarget::Strip { param });
         let spec = StripParam::Gain.spec();
-        (gain.1).send(gain.0.value(reading, strip(StripParam::Gain), spec));
+        gain.1
+            .snap(gain.0.value(reading, strip(StripParam::Gain), spec));
         let spec = StripParam::Pan.spec();
-        (pan.1.at).send(pan.0.value(reading, strip(StripParam::Pan), spec));
-        scale.1.send(scale.0.share(reading));
+        pan.1
+            .snap(pan.0.value(reading, strip(StripParam::Pan), spec));
+        scale.1.snap(scale.0.share(reading));
         for sent in sends.iter_mut() {
             let pushed = modulation.pushed(ModTarget::Send {
                 target: sent.target,
             });
             let amount = sent.level.value(reading, pushed, &RackSend::LEVEL);
-            sent.amount.send(amount);
+            sent.amount.snap(amount);
         }
-        if pass.fresh {
+    }
+
+    /// Sends every level to where it stands at this moment at `pass.pace`.
+    fn aim(&mut self, pass: &Pass<'_>) {
+        let reading = &pass.moment.reading;
+        let pace = pass.pace;
+        let Self {
+            modulation,
+            gain,
+            scale,
+            pan,
+            sends,
+            ..
+        } = self;
+        let strip = |param| modulation.pushed(ModTarget::Strip { param });
+        let spec = StripParam::Gain.spec();
+        gain.1
+            .aim(gain.0.value(reading, strip(StripParam::Gain), spec), pace);
+        let spec = StripParam::Pan.spec();
+        pan.1
+            .at
+            .aim(pan.0.value(reading, strip(StripParam::Pan), spec), pace);
+        scale.1.aim(scale.0.share(reading), pace);
+        for sent in sends.iter_mut() {
+            let pushed = modulation.pushed(ModTarget::Send {
+                target: sent.target,
+            });
+            let amount = sent.level.value(reading, pushed, &RackSend::LEVEL);
+            sent.amount.aim(amount, pace);
+        }
+        if pass.fresh && pass.start_lanes.is_none() {
             self.land();
         }
     }
 
     /// Has every level arrive where it was sent.
     fn land(&mut self) {
-        self.gain.1.land();
-        self.scale.1.land();
+        self.gain.1.snap_to_target();
+        self.scale.1.snap_to_target();
         self.pan.1.land();
         for sent in self.sends.iter_mut() {
-            sent.amount.land();
+            sent.amount.snap_to_target();
+        }
+    }
+
+    /// Advances every level silently across `frames` frames (O(1) for active ramps).
+    fn advance_silent(&mut self, glide: f32, frames: usize) {
+        self.gain.1.advance_silent(glide, frames);
+        self.scale.1.advance_silent(glide, frames);
+        self.pan.1.advance_silent(glide, frames);
+        for sent in self.sends.iter_mut() {
+            sent.amount.advance_silent(glide, frames);
         }
     }
 
@@ -395,6 +456,25 @@ impl Channel {
     ) -> bool {
         let frames = pass.frames;
         self.modulation.pass(frames);
+        if pass.fresh {
+            if let Some(start_lanes) = pass.start_lanes {
+                let start_reading = Reading {
+                    sound: pass.moment.reading.sound,
+                    lanes: start_lanes,
+                };
+                self.modulation.follow(&start_reading);
+                if pass.reads {
+                    self.modulation.read();
+                }
+                self.snap_levels(&start_reading);
+                for insert in self.chain.iter_mut() {
+                    let device = insert.id();
+                    let pushed =
+                        |param| self.modulation.pushed(ModTarget::Effect { device, param });
+                    insert.snap(&start_reading, pass.moment.bpm, pushed);
+                }
+            }
+        }
         self.modulation.follow(&pass.moment.reading);
         if pass.reads {
             self.modulation.read();
@@ -403,7 +483,7 @@ impl Channel {
         for insert in self.chain.iter_mut() {
             let device = insert.id();
             let pushed = |param| self.modulation.pushed(ModTarget::Effect { device, param });
-            insert.settle(&pass.moment, pushed);
+            insert.settle(&pass.moment, pass.pace, pushed);
         }
         self.gather_voices(pass);
         self.modulation.run(frames, pass.moment.bpm);
@@ -411,7 +491,7 @@ impl Channel {
             for insert in self.chain.iter_mut() {
                 insert.pass_silence(frames);
             }
-            self.land();
+            self.advance_silent(pass.glide, frames);
             return false;
         }
         let sound = first_mut(sound, frames);
@@ -448,7 +528,7 @@ impl Channel {
         for sent in self.sends.iter_mut() {
             let to = onward.get_mut(sent.way.to.wrapping_sub(onward_from));
             let (Some(to), true) = (to, sent.way.carried) else {
-                sent.amount.land();
+                sent.amount.advance_silent(pass.glide, pass.frames);
                 continue;
             };
             let into = to.gathered.open(pass.frames);
@@ -472,7 +552,7 @@ impl Channel {
                     into[1] += sound[1] * right;
                 }
             }
-            None => self.pan.1.land(),
+            None => self.pan.1.advance_silent(pass.glide, pass.frames),
         }
         if let Some(held) = &mut self.held {
             held.keep(sound);
@@ -483,7 +563,7 @@ impl Channel {
     /// is open and `sounding`; silence otherwise.
     pub fn leave(&mut self, pass: &Pass<'_>, sounding: bool, sound: &Frames, out: &mut [[f32; 2]]) {
         if !(sounding && self.open) {
-            self.pan.1.land();
+            self.pan.1.advance_silent(pass.glide, pass.frames);
             out.fill([0.0; 2]);
             return;
         }

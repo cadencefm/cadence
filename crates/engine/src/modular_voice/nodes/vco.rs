@@ -11,7 +11,7 @@ use cadence_dsp::osc::{
 };
 use cadence_dsp::rate::NYQUIST_SAFE_RATIO;
 use cadence_dsp::saturate::Halfband2x;
-use cadence_dsp::smooth::{smooth_step, LogSmoother};
+use cadence_dsp::smooth::{LogSmoother, Pace, Smooth};
 use cadence_sound::instrument::{ModuleKindTag, ModuleParam, PitchTracking, VcoModule};
 
 const VCO_MIN_HZ: f64 = 0.01;
@@ -25,6 +25,12 @@ const UNISON_PHASE_OFFSETS: [f64; MAX_UNISON - 1] = [0.071, 0.223, 0.467, 0.823,
 pub(in crate::modular_voice) struct VcoNode {
     current: VcoModule,
     target: VcoModule,
+    tune_semitones: Smooth<f32>,
+    fine_cents: Smooth<f32>,
+    pw: Smooth<f32>,
+    level: Smooth<f32>,
+    unison_detune_cents: Smooth<f32>,
+    unison_width: Smooth<f32>,
     phases: [f64; MAX_UNISON],
     fm_os: Halfband2x,
     prev_fm_2x: f64,
@@ -45,6 +51,12 @@ impl VcoNode {
         let mut node = Self {
             current: params,
             target: params,
+            tune_semitones: Smooth::new(params.tune_semitones),
+            fine_cents: Smooth::new(params.fine_cents),
+            pw: Smooth::new(params.pulse_width),
+            level: Smooth::new(params.level),
+            unison_detune_cents: Smooth::new(params.unison_detune_cents),
+            unison_width: Smooth::new(params.unison_width),
             phases: [0.0; MAX_UNISON],
             fm_os: Halfband2x::new(),
             prev_fm_2x: 0.0,
@@ -140,8 +152,15 @@ impl VoiceModule for VcoNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.fixed_hz.set_target(f64::from(self.target.fixed_hz));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.tune_semitones.aim(self.target.tune_semitones, pace);
+        self.fine_cents.aim(self.target.fine_cents, pace);
+        self.pw.aim(self.target.pulse_width, pace);
+        self.level.aim(self.target.level, pace);
+        self.unison_detune_cents
+            .aim(self.target.unison_detune_cents, pace);
+        self.unison_width.aim(self.target.unison_width, pace);
+        self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace);
     }
 
     #[inline]
@@ -152,8 +171,15 @@ impl VoiceModule for VcoNode {
             self.current.phase_deg = target.phase_deg;
             self.current.pitch_tracking = target.pitch_tracking;
             self.current.unison_voices = target.unison_voices;
+            self.sync_targets(Pace::Glide);
         } else {
             self.current = target;
+            self.tune_semitones.snap(target.tune_semitones);
+            self.fine_cents.snap(target.fine_cents);
+            self.pw.snap(target.pulse_width);
+            self.level.snap(target.level);
+            self.unison_detune_cents.snap(target.unison_detune_cents);
+            self.unison_width.snap(target.unison_width);
         }
 
         let keep_phase = ctx.taking_over && (ctx.carrying_on || !ctx.phase_reset);
@@ -163,13 +189,10 @@ impl VoiceModule for VcoNode {
             self.fm_os = Halfband2x::new();
             self.prev_fm_2x = 0.0;
             self.fixed_hz = LogSmoother::new(f64::from(target.fixed_hz), 20.0);
-        } else {
-            self.fixed_hz.set_target(f64::from(target.fixed_hz));
-            if !keep_phase {
-                self.phases = Self::compute_fresh_phases(target, ctx);
-                self.fm_os.reset();
-                self.prev_fm_2x = 0.0;
-            }
+        } else if !keep_phase {
+            self.phases = Self::compute_fresh_phases(target, ctx);
+            self.fm_os.reset();
+            self.prev_fm_2x = 0.0;
         }
         self.update_unison();
     }
@@ -177,24 +200,12 @@ impl VoiceModule for VcoNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(
-            &mut self.current.tune_semitones,
-            self.target.tune_semitones,
-            s32,
-        );
-        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step(&mut self.current.pulse_width, self.target.pulse_width, s32);
-        smooth_step(&mut self.current.level, self.target.level, s32);
-        smooth_step(
-            &mut self.current.unison_detune_cents,
-            self.target.unison_detune_cents,
-            s32,
-        );
-        smooth_step(
-            &mut self.current.unison_width,
-            self.target.unison_width,
-            s32,
-        );
+        self.current.tune_semitones = self.tune_semitones.step(s32);
+        self.current.fine_cents = self.fine_cents.step(s32);
+        self.current.pulse_width = self.pw.step(s32);
+        self.current.level = self.level.step(s32);
+        self.current.unison_detune_cents = self.unison_detune_cents.step(s32);
+        self.current.unison_width = self.unison_width.step(s32);
         self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
     }
 

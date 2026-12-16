@@ -10,7 +10,7 @@ use cadence_dsp::resonator::{
     ModalResonator, ResonatorMode, RESONATOR_MAX_DECAY_MS, RESONATOR_MAX_HZ,
     RESONATOR_MIN_DECAY_MS, RESONATOR_MIN_HZ, RESONATOR_RETUNE_LEAST, RESONATOR_RETUNE_SHARE,
 };
-use cadence_dsp::smooth::{smooth_step, LogSmoother};
+use cadence_dsp::smooth::{LogSmoother, Pace, Smooth};
 use cadence_sound::instrument::{
     ModuleKindTag, ModuleParam, ResonatorModule, MAX_RESONATORS_PER_ZONE,
 };
@@ -47,6 +47,12 @@ impl Applied {
 pub(in crate::modular_voice) struct ResonatorNode {
     current: ResonatorModule,
     target: ResonatorModule,
+    tune_semitones: Smooth<f32>,
+    fine_cents: Smooth<f32>,
+    structure: Smooth<f32>,
+    brightness_val: Smooth<f32>,
+    position: Smooth<f32>,
+    mix: Smooth<f32>,
     bank_idx: u8,
     fixed_hz: LogSmoother,
     decay: LogSmoother,
@@ -63,6 +69,12 @@ impl ResonatorNode {
         Self {
             current: params,
             target: params,
+            tune_semitones: Smooth::new(params.tune_semitones),
+            fine_cents: Smooth::new(params.fine_cents),
+            structure: Smooth::new(params.structure),
+            brightness_val: Smooth::new(params.brightness),
+            position: Smooth::new(params.position),
+            mix: Smooth::new(params.mix),
             bank_idx: 0,
             fixed_hz: LogSmoother::new(f64::from(params.fixed_hz), 20.0),
             decay: LogSmoother::new_clamped(
@@ -86,9 +98,15 @@ impl VoiceModule for ResonatorNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.fixed_hz.set_target(f64::from(self.target.fixed_hz));
-        self.decay.set_target(f64::from(self.target.decay_ms));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.tune_semitones.aim(self.target.tune_semitones, pace);
+        self.fine_cents.aim(self.target.fine_cents, pace);
+        self.fixed_hz.aim(f64::from(self.target.fixed_hz), pace);
+        self.structure.aim(self.target.structure, pace);
+        self.decay.aim(f64::from(self.target.decay_ms), pace);
+        self.brightness_val.aim(self.target.brightness, pace);
+        self.position.aim(self.target.position, pace);
+        self.mix.aim(self.target.mix, pace);
     }
 
     #[inline]
@@ -97,21 +115,22 @@ impl VoiceModule for ResonatorNode {
         if ctx.taking_over {
             self.current.mode = res.mode;
             self.current.pitch_tracking = res.pitch_tracking;
-        } else {
-            self.current = res;
-        }
-
-        if ctx.taking_over {
             let bidx = usize::from(self.bank_idx);
             state.next_res_bank = state.next_res_bank.max(bidx + 1);
             self.has_cv = ctx.has_cv;
-            self.fixed_hz.set_target(f64::from(res.fixed_hz));
-            self.decay.set_target(f64::from(res.decay_ms));
+            self.sync_targets(Pace::Glide);
             if !ctx.carrying_on {
                 self.applied = None;
             }
             return;
         }
+        self.current = res;
+        self.tune_semitones.snap(res.tune_semitones);
+        self.fine_cents.snap(res.fine_cents);
+        self.structure.snap(res.structure);
+        self.brightness_val.snap(res.brightness);
+        self.position.snap(res.position);
+        self.mix.snap(res.mix);
 
         let bank_idx = state
             .next_res_bank
@@ -134,18 +153,14 @@ impl VoiceModule for ResonatorNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(
-            &mut self.current.tune_semitones,
-            self.target.tune_semitones,
-            s32,
-        );
-        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
+        self.current.tune_semitones = self.tune_semitones.step(s32);
+        self.current.fine_cents = self.fine_cents.step(s32);
         self.current.fixed_hz = self.fixed_hz.step(s64) as f32;
-        smooth_step(&mut self.current.structure, self.target.structure, s32);
+        self.current.structure = self.structure.step(s32);
         self.current.decay_ms = self.decay.step(s64) as f32;
-        smooth_step(&mut self.current.brightness, self.target.brightness, s32);
-        smooth_step(&mut self.current.position, self.target.position, s32);
-        smooth_step(&mut self.current.mix, self.target.mix, s32);
+        self.current.brightness = self.brightness_val.step(s32);
+        self.current.position = self.position.step(s32);
+        self.current.mix = self.mix.step(s32);
     }
 
     #[inline]

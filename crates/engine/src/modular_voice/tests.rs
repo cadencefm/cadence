@@ -1045,7 +1045,7 @@ fn a_cable_amount_a_note_holds_stays_while_the_zone_moves() {
         .graph()
         .and_then(|graph| graph.cable_index_for_id(c(5)));
     assert!(
-        (voice.cable_target[place.unwrap()] - 2.0).abs() < 1e-4,
+        (voice.cables[place.unwrap()].target() - 2.0).abs() < 1e-4,
         "a held cable amount must stay while the voice follows the zone"
     );
 }

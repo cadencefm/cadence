@@ -16,10 +16,11 @@ mod modulation;
 mod tests;
 mod value;
 
+use crate::lanes::LanePos;
 use crate::voices::Block;
 use cadence_dsp::finite::sanitize_frame;
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
-use cadence_dsp::smooth::{one_pole_coeff_ms, GLIDE_MS};
+use cadence_dsp::smooth::{one_pole_coeff_ms, Pace, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::LaneId;
 use cadence_playback::score::Score;
@@ -33,15 +34,18 @@ use std::num::NonZeroUsize;
 use value::Reading;
 
 /// Where a run being mixed stands on the transport: where the transport is at the
-/// run's first frame, which whatever keeps time follows, and where it was when what
-/// moves by itself was last read, which is where the run reads the lanes. What moves
-/// by itself is the lanes and the modulators.
+/// run's first frame, which whatever keeps time follows, and where it reads the lanes
+/// and at what pace. What moves by itself is the lanes and the modulators.
 #[derive(Clone, Copy, Debug)]
 pub struct Playhead {
     /// In steps.
     position: f64,
-    /// In steps.
-    lanes: f64,
+    /// Where lanes are evaluated for this run's targets.
+    lanes: LanePos,
+    /// Where lanes stood at frame 0 of a fresh ramped interval.
+    start_lanes: Option<LanePos>,
+    /// How lane- and modulator-driven controls move toward their targets.
+    pace: Pace,
     bpm: Bpm,
     /// Whether what moves by itself is read on the run's first frame.
     reads: bool,
@@ -49,22 +53,51 @@ pub struct Playhead {
 
 impl Playhead {
     /// The transport at `position`, in steps, and at `bpm`, with what moves by itself
-    /// read there.
+    /// read there and gliding over [`GLIDE_MS`].
     pub const fn reading(position: f64, bpm: Bpm) -> Self {
         Self {
             position,
-            lanes: position,
+            lanes: LanePos::At(position),
+            start_lanes: None,
+            pace: Pace::Glide,
+            bpm,
+            reads: true,
+        }
+    }
+
+    /// The transport at `position`, ramping straight across `span` frames within `step`
+    /// from `start_frac` to `end_frac` (both in `0.0..=1.0`).
+    pub(crate) const fn ramping(
+        position: f64,
+        step: u64,
+        start_frac: f32,
+        end_frac: f32,
+        span: NonZeroUsize,
+        bpm: Bpm,
+    ) -> Self {
+        Self {
+            position,
+            lanes: LanePos::WithinStep {
+                step,
+                frac: end_frac,
+            },
+            start_lanes: Some(LanePos::WithinStep {
+                step,
+                frac: start_frac,
+            }),
+            pace: Pace::Ramp(span),
             bpm,
             reads: true,
         }
     }
 
     /// The transport since moved to `position` and `bpm`, with what moves by itself
-    /// still read where it was.
+    /// still targeting where it was.
     #[must_use]
     pub const fn moved(self, position: f64, bpm: Bpm) -> Self {
         Self {
             position,
+            start_lanes: None,
             bpm,
             reads: false,
             ..self
@@ -73,7 +106,23 @@ impl Playhead {
 
     /// Where what the lanes move is read, in steps.
     pub const fn lanes(self) -> f64 {
+        match self.lanes {
+            LanePos::At(position) => position,
+            LanePos::WithinStep { step, frac } => step as f64 + frac as f64,
+        }
+    }
+
+    /// Where lanes are evaluated for this run.
+    pub(crate) const fn lane_pos(self) -> LanePos {
         self.lanes
+    }
+
+    /// The target lane position of an active ramp interval, or `None` when gliding.
+    pub(crate) const fn ramp_end(self) -> Option<LanePos> {
+        match self.pace {
+            Pace::Ramp(_) => Some(self.lanes),
+            Pace::Glide => None,
+        }
     }
 }
 
@@ -275,11 +324,13 @@ impl Mixing {
             moment: Moment {
                 reading: Reading {
                     sound: score.sound(),
-                    lanes: score.lanes_at(at.lanes),
+                    lanes: at.lanes.for_score(score),
                 },
                 position: at.position,
                 bpm: at.bpm,
             },
+            start_lanes: at.start_lanes.map(|lanes| lanes.for_score(score)),
+            pace: at.pace,
             voices,
             frames,
             glide: self.glide,

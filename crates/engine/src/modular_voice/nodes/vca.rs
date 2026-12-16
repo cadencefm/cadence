@@ -1,12 +1,13 @@
 //! Voltage-controlled amplifier and 4-quadrant audio-rate ring modulator voice node.
 
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
-use cadence_dsp::smooth::smooth_step;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_sound::instrument::VcaModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct VcaNode {
-    current: VcaModule,
+    gain: Smooth<f32>,
+    bias: Smooth<f32>,
     target: VcaModule,
     has_cv: bool,
 }
@@ -15,7 +16,8 @@ impl VcaNode {
     #[inline]
     pub(super) fn new(params: VcaModule) -> Self {
         Self {
-            current: params,
+            gain: Smooth::new(params.gain),
+            bias: Smooth::new(params.bias),
             target: params,
             has_cv: false,
         }
@@ -25,7 +27,7 @@ impl VcaNode {
     /// it passes exact silence.
     #[inline]
     pub(in crate::modular_voice) fn bias_is_zero(&self) -> bool {
-        self.current.bias == 0.0 && self.target.bias == 0.0
+        self.bias.is_settled() && self.bias.current() == 0.0
     }
 
     /// Whether the amplifier's bias is aimed at zero.
@@ -44,9 +46,18 @@ impl VoiceModule for VcaNode {
     }
 
     #[inline]
+    fn sync_targets(&mut self, pace: Pace) {
+        self.gain.aim(self.target.gain, pace);
+        self.bias.aim(self.target.bias, pace);
+    }
+
+    #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         if !ctx.taking_over {
-            self.current = self.target;
+            self.gain.snap(self.target.gain);
+            self.bias.snap(self.target.bias);
+        } else {
+            self.sync_targets(Pace::Glide);
         }
         self.has_cv = ctx.has_cv;
     }
@@ -54,15 +65,15 @@ impl VoiceModule for VcaNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(&mut self.current.gain, self.target.gain, s32);
-        smooth_step(&mut self.current.bias, self.target.bias, s32);
+        self.gain.step(s32);
+        self.bias.step(s32);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let gain = f64::from(self.current.gain);
+        let gain = f64::from(self.gain.current());
         if self.has_cv {
-            let bias = f64::from(self.current.bias);
+            let bias = f64::from(self.bias.current());
             [
                 inputs.in_audio[0] * gain * (bias + inputs.cv_stereo[0]),
                 inputs.in_audio[1] * gain * (bias + inputs.cv_stereo[1]),

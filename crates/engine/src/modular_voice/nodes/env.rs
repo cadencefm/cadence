@@ -3,13 +3,14 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule, TRIG_THRESHOLD};
 use cadence_dsp::env::{HoldDecayEnv, ModularEnv, TriggerMode};
 use cadence_dsp::filter::{acid_filter_decay_ms, FilterMode};
-use cadence_dsp::smooth::smooth_step;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_sound::instrument::EnvModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct EnvNode {
     current: EnvModule,
     target: EnvModule,
+    sustain: Smooth<f32>,
     env: ModularEnv,
     prev_trig: f64,
     has_trig_in: bool,
@@ -22,6 +23,7 @@ impl EnvNode {
         Self {
             current: params,
             target: params,
+            sustain: Smooth::new(params.sustain),
             env: ModularEnv::new_idle(sample_rate, params.to_dsp_params()),
             prev_trig: 0.0,
             has_trig_in: false,
@@ -72,6 +74,11 @@ impl VoiceModule for EnvNode {
     }
 
     #[inline]
+    fn sync_targets(&mut self, pace: Pace) {
+        self.sustain.aim(self.target.sustain, pace);
+    }
+
+    #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         self.stopped = false;
         let target = self.target;
@@ -85,8 +92,10 @@ impl VoiceModule for EnvNode {
             self.current.delay_ms = target.delay_ms;
             self.current.bursts = target.bursts;
             self.current.burst_spacing_ms = target.burst_spacing_ms;
+            self.sustain.aim(target.sustain, Pace::Glide);
         } else {
             self.current = target;
+            self.sustain.snap(target.sustain);
         }
 
         let mut dsp_params = target.to_dsp_params();
@@ -127,8 +136,7 @@ impl VoiceModule for EnvNode {
 
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
-        let s32 = s64 as f32;
-        smooth_step(&mut self.current.sustain, self.target.sustain, s32);
+        self.current.sustain = self.sustain.step(s64 as f32);
     }
 
     #[inline]

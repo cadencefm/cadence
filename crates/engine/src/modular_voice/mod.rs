@@ -19,7 +19,7 @@ use cadence_dsp::gain::{mix_stereo, stereo_mid};
 use cadence_dsp::osc::fm_depth_from_amount;
 use cadence_dsp::rate::{control_stride_mask, sanitize_sample_rate};
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::smooth::{glide_coeff_ms, one_pole_coeff_ms, smooth_step, GLIDE_MS};
+use cadence_dsp::smooth::{glide_coeff_ms, one_pole_coeff_ms, smooth_step, Pace, Smooth, GLIDE_MS};
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{CableId, ModuleId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -194,10 +194,8 @@ pub struct ModularVoice {
     target_note_pitch: f64,
     velocity: f64,
     target_velocity: f64,
-    zone_pan: f32,
-    target_zone_pan: f32,
-    rack_tune: f64,
-    target_rack_tune: f64,
+    zone_pan: Smooth<f32>,
+    rack_tune: Smooth<f64>,
     smoothing: f64,
     control_counter: u32,
     control_mask: u32,
@@ -210,9 +208,8 @@ pub struct ModularVoice {
     /// The graph of the zone last played. None until a zone is.
     graph: Option<CompiledGraph>,
 
-    // Each cable's amount as it is and as it is moving to, by its place in the graph.
-    cable_current: [f32; MAX_CABLES_PER_ZONE],
-    cable_target: [f32; MAX_CABLES_PER_ZONE],
+    // Each cable's smoothed amount, by its place in the graph.
+    cables: [Smooth<f32>; MAX_CABLES_PER_ZONE],
     // One node for each slot of the graph, and the resonators' mode banks, both made
     // once with the voice.
     /// The node each place of the graph runs, in the order it runs them, as many as
@@ -259,7 +256,7 @@ impl Staged<'_> {
     /// likewise.
     #[inline]
     pub fn cable(&mut self, cable: CableId, position: f32, hold: bool) {
-        if self.voice.dial_cable(cable, position) && hold {
+        if self.voice.dial_cable(cable, position, Pace::Glide) && hold {
             self.voice.locks.hold(Held::Amount(cable));
         }
     }
@@ -309,18 +306,15 @@ impl ModularVoice {
             target_note_pitch: 60.0,
             velocity: 0.0,
             target_velocity: 0.0,
-            zone_pan: 0.0,
-            target_zone_pan: 0.0,
-            rack_tune: 0.0,
-            target_rack_tune: 0.0,
+            zone_pan: Smooth::ZERO,
+            rack_tune: Smooth::ZERO,
             smoothing: one_pole_coeff_ms(GLIDE_MS, sr),
             control_counter: 0,
             control_mask: control_stride_mask(sr, VOICE_CONTROL_RATE_HZ),
             gate: Closing::OPEN,
             forced: Forced::None,
             graph: None,
-            cable_current: [0.0; MAX_CABLES_PER_ZONE],
-            cable_target: [0.0; MAX_CABLES_PER_ZONE],
+            cables: [Smooth::ZERO; MAX_CABLES_PER_ZONE],
             nodes: Vec::with_capacity(MAX_MODULES_PER_ZONE),
             resonator_banks: vec![ModalResonator::new(sr); MAX_RESONATORS_PER_ZONE]
                 .into_boxed_slice(),
@@ -518,8 +512,8 @@ impl ModularVoice {
             staged = s + 1;
         }
         self.nodes.truncate(staged);
-        for (cable, target) in graph.cables().iter().zip(self.cable_target.iter_mut()) {
-            *target = sanitize_sample(cable.amount);
+        for (cable, amount) in graph.cables().iter().zip(self.cables.iter_mut()) {
+            amount.aim(sanitize_sample(cable.amount), Pace::Glide);
         }
         self.graph = Some(graph.clone());
 
@@ -529,10 +523,10 @@ impl ModularVoice {
         }
     }
 
-    /// Moves a cable's amount, as it is moving to, to a place along its dial. False
-    /// for a cable the graph does not have.
+    /// Moves a cable's amount toward a place along its dial at `pace`. False for a cable
+    /// the graph does not have.
     #[inline]
-    fn dial_cable(&mut self, cable: CableId, position: f32) -> bool {
+    fn dial_cable(&mut self, cable: CableId, position: f32, pace: Pace) -> bool {
         let amount = self.graph.as_ref().and_then(|graph| {
             let place = graph.cable_index_for_id(cable)?;
             let cable = graph.cables().get(place)?;
@@ -540,11 +534,10 @@ impl ModularVoice {
             let amount = cable_amount_spec(onto.kind, cable.to_port).denormalize(position);
             Some((place, amount))
         });
-        let target =
-            amount.and_then(|(place, amount)| Some((self.cable_target.get_mut(place)?, amount)));
+        let target = amount.and_then(|(place, amount)| Some((self.cables.get_mut(place)?, amount)));
         match target {
             Some((target, amount)) => {
-                *target = amount;
+                target.aim(amount, pace);
                 true
             }
             None => false,
@@ -627,11 +620,10 @@ impl ModularVoice {
 
         if !carrying_on {
             self.velocity = self.target_velocity;
-            self.zone_pan = self.target_zone_pan;
-            self.rack_tune = self.target_rack_tune;
-            let cables = self.cable_current.iter_mut().zip(&self.cable_target);
-            for (current, &target) in cables.take(cable_count) {
-                *current = target;
+            self.zone_pan.snap_to_target();
+            self.rack_tune.snap_to_target();
+            for cable in self.cables.iter_mut().take(cable_count) {
+                cable.snap_to_target();
             }
             for bypass in self.bypass.iter_mut().take(op_count) {
                 bypass.settle();
@@ -664,7 +656,7 @@ impl ModularVoice {
                 clock,
                 vel,
                 target_note_pitch: self.target_note_pitch,
-                target_rack_tune: self.target_rack_tune,
+                target_rack_tune: self.rack_tune.target(),
                 phase_reset: self.voice_settings.phase_reset,
                 taking_over,
                 carrying_on,
@@ -686,11 +678,18 @@ impl ModularVoice {
     }
 
     /// Moves towards the zone's pan and its instrument's tuning as the voice now has
-    /// them, which are all of the two that a voice applies itself.
+    /// them, gliding over [`GLIDE_MS`].
     #[inline]
     pub fn aim(&mut self, playing: Playing, common: Common) {
-        self.target_zone_pan = playing.pan();
-        self.target_rack_tune = f64::from(common.tune_semitones());
+        self.aim_paced(playing, common, Pace::Glide, Pace::Glide);
+    }
+
+    /// Moves towards the zone's pan and its instrument's tuning at independent paces.
+    #[inline]
+    pub fn aim_paced(&mut self, playing: Playing, common: Common, pan_pace: Pace, tune_pace: Pace) {
+        self.zone_pan.aim(playing.pan(), pan_pace);
+        self.rack_tune
+            .aim(f64::from(common.tune_semitones()), tune_pace);
     }
 
     /// The node that runs a module.
@@ -712,7 +711,31 @@ impl ModularVoice {
     /// has ([`Self::aim`]). A module the voice does not run, or runs as another kind,
     /// is not followed.
     pub fn follow_zone(&mut self, zone: &Zone, playing: Playing, common: Common) {
-        self.aim(playing, common);
+        self.follow_zone_except(
+            zone,
+            playing,
+            common,
+            Pace::Glide,
+            Pace::Glide,
+            |_, _| false,
+            |_| false,
+        );
+    }
+
+    /// Follows written zone edits (at [`Pace::Glide`]), skipping module parameters and
+    /// cables currently driven by automation lanes so their lane targets are preserved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow_zone_except(
+        &mut self,
+        zone: &Zone,
+        playing: Playing,
+        common: Common,
+        pan_pace: Pace,
+        tune_pace: Pace,
+        skip_module: impl Fn(ModuleId, ModuleParam) -> bool,
+        skip_cable: impl Fn(CableId) -> bool,
+    ) {
+        self.aim_paced(playing, common, pan_pace, tune_pace);
         let Some(graph) = self.graph.as_ref() else {
             return;
         };
@@ -731,42 +754,58 @@ impl ModularVoice {
                 locks.holds(Held::Setting {
                     module: m.id,
                     param,
-                })
+                }) || skip_module(m.id, param)
             });
             let passed_by = m.bypassed && m.kind.tag().is_bypassable();
             bypass.set_target(if passed_by { 1.0 } else { 0.0 });
         }
         for c in zone.graph().cables() {
-            if locks.holds(Held::Amount(c.id)) {
+            if locks.holds(Held::Amount(c.id)) || skip_cable(c.id) {
                 continue;
             }
             let place = graph.cable_index_for_id(c.id);
-            if let Some(target) = place.and_then(|place| self.cable_target.get_mut(place)) {
-                *target = sanitize_sample(c.amount);
+            if let Some(target) = place.and_then(|place| self.cables.get_mut(place)) {
+                target.aim(sanitize_sample(c.amount), Pace::Glide);
             }
         }
     }
 
-    /// Moves a setting of a module to a place along its dial while the voice sounds.
-    /// A setting that only a new note takes up, or that a lock holds, is left alone.
+    /// Moves a setting of a module to a place along its dial while the voice sounds,
+    /// gliding over [`GLIDE_MS`]. A setting that only a new note takes up, or that a
+    /// lock holds, is left alone.
     #[inline]
     pub fn dial(&mut self, module: ModuleId, param: ModuleParam, position: f32) {
+        self.dial_paced(module, param, position, Pace::Glide);
+    }
+
+    /// Moves a setting of a module to a place along its dial at `pace` while the voice
+    /// sounds. A setting that only a new note takes up, or that a lock holds, is left
+    /// alone.
+    #[inline]
+    pub fn dial_paced(&mut self, module: ModuleId, param: ModuleParam, position: f32, pace: Pace) {
         let held = self.locks.holds(Held::Setting { module, param });
         if param.policy() != UpdatePolicy::Continuous || held {
             return;
         }
         if let Some(node) = self.node_mut(module) {
             node.dial(param, position);
-            node.sync_target_logs();
+            node.sync_targets(pace);
         }
     }
 
-    /// Moves a cable's amount to a place along its dial while the voice sounds, unless
-    /// a lock holds it.
+    /// Moves a cable's amount to a place along its dial while the voice sounds, gliding
+    /// over [`GLIDE_MS`], unless a lock holds it.
     #[inline]
     pub fn cable(&mut self, cable: CableId, position: f32) {
+        self.cable_paced(cable, position, Pace::Glide);
+    }
+
+    /// Moves a cable's amount to a place along its dial at `pace` while the voice sounds,
+    /// unless a lock holds it.
+    #[inline]
+    pub fn cable_paced(&mut self, cable: CableId, position: f32, pace: Pace) {
         if !self.locks.holds(Held::Amount(cable)) {
-            self.dial_cable(cable, position);
+            self.dial_cable(cable, position, pace);
         }
     }
 
@@ -838,15 +877,14 @@ impl ModularVoice {
         let s64 = self.smoothing;
         let s32 = s64 as f32;
         smooth_step(&mut self.velocity, self.target_velocity, s64);
-        smooth_step(&mut self.zone_pan, self.target_zone_pan, s32);
-        smooth_step(&mut self.rack_tune, self.target_rack_tune, s64);
+        self.zone_pan.step(s32);
+        self.rack_tune.step(s64);
 
         let graph = self.graph.as_ref();
         let (op_count, cable_count) =
             graph.map_or((0, 0), |graph| (graph.ops().len(), graph.cables().len()));
-        let amounts = self.cable_current.iter_mut().zip(&self.cable_target);
-        for (current, &target) in amounts.take(cable_count) {
-            smooth_step(current, target, s32);
+        for cable in self.cables.iter_mut().take(cable_count) {
+            cable.step(s32);
         }
 
         for bypass in self.bypass.iter_mut().take(op_count) {
@@ -928,9 +966,9 @@ impl ModularVoice {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
             note_pitch: self.note_pitch,
-            rack_tune: self.rack_tune,
+            rack_tune: self.rack_tune.current(),
             velocity: self.velocity,
-            zone_pan: self.zone_pan,
+            zone_pan: self.zone_pan.current(),
             control_tick,
             output_gate: self.gate.level(),
             bank: samples.bank,
@@ -947,7 +985,7 @@ impl ModularVoice {
             let inputs = gather_node_inputs::<WATCHED>(
                 graph,
                 s,
-                &self.cable_current,
+                &self.cables,
                 &self.slots,
                 &self.prev_slots,
                 cable_peaks,
@@ -1202,8 +1240,10 @@ impl ModularVoice {
                 && c.to_port == InPort::In
                 && reachable.contains(usize::from(c.to_slot))
                 && reachable.contains(usize::from(c.from_slot))
-                && (self.cable_current.get(ci).copied().unwrap_or(0.0) != 0.0
-                    || self.cable_target.get(ci).copied().unwrap_or(0.0) != 0.0)
+                && self
+                    .cables
+                    .get(ci)
+                    .is_some_and(|cable| cable.current() != 0.0 || cable.target() != 0.0)
         })
     }
 
@@ -1283,11 +1323,11 @@ impl ModularVoice {
         // carries ringing energy in `slots` even when no stateful module is active.
         for (ci, c) in graph.cables().iter().enumerate() {
             if c.feedback && c.to_port == InPort::In && reachable.contains(usize::from(c.to_slot)) {
-                if let (Some(&frame), Some(&amt)) = (
+                if let (Some(&frame), Some(amt)) = (
                     self.slots.get(usize::from(c.from_slot)),
-                    self.cable_current.get(ci),
+                    self.cables.get(ci),
                 ) {
-                    let mag = frame[0].abs().max(frame[1].abs()) * f64::from(amt.abs());
+                    let mag = frame[0].abs().max(frame[1].abs()) * f64::from(amt.current().abs());
                     if mag >= TAIL_SILENCE_FLOOR {
                         return true;
                     }
@@ -1380,7 +1420,7 @@ fn acid_filter_vel_amount_for_env(
 fn gather_node_inputs<const WATCHED: bool>(
     graph: &CompiledGraph,
     slot: usize,
-    cable_current: &[f32],
+    cables_smooth: &[Smooth<f32>],
     slots: &[[f64; 2]],
     prev_slots: &[[f64; 2]],
     cable_peaks: &mut [f32],
@@ -1405,9 +1445,10 @@ fn gather_node_inputs<const WATCHED: bool>(
         } else {
             slots.get(from)
         };
-        let (Some(&raw_src), Some(&amt_f32)) = (raw_src, cable_current.get(ci)) else {
+        let (Some(&raw_src), Some(amt_sm)) = (raw_src, cables_smooth.get(ci)) else {
             continue;
         };
+        let amt_f32 = amt_sm.current();
         if WATCHED {
             if let Some(peak_slot) = cable_peaks.get_mut(ci) {
                 let src_mag = raw_src[0].abs().max(raw_src[1].abs()) as f32;

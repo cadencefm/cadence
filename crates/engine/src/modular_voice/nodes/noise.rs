@@ -5,7 +5,7 @@ use cadence_dsp::biquad::{TptOnePoleHpf, TptOnePoleLpf};
 use cadence_dsp::bounds::{at_end_stop, End, NOISE_HIGHPASS_HZ};
 use cadence_dsp::fade::Weight;
 use cadence_dsp::noise::{mix_seed, NoiseGen};
-use cadence_dsp::smooth::{smooth_step, LogSmoother, GLIDE_MS};
+use cadence_dsp::smooth::{LogSmoother, Pace, Smooth, GLIDE_MS};
 use cadence_sound::instrument::{ModuleParam, NoiseModule};
 use std::ops::RangeInclusive;
 
@@ -32,6 +32,7 @@ fn blend_open(filtered: f64, dry: f64, open: f64) -> f64 {
 pub(in crate::modular_voice) struct NoiseNode {
     current: NoiseModule,
     target: NoiseModule,
+    level: Smooth<f32>,
     gen: NoiseGen,
     hpf: TptOnePoleHpf,
     lpf: TptOnePoleLpf,
@@ -63,6 +64,7 @@ impl NoiseNode {
         Self {
             current: params,
             target: params,
+            level: Smooth::new(params.level),
             gen: NoiseGen::new(1, sample_rate),
             hpf: TptOnePoleHpf::new(sample_rate, hp.current()),
             lpf: TptOnePoleLpf::new(sample_rate, lp.current()),
@@ -85,9 +87,10 @@ impl VoiceModule for NoiseNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.hp.set_target(f64::from(self.target.highpass_hz));
-        self.lp.set_target(f64::from(self.target.lowpass_hz));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.level.aim(self.target.level, pace);
+        self.hp.aim(f64::from(self.target.highpass_hz), pace);
+        self.lp.aim(f64::from(self.target.lowpass_hz), pace);
     }
 
     #[inline]
@@ -101,11 +104,11 @@ impl VoiceModule for NoiseNode {
         if ctx.taking_over {
             // Its level and its filters glide, and the filters keep what they hold.
             self.current.color = noise.color;
-            self.hp.set_target(f64::from(noise.highpass_hz));
-            self.lp.set_target(f64::from(noise.lowpass_hz));
+            self.sync_targets(Pace::Glide);
             return;
         }
         self.current = noise;
+        self.level.snap(noise.level);
         self.hp = LogSmoother::new(f64::from(noise.highpass_hz), 20.0);
         self.lp = LogSmoother::new(f64::from(noise.lowpass_hz), 20.0);
         let hp_hz = self.hp.current();
@@ -136,8 +139,7 @@ impl VoiceModule for NoiseNode {
 
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
-        let s32 = s64 as f32;
-        smooth_step(&mut self.current.level, self.target.level, s32);
+        self.current.level = self.level.step(s64 as f32);
         self.current.highpass_hz = self.hp.step(s64) as f32;
         self.current.lowpass_hz = self.lp.step(s64) as f32;
     }

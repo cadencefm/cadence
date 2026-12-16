@@ -3,28 +3,44 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::resonator::ModalResonator;
 use cadence_dsp::saturate::DriveStage;
-use cadence_dsp::smooth::smooth_step;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_sound::instrument::DriveModule;
 
 /// The amounts of a drive that a voice moves from frame to frame. What else a drive is
 /// set to, its stage reaches itself.
 #[derive(Clone, Copy, Debug)]
 struct Amounts {
-    drive: f32,
-    asymmetry: f32,
-    output_db: f32,
-    mix: f32,
+    drive: Smooth<f32>,
+    asymmetry: Smooth<f32>,
+    output_db: Smooth<f32>,
+    mix: Smooth<f32>,
 }
 
 impl Amounts {
     #[inline]
     fn of(module: &DriveModule) -> Self {
         Self {
-            drive: module.drive,
-            asymmetry: module.asymmetry,
-            output_db: module.output_db,
-            mix: module.mix,
+            drive: Smooth::new(module.drive),
+            asymmetry: Smooth::new(module.asymmetry),
+            output_db: Smooth::new(module.output_db),
+            mix: Smooth::new(module.mix),
         }
+    }
+
+    #[inline]
+    fn aim(&mut self, module: &DriveModule, pace: Pace) {
+        self.drive.aim(module.drive, pace);
+        self.asymmetry.aim(module.asymmetry, pace);
+        self.output_db.aim(module.output_db, pace);
+        self.mix.aim(module.mix, pace);
+    }
+
+    #[inline]
+    fn step(&mut self, s32: f32) {
+        self.drive.step(s32);
+        self.asymmetry.step(s32);
+        self.output_db.step(s32);
+        self.mix.step(s32);
     }
 }
 
@@ -46,11 +62,12 @@ impl DriveNode {
         }
     }
 
-    /// Points the stage at what the target sets.
+    /// Points the stage at what the target sets at `pace`.
     #[inline]
-    fn set_stage(&mut self) {
+    fn set_stage(&mut self, pace: Pace) {
         let set = self.target;
-        self.stage.set(set.mode, set.tone_hz, set.block_dc);
+        self.stage
+            .set_paced(set.mode, set.tone_hz, set.block_dc, pace);
     }
 }
 
@@ -63,8 +80,9 @@ impl VoiceModule for DriveNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.set_stage();
+    fn sync_targets(&mut self, pace: Pace) {
+        self.reached.aim(&self.target, pace);
+        self.set_stage(pace);
     }
 
     #[inline]
@@ -72,37 +90,31 @@ impl VoiceModule for DriveNode {
         let set = self.target;
         if !ctx.taking_over {
             self.reached = Amounts::of(&set);
-        }
-        if !ctx.taking_over {
             // A voice that starts from nothing holds no sound, and is where it is set.
             self.stage = DriveStage::new(ctx.sample_rate, set.mode, set.tone_hz, set.block_dc);
             return;
         }
         // One that takes over a sounding voice keeps the sound, and its stage reaches
         // the circuit, tone and DC block now set without a step in what is heard.
-        self.set_stage();
+        self.sync_targets(Pace::Glide);
     }
 
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
-        let s32 = s64 as f32;
-        smooth_step(&mut self.reached.drive, self.target.drive, s32);
-        smooth_step(&mut self.reached.asymmetry, self.target.asymmetry, s32);
-        smooth_step(&mut self.reached.output_db, self.target.output_db, s32);
-        smooth_step(&mut self.reached.mix, self.target.mix, s32);
+        self.reached.step(s64 as f32);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let at = self.reached;
+        let at = &self.reached;
         // What is patched into its control drives it harder or softer, and the stage
         // holds each amount to its range.
         self.stage.process(
             inputs.in_audio,
-            f64::from(at.drive) + inputs.cv_mono(),
-            f64::from(at.asymmetry),
-            f64::from(at.output_db),
-            f64::from(at.mix),
+            f64::from(at.drive.current()) + inputs.cv_mono(),
+            f64::from(at.asymmetry.current()),
+            f64::from(at.output_db.current()),
+            f64::from(at.mix.current()),
         )
     }
 

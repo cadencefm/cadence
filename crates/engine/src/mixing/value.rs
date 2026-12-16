@@ -1,8 +1,8 @@
 //! A setting of the mixer as it stands at one moment: where it rests, where a lane
 //! has it, and how far modulation pushes it from there.
 
+use crate::lanes::LanePos;
 use cadence_dsp::finite::sanitize_unit;
-use cadence_dsp::smooth::smooth_step;
 use cadence_notation::spec::Spec;
 use cadence_playback::sound::{MixerTarget, Sound};
 use std::num::NonZeroUsize;
@@ -11,8 +11,8 @@ use std::num::NonZeroUsize;
 #[derive(Clone, Copy)]
 pub(super) struct Reading<'a> {
     pub sound: &'a Sound,
-    /// Where the lanes are read, in steps.
-    pub lanes: f64,
+    /// Where the lanes are read.
+    pub lanes: LanePos,
 }
 
 /// A setting something may move. It rests at a value, and a lane of the sound may say
@@ -43,7 +43,7 @@ impl Driven {
     /// Where the lane has it along its dial, when one moves it.
     fn along(&self, reading: &Reading<'_>) -> Option<f32> {
         let lane = reading.sound.mixed().get(usize::from(self.lane?))?;
-        Some(lane.moving.at(reading.lanes))
+        Some(reading.lanes.read(&lane.moving))
     }
 
     /// Where it stands along its dial, `pushed` from where its lane or its rest has
@@ -70,47 +70,6 @@ impl Driven {
     /// is.
     pub fn share(&self, reading: &Reading<'_>) -> f32 {
         self.along(reading).map_or(self.rest, sanitize_unit)
-    }
-}
-
-/// A level that moves to where it is sent over a few milliseconds, so that a change
-/// is not heard as a click.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Glide {
-    now: f32,
-    to: f32,
-}
-
-impl Glide {
-    pub const fn at(value: f32) -> Self {
-        Self {
-            now: value,
-            to: value,
-        }
-    }
-
-    pub fn send(&mut self, to: f32) {
-        self.to = to;
-    }
-
-    /// Moves a frame nearer and says where it is.
-    #[inline]
-    pub fn step(&mut self, coeff: f32) -> f32 {
-        smooth_step(&mut self.now, self.to, coeff);
-        self.now
-    }
-
-    pub fn is_settled(&self) -> bool {
-        self.now == self.to
-    }
-
-    /// Arrives at once.
-    pub fn land(&mut self) {
-        self.now = self.to;
-    }
-
-    pub const fn now(&self) -> f32 {
-        self.now
     }
 }
 

@@ -5,6 +5,7 @@ use super::block::Block;
 use super::given::Given;
 use super::keys::KeysDown;
 use super::voice::{Following, Moved, Origin, Seat, Strike, Voice};
+use crate::lanes::LanePos;
 use crate::modular_voice::{SampleSource, Samples, Struck, VoiceStart, Watched};
 use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::{FAST_RELEASE_MS, TAIL_SILENCE_FLOOR};
@@ -13,6 +14,7 @@ use cadence_dsp::float::Float;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::noise::{mix_seed, SECONDARY_WEYL_SALT_32};
 use cadence_dsp::rate::{sanitize_sample_rate, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{LaneId, RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -20,8 +22,9 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::{Lock, Score, Sounded};
 use cadence_playback::sound::{Slot, Sound};
 use cadence_sound::instrument::{Common, Instrument, VoiceMode, Zone, MAX_ZONES};
-use cadence_sound::mixer::{MAX_INSTRUMENTS, MAX_RACKS};
+use cadence_sound::mixer::{Rack, MAX_INSTRUMENTS, MAX_RACKS};
 use cadence_sound::sample::SampleData;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// How many voices sound at once.
@@ -766,7 +769,16 @@ impl Pool {
 
     /// Plays one zone of an instrument for a note: on the voice the zone is sounding,
     /// when the zone is played one note at a time, and otherwise on a new one.
-    fn strike_zone(&mut self, now: &Now<'_>, layer: &Layer<'_, '_>) {
+    ///
+    /// When `ramp` is `Some((end_lanes, remaining))` and the note starts on a fresh voice
+    /// (`take_over.is_none()`), the voice snaps to its start position and immediately arms
+    /// a `remaining`-frame straight ramp toward `end_lanes`.
+    fn strike_zone(
+        &mut self,
+        now: &Now<'_>,
+        layer: &Layer<'_, '_>,
+        ramp: Option<(LanePos, NonZeroUsize)>,
+    ) {
         let Layer {
             seat,
             slot,
@@ -822,6 +834,23 @@ impl Pool {
             return;
         };
         voice.strike(&strike, Some(&moved));
+        if take_over.is_none() {
+            if let Some((end_lanes, remaining)) = ramp {
+                let has_lanes = sound.params().iter().any(|lane| lane.at.rack == slot);
+                if has_lanes {
+                    if let Some(instrument) = sound.rack(slot).and_then(Rack::instrument) {
+                        voice.follow(&Following {
+                            sound,
+                            slot,
+                            instrument,
+                            lanes: end_lanes.for_score(now.score),
+                            pace: Pace::Ramp(remaining),
+                            rewritten: false,
+                        });
+                    }
+                }
+            }
+        }
         let reached = voice.target_pitch();
         if mono {
             self.mono.remember(seat, reached);
@@ -839,6 +868,7 @@ impl Pool {
         now: &Now<'_>,
         rack: Playable<'_>,
         matched: &Matched,
+        ramp: Option<(LanePos, NonZeroUsize)>,
         layer: impl Fn(usize, &Zone) -> Request<'r>,
     ) {
         let mut layers = [None; MAX_ZONES];
@@ -853,7 +883,7 @@ impl Pool {
             self.choke(rack.id, matched.chokes, taken_over);
         }
         for layer in layers {
-            self.strike_zone(now, layer);
+            self.strike_zone(now, layer, ramp);
         }
     }
 
@@ -922,14 +952,20 @@ impl Pool {
                 locks: &[],
             };
             if let Some(layer) = Layer::of(now, rack, index, |_| note) {
-                self.strike_zone(now, &layer);
+                self.strike_zone(now, &layer, None);
             }
         }
     }
 
     /// Plays a note on a rack: on every zone of its instrument that is heard and
     /// answers to it, choking what those zones choke.
-    fn strike(&mut self, now: &Now<'_>, rack: Playable<'_>, note: &Request<'_>) {
+    fn strike(
+        &mut self,
+        now: &Now<'_>,
+        rack: Playable<'_>,
+        note: &Request<'_>,
+        ramp: Option<(LanePos, NonZeroUsize)>,
+    ) {
         let heard = |zone: &Zone| rack.instrument.zone_audible(zone);
         let matched = Matched::by(rack.instrument, note.note, note.velocity, heard);
         if let Hold::Key(key) = note.hold {
@@ -942,7 +978,7 @@ impl Pool {
             let rack = (rack.id, Some(rack));
             self.retire_key(now, rack, key, keys, struck_again, &mut serial);
         }
-        self.strike_layers(now, rack, &matched, |layer, _| Request {
+        self.strike_layers(now, rack, &matched, ramp, |layer, _| Request {
             seed: mix_seed(note.seed, layer as u32),
             ..*note
         });
@@ -950,6 +986,17 @@ impl Pool {
 
     /// Plays a note of the score, every tone of it.
     pub fn play(&mut self, now: &Now<'_>, played: &Played<'_>) {
+        self.play_ramped(now, played, None);
+    }
+
+    /// Plays a note of the score, arming any fresh voice with an immediate ramp over the
+    /// remaining frames of the active follow interval when `ramp` is `Some`.
+    pub(crate) fn play_ramped(
+        &mut self,
+        now: &Now<'_>,
+        played: &Played<'_>,
+        ramp: Option<(LanePos, NonZeroUsize)>,
+    ) {
         let Some(rack) = Playable::at(now.sound(), played.rack) else {
             return;
         };
@@ -970,7 +1017,7 @@ impl Pool {
                 position: Some(played.position),
                 locks: played.locks,
             };
-            self.strike(now, rack, &note);
+            self.strike(now, rack, &note, ramp);
         }
     }
 
@@ -995,7 +1042,7 @@ impl Pool {
             position: None,
             locks: &[],
         };
-        self.strike(now, rack, &note);
+        self.strike(now, rack, &note, None);
     }
 
     /// Lets a key up on a rack. `serial` seeds the notes zones fall back to, and is
@@ -1031,7 +1078,7 @@ impl Pool {
             position: None,
             locks: &[],
         };
-        self.strike(now, rack, &note);
+        self.strike(now, rack, &note, None);
     }
 
     /// Tries a rack of the song out, in place of whatever was being tried out. Every
@@ -1051,7 +1098,7 @@ impl Pool {
         };
         let velocity = Struck::new(velocity);
         let matched = Matched::by(rack.instrument, note, velocity, |_| true);
-        self.strike_layers(now, rack, &matched, |layer, _| Request {
+        self.strike_layers(now, rack, &matched, None, |layer, _| Request {
             origin: Origin::Audition,
             hold: Hold::For(seconds),
             note,
@@ -1134,11 +1181,27 @@ impl Pool {
     /// Has the sounding voices follow the sound: the tempo; what is written to their
     /// instruments and zones, when the sound has been written anew
     /// ([`Self::rewritten`]); and what the lanes on their racks have moved to at
-    /// `position` on the transport, in steps.
+    /// `position` on the transport, in steps, gliding over [`cadence_dsp::smooth::GLIDE_MS`].
     pub fn follow(&mut self, score: &Score, position: f64, bpm: Bpm) {
+        self.follow_at(score, LanePos::At(position), Pace::Glide, bpm);
+    }
+
+    /// Has the sounding voices follow the sound at `lanes` (evaluated within a step)
+    /// using `pace` for lane-driven parameters and [`Pace::Glide`] for written edits.
+    pub(crate) fn follow_within_step(
+        &mut self,
+        score: &Score,
+        lanes: LanePos,
+        pace: Pace,
+        bpm: Bpm,
+    ) {
+        self.follow_at(score, lanes, pace, bpm);
+    }
+
+    fn follow_at(&mut self, score: &Score, lanes: LanePos, pace: Pace, bpm: Bpm) {
         let rewritten = std::mem::take(&mut self.rewritten);
         let sound = score.sound();
-        let position = score.lanes_at(position);
+        let lanes = lanes.for_score(score);
         for index in self.sounding.iter() {
             let Some(voice) = self.voices.get_mut(index) else {
                 continue;
@@ -1156,7 +1219,8 @@ impl Pool {
                     sound,
                     slot: rack.slot,
                     instrument: rack.instrument,
-                    position,
+                    lanes,
+                    pace,
                     rewritten,
                 });
             }

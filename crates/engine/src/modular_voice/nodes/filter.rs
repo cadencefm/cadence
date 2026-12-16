@@ -7,7 +7,7 @@ use cadence_dsp::filter::{
 use cadence_dsp::pitch::semitones_to_octaves;
 use cadence_dsp::rate::control_stride_mask;
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::smooth::{smooth_step, LogSmoother};
+use cadence_dsp::smooth::{LogSmoother, Pace, Smooth};
 use cadence_sound::instrument::{FilterModule, ModuleParam};
 
 /// How often the filter follows a cutoff that a cable is moving, in hertz. It is tuned
@@ -21,23 +21,41 @@ const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
 /// which moves in octaves. What mode it is in, its stage keeps.
 #[derive(Clone, Copy, Debug)]
 struct Amounts {
-    resonance: f32,
-    drive: f32,
-    key_tracking: f32,
-    vel_amount: f32,
-    mix: f32,
+    resonance: Smooth<f32>,
+    drive: Smooth<f32>,
+    key_tracking: Smooth<f32>,
+    vel_amount: Smooth<f32>,
+    mix: Smooth<f32>,
 }
 
 impl Amounts {
     #[inline]
     fn of(module: &FilterModule) -> Self {
         Self {
-            resonance: module.resonance,
-            drive: module.drive,
-            key_tracking: module.key_tracking,
-            vel_amount: module.vel_amount,
-            mix: module.mix,
+            resonance: Smooth::new(module.resonance),
+            drive: Smooth::new(module.drive),
+            key_tracking: Smooth::new(module.key_tracking),
+            vel_amount: Smooth::new(module.vel_amount),
+            mix: Smooth::new(module.mix),
         }
+    }
+
+    #[inline]
+    fn aim(&mut self, module: &FilterModule, pace: Pace) {
+        self.resonance.aim(module.resonance, pace);
+        self.drive.aim(module.drive, pace);
+        self.key_tracking.aim(module.key_tracking, pace);
+        self.vel_amount.aim(module.vel_amount, pace);
+        self.mix.aim(module.mix, pace);
+    }
+
+    #[inline]
+    fn step(&mut self, s32: f32) {
+        self.resonance.step(s32);
+        self.drive.step(s32);
+        self.key_tracking.step(s32);
+        self.vel_amount.step(s32);
+        self.mix.step(s32);
     }
 }
 
@@ -101,17 +119,19 @@ impl VoiceModule for FilterNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.cutoff.set_target(f64::from(self.target.cutoff_hz));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.cutoff.aim(f64::from(self.target.cutoff_hz), pace);
+        self.reached.aim(&self.target, pace);
     }
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let set = self.target;
-        self.cutoff.set_target(f64::from(set.cutoff_hz));
         if !ctx.taking_over {
             self.reached = Amounts::of(&set);
-            self.cutoff.snap_to_target();
+            self.cutoff.snap(f64::from(set.cutoff_hz));
+        } else {
+            self.sync_targets(Pace::Glide);
         }
         self.cv_subrate_mask = control_stride_mask(ctx.sample_rate, FILTER_CV_RATE_HZ);
         self.cv_sub_counter = 0;
@@ -144,19 +164,17 @@ impl VoiceModule for FilterNode {
 
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
-        let s32 = s64 as f32;
         self.cutoff.step(s64);
-        let (reached, target) = (&mut self.reached, &self.target);
-        smooth_step(&mut reached.resonance, target.resonance, s32);
-        smooth_step(&mut reached.drive, target.drive, s32);
-        smooth_step(&mut reached.key_tracking, target.key_tracking, s32);
-        smooth_step(&mut reached.vel_amount, target.vel_amount, s32);
-        smooth_step(&mut reached.mix, target.mix, s32);
+        self.reached.step(s64 as f32);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let at = self.reached;
+        let resonance = self.reached.resonance.current();
+        let drive = self.reached.drive.current();
+        let key_tracking = self.reached.key_tracking.current();
+        let vel_amount = self.reached.vel_amount.current();
+        let mix = self.reached.mix.current();
         let cv_octaves = inputs.cv_mono();
         // The voice's first frame after any note starts is a control tick, so the stage
         // is tuned there wherever a cable has the cutoff.
@@ -172,26 +190,25 @@ impl VoiceModule for FilterNode {
         };
         if need_update {
             self.last_cv_octaves = cv_octaves;
-            let key_oct = semitones_to_octaves(ctx.note_pitch - 60.0) * f64::from(at.key_tracking);
+            let key_oct = semitones_to_octaves(ctx.note_pitch - 60.0) * f64::from(key_tracking);
             let (velocity, env_level) = (ctx.velocity, inputs.filter_env_level);
             // A cable, key tracking or velocity in force moves the filter, wherever it
             // has taken it.
             let asked = Asked {
                 cutoff_hz: self.cutoff.current(),
-                resonance: at.resonance,
-                moved: self.has_cv || at.key_tracking != 0.0 || at.vel_amount != 0.0,
+                resonance,
+                moved: self.has_cv || key_tracking != 0.0 || vel_amount != 0.0,
             };
             self.stage.tune(asked, |mode| {
                 let by_velocity =
-                    filter_velocity_mod(mode, velocity, env_level, at.vel_amount, at.resonance);
+                    filter_velocity_mod(mode, velocity, env_level, vel_amount, resonance);
                 Tuning {
                     octaves: key_oct + cv_octaves + by_velocity.octaves,
                     resonance: by_velocity.resonance,
                 }
             });
         }
-        self.stage
-            .set_amounts(f64::from(at.drive), f64::from(at.mix));
+        self.stage.set_amounts(f64::from(drive), f64::from(mix));
         self.stage.process(inputs.in_audio)
     }
 
@@ -823,7 +840,7 @@ mod tests {
             *out = {
                 if n == dial_at {
                     node.target().cutoff_hz = dialled;
-                    node.sync_target_logs();
+                    node.sync_targets(Pace::Glide);
                 }
                 node.smooth_step(glide);
                 let inputs = NodeInputs {

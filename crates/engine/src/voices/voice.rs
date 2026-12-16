@@ -2,12 +2,14 @@
 //! sounding for.
 
 use super::given::Given;
-use super::shaping::Shaping;
+use super::shaping::{Shaping, ShapingPace};
 use crate::frames::{first, first_mut};
+use crate::lanes::LanePos;
 use crate::modular_voice::{
     ModularVoice, SampleSource, Samples, Staged, VoiceStart, Watched, ZoneTriggerSpec,
 };
 use cadence_dsp::rate::AUDIO_SUB_BLOCK_FRAMES;
+use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::{RackId, ZoneId};
 use cadence_notation::note::MidiNote;
@@ -15,7 +17,7 @@ use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Lock;
 use cadence_playback::sound::{Slot, Sound};
 use cadence_sound::control::{Control, InstrumentParam};
-use cadence_sound::instrument::{ChokeGroup, FrameValue, Instrument, Zone};
+use cadence_sound::instrument::{ChokeGroup, FrameValue, Instrument, RackParam, Zone, ZoneParam};
 use cadence_sound::sample::ModuleSampleKey;
 
 /// A zone of an instrument on a rack of the song.
@@ -106,7 +108,9 @@ pub(super) struct Following<'a> {
     pub(super) slot: Slot,
     pub(super) instrument: &'a Instrument,
     /// Where on the lanes the transport is.
-    pub(super) position: f64,
+    pub(super) lanes: LanePos,
+    /// How lane-driven parameters move toward their targets.
+    pub(super) pace: Pace,
     /// Whether the sound has been written anew since the voice last followed it.
     pub(super) rewritten: bool,
 }
@@ -369,7 +373,8 @@ impl Voice {
             sound,
             slot,
             instrument,
-            position,
+            lanes: lane_pos,
+            pace,
             rewritten,
         } = *following;
         let Some(seat) = self.seat() else {
@@ -381,15 +386,35 @@ impl Voice {
         let mut common = instrument.common();
         let mut playing = zone.map(Zone::playing);
         let mut moved_above = false;
+        let mut shaping_pace = ShapingPace::GLIDE;
+        let mut zone_pan_pace = Pace::Glide;
+        let mut rack_tune_pace = Pace::Glide;
         for lane in lanes() {
             match lane.at.control {
                 InstrumentParam::Rack { param } => {
-                    common.set_position(param, lane.moving.at(position));
+                    common.set_position(param, lane_pos.read(&lane.moving));
                     moved_above = true;
+                    match param {
+                        RackParam::Gain => shaping_pace.level = pace,
+                        RackParam::Pan => shaping_pace.pan = pace,
+                        RackParam::Tune => rack_tune_pace = pace,
+                        RackParam::Cutoff => shaping_pace.cutoff = pace,
+                        RackParam::Resonance => shaping_pace.resonance = pace,
+                    }
                 }
                 InstrumentParam::Zone { zone, param } => {
                     if let Some(playing) = playing.as_mut().filter(|_| zone == seat.zone) {
-                        playing.set_position(param, lane.moving.at(position));
+                        playing.set_position(param, lane_pos.read(&lane.moving));
+                        match param {
+                            ZoneParam::Gain => shaping_pace.level = pace,
+                            ZoneParam::Pan => zone_pan_pace = pace,
+                            ZoneParam::VoiceMode
+                            | ZoneParam::Legato
+                            | ZoneParam::Glide
+                            | ZoneParam::PitchTracking
+                            | ZoneParam::PhaseReset
+                            | ZoneParam::RootMidi => {}
+                        }
                     }
                     moved_above = true;
                 }
@@ -403,16 +428,47 @@ impl Voice {
             };
             sounding.given.follow(common, playing);
             let (given, tried_out) = (sounding.given, sounding.origin.is_audition());
-            self.shaping.aim(&given);
+            self.shaping.aim_paced(&given, shaping_pace);
             if !rewritten {
-                self.kernel.aim(given.playing(), given.common());
+                self.kernel.aim_paced(
+                    given.playing(),
+                    given.common(),
+                    zone_pan_pace,
+                    rack_tune_pace,
+                );
             } else if let Some(zone) = zone {
                 if !instrument.zone_audible(zone) && !tried_out {
                     self.force_release();
                     return;
                 }
-                self.kernel
-                    .follow_zone(zone, given.playing(), given.common());
+                let lane_drives_module = |module, param| {
+                    lanes().any(|lane| {
+                        lane.at.control
+                            == InstrumentParam::Module {
+                                zone: seat.zone,
+                                module,
+                                param,
+                            }
+                    })
+                };
+                let lane_drives_cable = |cable| {
+                    lanes().any(|lane| {
+                        lane.at.control
+                            == InstrumentParam::Cable {
+                                zone: seat.zone,
+                                cable,
+                            }
+                    })
+                };
+                self.kernel.follow_zone_except(
+                    zone,
+                    given.playing(),
+                    given.common(),
+                    zone_pan_pace,
+                    rack_tune_pace,
+                    lane_drives_module,
+                    lane_drives_cable,
+                );
             }
         }
 
@@ -423,10 +479,12 @@ impl Voice {
                     module,
                     param,
                 } if zone == seat.zone => {
-                    self.kernel.dial(module, param, lane.moving.at(position));
+                    self.kernel
+                        .dial_paced(module, param, lane_pos.read(&lane.moving), pace);
                 }
                 InstrumentParam::Cable { zone, cable } if zone == seat.zone => {
-                    self.kernel.cable(cable, lane.moving.at(position));
+                    self.kernel
+                        .cable_paced(cable, lane_pos.read(&lane.moving), pace);
                 }
                 InstrumentParam::Rack { .. }
                 | InstrumentParam::Zone { .. }

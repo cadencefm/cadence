@@ -32,6 +32,7 @@ use cadence_dsp::finite::sanitize_clamp;
 use cadence_dsp::gain::stereo_mid;
 use cadence_dsp::pitch::{midi_to_hz, semitones_to_ratio, MOST_SEMITONES};
 use cadence_dsp::resonator::ModalResonator;
+use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::ModuleId;
 use cadence_notation::spec::Span;
@@ -202,10 +203,9 @@ pub(super) trait VoiceModule {
     /// The settings it is moving towards.
     fn target(&mut self) -> &mut Self::Settings;
 
-    /// Points whatever follows a setting along a law of its own (a frequency smoothed
-    /// in octaves) at where the setting now is.
+    /// Aims smoothed parameters toward `self.target()` at `pace`.
     #[inline]
-    fn sync_target_logs(&mut self) {}
+    fn sync_targets(&mut self, _pace: Pace) {}
 
     fn on_trigger(&mut self, ctx: &TriggerCtx, state: &mut TriggerState<'_>);
     fn smooth_step(&mut self, s64: f64);
@@ -253,7 +253,7 @@ fn followed<N: VoiceModule>(
 ) {
     if let Some(written) = N::Settings::of(written) {
         node.target().follow(&written, held);
-        node.sync_target_logs();
+        node.sync_targets(Pace::Glide);
     }
 }
 
@@ -358,8 +358,8 @@ impl ModuleNode {
     }
 
     #[inline]
-    pub(super) fn sync_target_logs(&mut self) {
-        dispatch_module_node!(self, |n| n.sync_target_logs())
+    pub(super) fn sync_targets(&mut self, pace: Pace) {
+        dispatch_module_node!(self, |n| n.sync_targets(pace))
     }
 
     #[inline]

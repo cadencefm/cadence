@@ -11,6 +11,7 @@ use cadence_dsp::env::CompiledFilterPattern;
 use cadence_dsp::filter::RhythmicFilter;
 use cadence_dsp::reverb::Reverb;
 use cadence_dsp::saturate::Drive;
+use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_id::EffectId;
 use cadence_playback::sound::Sound;
@@ -59,20 +60,46 @@ impl Kernel {
         }
     }
 
-    /// Gives the kernel its settings. Settings of another kind than the kernel was
-    /// made for are not taken, which the one who holds both sees to.
-    fn set(&mut self, kind: &EffectKind, clock: &Clock) {
+    /// Snaps the kernel's continuous parameters immediately to `kind` and marks it
+    /// initialized without touching rhythmic envelope clock synchronization.
+    fn snap(&mut self, kind: &EffectKind, bpm: Bpm) {
         match (self, kind) {
-            (Self::Delay(fx), EffectKind::Delay(patch)) => fx.set_parameters(*patch, clock.bpm),
-            (Self::Reverb(fx), EffectKind::Reverb(patch)) => fx.set_parameters(*patch),
-            (Self::Eq(fx), EffectKind::Eq(patch)) => fx.set_parameters(*patch),
-            (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.set_parameters(*patch),
-            (Self::Drive(fx), EffectKind::Drive(patch)) => fx.set_parameters(*patch),
-            (Self::Filter(fx), EffectKind::Filter(filter)) => {
-                fx.set_parameters_with_clock(filter.patch, clock.pattern, clock.position, clock.bpm)
+            (Self::Delay(fx), EffectKind::Delay(patch)) => fx.snap_parameters(*patch, bpm),
+            (Self::Reverb(fx), EffectKind::Reverb(patch)) => fx.snap_parameters(*patch),
+            (Self::Eq(fx), EffectKind::Eq(patch)) => fx.snap_parameters(*patch),
+            (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.snap_parameters(*patch),
+            (Self::Drive(fx), EffectKind::Drive(patch)) => fx.snap_parameters(*patch),
+            (Self::Filter(fx), EffectKind::Filter(filter)) => fx.snap_parameters(filter.patch),
+            (Self::Compressor(fx), EffectKind::Compressor(patch)) => fx.snap_parameters(*patch),
+            (Self::Limiter(fx), EffectKind::Limiter(patch)) => fx.snap_parameters(*patch),
+            _ => {}
+        }
+    }
+
+    /// Gives the kernel its settings at `pace`. Settings of another kind than the kernel
+    /// was made for are not taken, which the one who holds both sees to.
+    fn set(&mut self, kind: &EffectKind, clock: &Clock, pace: Pace) {
+        match (self, kind) {
+            (Self::Delay(fx), EffectKind::Delay(patch)) => {
+                fx.set_parameters_paced(*patch, clock.bpm, pace);
             }
-            (Self::Compressor(fx), EffectKind::Compressor(patch)) => fx.set_parameters(*patch),
-            (Self::Limiter(fx), EffectKind::Limiter(patch)) => fx.set_parameters(*patch),
+            (Self::Reverb(fx), EffectKind::Reverb(patch)) => fx.set_parameters_paced(*patch, pace),
+            (Self::Eq(fx), EffectKind::Eq(patch)) => fx.set_parameters_paced(*patch, pace),
+            (Self::Chorus(fx), EffectKind::Chorus(patch)) => fx.set_parameters_paced(*patch, pace),
+            (Self::Drive(fx), EffectKind::Drive(patch)) => fx.set_parameters_paced(*patch, pace),
+            (Self::Filter(fx), EffectKind::Filter(filter)) => fx.set_parameters_with_clock_paced(
+                filter.patch,
+                clock.pattern,
+                clock.position,
+                clock.bpm,
+                pace,
+            ),
+            (Self::Compressor(fx), EffectKind::Compressor(patch)) => {
+                fx.set_parameters_paced(*patch, pace);
+            }
+            (Self::Limiter(fx), EffectKind::Limiter(patch)) => {
+                fx.set_parameters_paced(*patch, pace);
+            }
             _ => {}
         }
     }
@@ -183,22 +210,35 @@ impl Insert {
         matches!(self.rest, EffectKind::Filter(_))
     }
 
-    /// Gives the kernel its settings for this moment, when they can have changed
-    /// since it last had them. `pushed` says how far modulation pushes a parameter
-    /// along its dial.
-    pub fn settle(&mut self, moment: &Moment<'_>, pushed: impl Fn(EffectParam) -> f32) {
-        let moves = !self.moved.is_empty() || self.keeps_time();
-        if !moves && self.set_at == Some(moment.bpm) {
-            return;
-        }
+    /// Builds the effect's settings for `reading` and `pushed`.
+    fn kind_for(&self, reading: &Reading<'_>, pushed: impl Fn(EffectParam) -> f32) -> EffectKind {
         let mut kind = self.rest;
         for moved in &self.moved {
             let spec = moved.param.spec();
             let pushed = pushed(moved.param);
-            if let Some(position) = moved.driven.position(&moment.reading, pushed, spec) {
+            if let Some(position) = moved.driven.position(reading, pushed, spec) {
                 kind.set_position(moved.param, position);
             }
         }
+        kind
+    }
+
+    /// Snaps the kernel's continuous parameters to `reading` before arming a fresh ramp.
+    pub fn snap(&mut self, reading: &Reading<'_>, bpm: Bpm, pushed: impl Fn(EffectParam) -> f32) {
+        let kind = self.kind_for(reading, pushed);
+        self.kernel.snap(&kind, bpm);
+        self.set_at = Some(bpm);
+    }
+
+    /// Gives the kernel its settings for this moment at `pace`, when they can have
+    /// changed since it last had them. `pushed` says how far modulation pushes a
+    /// parameter along its dial.
+    pub fn settle(&mut self, moment: &Moment<'_>, pace: Pace, pushed: impl Fn(EffectParam) -> f32) {
+        let moves = !self.moved.is_empty() || self.keeps_time();
+        if !moves && self.set_at == Some(moment.bpm) {
+            return;
+        }
+        let kind = self.kind_for(&moment.reading, pushed);
         let sound = moment.reading.sound;
         let pattern = match &kind {
             EffectKind::Filter(filter) => sound.pattern(self.id, filter),
@@ -209,7 +249,7 @@ impl Insert {
             position: moment.position,
             pattern,
         };
-        self.kernel.set(&kind, &clock);
+        self.kernel.set(&kind, &clock, pace);
         self.set_at = Some(moment.bpm);
     }
 

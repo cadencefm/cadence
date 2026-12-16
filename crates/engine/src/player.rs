@@ -1,10 +1,12 @@
 //! What plays a score: its clock, the voices of its racks and their mixing, kept
 //! together.
 
+use crate::lanes::LanePos;
 use crate::mixing::{Mixing, Playhead};
 use crate::scheduler::Scheduler;
 use crate::voices::{Block, Now, Played, Pool};
 use cadence_dsp::rate::{control_stride_mask, AUDIO_SUB_BLOCK_FRAMES};
+use cadence_dsp::smooth::Pace;
 use cadence_dsp::tempo::Bpm;
 use cadence_playback::samples::SampleBank;
 use cadence_playback::score::Score;
@@ -102,6 +104,7 @@ impl Player {
         self.until = until;
         self.bpm = tempo_at(&self.score, from);
         self.playing = true;
+        self.follow_in = None;
     }
 
     /// Stops the transport where it is. Notes that are sounding last as long as they
@@ -172,6 +175,7 @@ impl Player {
         self.clock.seek(step);
         self.next = Some(step);
         self.bpm = tempo_at(&self.score, step);
+        self.follow_in = None;
     }
 
     /// Plays what has fallen due: the notes that waited for this frame, and the next
@@ -220,12 +224,15 @@ impl Player {
             frames: self.frames,
         };
         let step_seconds = self.bpm.step_seconds();
-        let strike = |played: Played<'_>| strike(voices, mixing, &now, &played);
+        let strike = |played: Played<'_>| strike(voices, mixing, &now, &played, None);
         clock.play_step(score, step, step_seconds, self.sample_rate, strike);
     }
 
     /// Strikes the waiting notes whose frame has come.
     fn strike_due(&mut self) {
+        let ramp = self
+            .follow_in
+            .and_then(|remaining| self.read.ramp_end().map(|end| (end, remaining)));
         let Self {
             score,
             samples,
@@ -241,7 +248,7 @@ impl Player {
             frames: self.frames,
         };
         clock.play_due(score.sound(), |played| {
-            strike(voices, mixing, &now, &played);
+            strike(voices, mixing, &now, &played, ramp);
         });
     }
 
@@ -250,6 +257,25 @@ impl Player {
     fn run(&mut self) {
         let (at, follow_in) = match self.follow_in {
             Some(follow_in) => (self.read.moved(self.position(), self.bpm), follow_in),
+            None if self.playing => {
+                let left = self
+                    .clock
+                    .frames_left_in_step()
+                    .unwrap_or(NonZeroUsize::MIN);
+                let span = self.follow_every.min(left);
+                let step = self.clock.step();
+                let start_frac = self.clock.frac_after(0);
+                let end_frac = self.clock.frac_after(span.get());
+                self.read =
+                    Playhead::ramping(self.position(), step, start_frac, end_frac, span, self.bpm);
+                self.voices.follow_within_step(
+                    &self.score,
+                    self.read.lane_pos(),
+                    Pace::Ramp(span),
+                    self.bpm,
+                );
+                (self.read, span)
+            }
             None => {
                 self.read = Playhead::reading(self.position(), self.bpm);
                 self.voices.follow(&self.score, self.read.lanes(), self.bpm);
@@ -283,8 +309,14 @@ fn tempo_at(score: &Score, step: u64) -> Bpm {
 
 /// Strikes a note of the score: its voices start, and the mixing is told of it for
 /// as long as its longest tone is held.
-fn strike(voices: &mut Pool, mixing: &mut Mixing, now: &Now<'_>, played: &Played<'_>) {
-    voices.play(now, played);
+fn strike(
+    voices: &mut Pool,
+    mixing: &mut Mixing,
+    now: &Now<'_>,
+    played: &Played<'_>,
+    ramp: Option<(LanePos, NonZeroUsize)>,
+) {
+    voices.play_ramped(now, played, ramp);
     let held = played.tones.iter().map(|tone| tone.gate.as_f32());
     let steps = f64::from(held.fold(0.0, f32::max));
     let frames = (steps * now.bpm.step_seconds() * voices.rate()).round();

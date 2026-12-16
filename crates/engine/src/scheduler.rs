@@ -351,6 +351,27 @@ impl Scheduler {
         self.into >= self.length
     }
 
+    /// How many frames remain in the current step, or `None` when the next step is due.
+    pub fn frames_left_in_step(&self) -> Option<NonZeroUsize> {
+        let left = usize::try_from(self.length.saturating_sub(self.into)).unwrap_or(usize::MAX);
+        NonZeroUsize::new(left)
+    }
+
+    /// How far through the current step the clock will be after `frames` more frames,
+    /// in `0.0..=1.0`. Returns exact `1.0` when `frames` reaches or exceeds the end of
+    /// the step, and `0.0` when no step is running.
+    pub fn frac_after(&self, frames: usize) -> f32 {
+        if self.length == 0 {
+            return 0.0;
+        }
+        let end = self.into.saturating_add(frames as u64);
+        if end >= self.length {
+            1.0
+        } else {
+            (end as f64 / self.length as f64) as f32
+        }
+    }
+
     /// How many of the next `most` frames can be rendered before a waiting note
     /// starts: at least one.
     pub fn frames_before_waiting(&self, most: NonZeroUsize) -> NonZeroUsize {
@@ -566,14 +587,25 @@ mod tests {
         assert_eq!((clock.step(), clock.position(true)), (4, (4, 0.0)));
         clock.play_step(&score, 4, STEP, RATE, |_| unreachable!());
         assert!(!clock.is_step_due());
+        assert_eq!(clock.frames_left_in_step(), Some(frames(STEP_FRAMES)));
+        assert_eq!(clock.frac_after(0), 0.0);
+        assert_eq!(clock.frac_after(STEP_FRAMES / 4), 0.25);
+        assert_eq!(clock.frac_after(STEP_FRAMES), 1.0);
         clock.advance(frames(STEP_FRAMES / 4));
         assert_eq!(clock.position(true), (4, 0.25));
         assert_eq!(clock.position(false), (4, 0.0));
+        assert_eq!(
+            clock.frames_left_in_step(),
+            Some(frames(STEP_FRAMES * 3 / 4))
+        );
+        assert_eq!(clock.frac_after(0), 0.25);
+        assert_eq!(clock.frac_after(STEP_FRAMES * 3 / 4), 1.0);
         assert_eq!(
             clock.advance(frames(STEP_FRAMES)).get(),
             STEP_FRAMES * 3 / 4
         );
         assert!(clock.is_step_due());
+        assert_eq!(clock.frames_left_in_step(), None);
     }
 
     #[test]

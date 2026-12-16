@@ -864,3 +864,797 @@ fn a_step_of_a_frame_begins_on_each_frame() {
     assert_eq!(frames, 9);
     assert_eq!(player.position(), u64::MAX as f64);
 }
+
+/// A zone that outputs an exact constant stereo DC value (`1 / sqrt(2)` via equal-power
+/// center pan) from frame 0 while its note is held: a slow unipolar square LFO (`0.05 Hz`,
+/// high at `1.0` for 10 seconds) through a VCA and output at unity.
+fn constant_dc_zone() -> cadence_sound::instrument::Zone {
+    use crate::modular_voice::fixture::{build_zone, cable, module};
+    use cadence_sound::instrument::{InPort, LfoShape, ModuleKind, OutModule, VcaModule};
+    let mut zone = build_zone(
+        vec![
+            module(
+                1,
+                "Dc",
+                ModuleKind::Lfo(LfoModule {
+                    shape: LfoShape::Square,
+                    rate_hz: 0.05,
+                    bipolar: false,
+                    retrigger: true,
+                    ..LfoModule::default()
+                }),
+            ),
+            module(
+                2,
+                "Vca",
+                ModuleKind::Vca(VcaModule {
+                    gain: 1.0,
+                    bias: 1.0,
+                }),
+            ),
+            module(
+                3,
+                "Out",
+                ModuleKind::Out(OutModule {
+                    gain_db: 0.0,
+                    pan: 0.0,
+                    spread: 0.0,
+                }),
+            ),
+        ],
+        vec![
+            cable(1, 1, 2, InPort::In, 1.0),
+            cable(2, 2, 3, InPort::In, 1.0),
+        ],
+    );
+    zone.set_voice(zone.playing().voice().with_phase_reset(true));
+    zone
+}
+
+/// Long gate note on `rack` at `(slot, within)` lasting `gate` steps.
+fn write_held(
+    score: &mut Builder,
+    slot: usize,
+    rack: cadence_id::RackId,
+    within: f32,
+    pitch: i32,
+    gate: f32,
+    locks: &[cadence_playback::score::Lock],
+) {
+    use cadence_music::note::{NoteGate, Tone, Tones, Velocity};
+    use cadence_notation::note::MidiNote;
+    let tone = Tones::one(Tone {
+        pitch: MidiNote::nearest(pitch),
+        velocity: Velocity::new(1.0).expect("velocity"),
+        gate: NoteGate::new(gate).expect("gate"),
+    });
+    let start = Start::on_time(Offset::new(within).expect("within"));
+    score.play(slot, rack, None, start, tone, locks).unwrap();
+}
+
+#[test]
+fn strip_fader_pan_and_send_ramps_land_exact_with_zero_glide_lag_and_hold_never_anticipates() {
+    use cadence_dsp::gain::pan_stereo_balance;
+    use cadence_sound::mixer::RackSend;
+
+    const ROOM: cadence_id::RackId = id!(RackId(3));
+    let name = |s| MixerName::new(s).expect("name");
+    let dc_inst = Instrument::of(constant_dc_zone());
+    let send = RackSend::new(ROOM, 0.0).expect("send");
+    let room_strip = Strip::new(name("Room"), vec![], vec![], vec![], 1.0, 0.0).expect("strip");
+    let room = Rack::new(ROOM, room_strip, None, StripRef::Master, vec![]).expect("room");
+
+    // 1. Triangle Ramp on strip fader [0.0, 1.0, 0.0, 1.0]: exact peak at step boundary,
+    //    exact linearity at every follow boundary, zero GLIDE_MS lag, zero corner rounding.
+    let fader_target = MixerParam::Strip {
+        strip: StripRef::Rack(LEAD),
+        param: StripParam::Gain,
+    };
+    let along_gain = |g: f32| StripParam::Gain.spec().normalize(g);
+    let make_player =
+        |mode: ValueMode, values: [f32; 4], target: MixerParam, pan_lead: f32| -> Player {
+            let lead_strip =
+                Strip::new(name("Lead"), vec![], vec![], vec![], 1.0, pan_lead).expect("strip");
+            let l = Rack::new(
+                LEAD,
+                lead_strip,
+                Some(dc_inst.clone()),
+                StripRef::Master,
+                vec![send],
+            )
+            .expect("lead");
+            let mixer = Mixer::new(Strip::master(), vec![l, room.clone()], vec![]).expect("mixer");
+            let mut snd =
+                Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).expect("sound");
+            snd.drive_mixer(target, Moving::new(mode, values).unwrap())
+                .unwrap();
+            let mut sc = song(snd);
+            write_held(&mut sc, 0, LEAD, 0.0, 60, 4.0, &[]);
+            let mut p = player(sc.finish().expect("score"));
+            p.play(0, None);
+            p
+        };
+
+    // Baseline steady unity level from the constant DC zone (equal-power pan center = 1/sqrt(2)).
+    let dc_unity = {
+        let mut p = make_player(ValueMode::Hold, [along_gain(1.0); 4], fader_target, 0.0);
+        hear(&mut p, 128, 64)[64][0]
+    };
+    assert!((dc_unity - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+
+    // Ramp fader 0.0 -> 1.0 across step 0 (6000 frames), then 1.0 -> 0.0 across step 1.
+    let mut p_ramp = make_player(
+        ValueMode::Ramp,
+        [
+            along_gain(0.0),
+            along_gain(1.0),
+            along_gain(0.0),
+            along_gain(1.0),
+        ],
+        fader_target,
+        0.0,
+    );
+    let heard = hear(&mut p_ramp, steps(2.0), 64);
+    // At every 64-frame follow boundary within step 0, output matches the exact straight line
+    // (a 4 ms GLIDE_MS lag would lag behind by ~192 frames / >3% of full scale!).
+    for reading_frame in [64usize, 640, 3_008, 5_952, 6_000] {
+        let frac = reading_frame as f32 / 6_000.0;
+        let expected_gain = StripParam::Gain
+            .spec()
+            .denormalize(along_gain(0.0) + (along_gain(1.0) - along_gain(0.0)) * frac);
+        let actual = heard[reading_frame - 1][0];
+        let expected = dc_unity * expected_gain;
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "fader ramp at frame {reading_frame}: got {actual}, expected {expected}"
+        );
+    }
+    // Exact peak at step 0->1 boundary (frame 5999) with zero corner rounding!
+    assert!(
+        (heard[5_999][0] - dc_unity).abs() < 1e-5,
+        "peak at step boundary rounded: got {}, expected {dc_unity}",
+        heard[5_999][0]
+    );
+    // And exact trough back to 0.0 at step 1->2 boundary (frame 11999).
+    assert!(
+        heard[11_999][0].abs() < 1e-5,
+        "trough at step 1->2 boundary: got {}",
+        heard[11_999][0]
+    );
+
+    // 2. Hold fader [0.0, 1.0, 0.0, 1.0]: zero anticipation before step 1, click-free
+    //    straight ramp over one follow span (64 frames) starting at frame 6000.
+    let mut p_hold = make_player(
+        ValueMode::Hold,
+        [
+            along_gain(0.0),
+            along_gain(1.0),
+            along_gain(0.0),
+            along_gain(1.0),
+        ],
+        fader_target,
+        0.0,
+    );
+    let held = hear(&mut p_hold, steps(2.0), 64);
+    assert!(
+        held[..6_000].iter().all(|f| f[0] == 0.0),
+        "Hold lane anticipated step 1 before frame 6000"
+    );
+    // Single-sample step across the 64-frame transition is linear (~dc_unity/64), zero click!
+    let max_step = held[5_999..6_070]
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).abs())
+        .fold(0.0_f32, f32::max);
+    let expected_step = dc_unity / 64.0;
+    assert!(
+        (max_step - expected_step).abs() < 1e-4,
+        "Hold step ramp slope: got {max_step}, expected {expected_step}"
+    );
+    // Arrives exact at frame 6063 (64 frames into step 1, NOT 192+ frames of GLIDE_MS!).
+    assert!(
+        (held[6_063][0] - dc_unity).abs() < 1e-5,
+        "Hold lane at frame 6063: got {}, expected {dc_unity}",
+        held[6_063][0]
+    );
+
+    // 3. Ramp on strip pan (-1.0 -> +1.0) lands exact hard-right on frame 5999.
+    let pan_target = MixerParam::Strip {
+        strip: StripRef::Rack(LEAD),
+        param: StripParam::Pan,
+    };
+    let mut p_pan = make_player(ValueMode::Ramp, [0.0, 1.0, 0.0, 1.0], pan_target, 0.0);
+    let panned = hear(&mut p_pan, steps(1.0), 64);
+    let [end_l, end_r] = pan_stereo_balance(1.0_f32);
+    assert!(
+        (panned[5_999][0] - dc_unity * end_l).abs() < 1e-5
+            && (panned[5_999][1] - dc_unity * end_r).abs() < 1e-5,
+        "pan ramp at frame 5999: got {:?}, expected [{}, {}]",
+        panned[5_999],
+        dc_unity * end_l,
+        dc_unity * end_r
+    );
+
+    // 4. Ramp on send (0.0 -> 1.0, lead hard-left so right channel hears send alone)
+    //    lands exact at frame 5999.
+    let send_target = MixerParam::Send {
+        rack: LEAD,
+        target: ROOM,
+    };
+    let mut p_send = make_player(ValueMode::Ramp, [0.0, 1.0, 0.0, 1.0], send_target, -1.0);
+    let sent = hear(&mut p_send, steps(1.0), 64);
+    assert!(
+        (sent[5_999][1] - dc_unity).abs() < 1e-5,
+        "send ramp at frame 5999: got {}, expected {dc_unity}",
+        sent[5_999][1]
+    );
+}
+
+#[test]
+fn shaping_and_modular_and_insert_ramps_arrive_exact_with_zero_glide_lag() {
+    use cadence_dsp::level::db_to_lin;
+    use cadence_dsp::osc::Waveform;
+    use cadence_dsp::saturate::DrivePatch;
+    use cadence_sound::instrument::{
+        DriveModule, FilterModule, InPort, ModuleKind, ModuleParam, OutModule, PitchTracking,
+        VcaModule, VcoModule,
+    };
+    use cadence_sound::mixer::EffectParam;
+
+    // 1. Instrument Shaping gain ramp (0 dB -> -12 dB across step 0): exact arrival at frame 5999.
+    let dc_inst = Instrument::of(constant_dc_zone());
+    let mut snd = sound(racks_with(dc_inst.clone()), 4);
+    let along_rack_gain = |db: f32| RackParam::Gain.spec().normalize(db);
+    snd.drive(
+        LEAD,
+        InstrumentParam::Rack {
+            param: RackParam::Gain,
+        },
+        Moving::new(
+            ValueMode::Ramp,
+            [
+                along_rack_gain(0.0),
+                along_rack_gain(-12.0),
+                along_rack_gain(0.0),
+                along_rack_gain(-12.0),
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut sc = song(snd);
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[]);
+    let mut p = player(sc.finish().unwrap());
+    p.play(0, None);
+    let heard = hear(&mut p, steps(1.0), 64);
+    let dc_unity = std::f32::consts::FRAC_1_SQRT_2;
+    let expected_end = dc_unity * db_to_lin(-12.0_f32);
+    assert!(
+        (heard[5_999][0] - expected_end).abs() < 1e-4,
+        "Shaping gain ramp at frame 5999: got {}, expected {expected_end}",
+        heard[5_999][0]
+    );
+
+    // 1b. Instrument Shaping cutoff ramp (200 Hz -> 8000 Hz across step 0): arrives at
+    //     exact step boundary with zero 4 ms glide lag.
+    let saw_inst = Instrument::of({
+        use crate::modular_voice::fixture::{build_zone, cable, module};
+        let mut z = build_zone(
+            vec![
+                module(
+                    1,
+                    "Saw",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Saw,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 220.0,
+                        level: 0.8,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![cable(1, 1, 2, InPort::In, 1.0)],
+        );
+        z.set_voice(z.playing().voice().with_phase_reset(true));
+        z
+    });
+    let run_shaping_cutoff = |ramped: bool| {
+        let mut snd = sound(racks_with(saw_inst.clone()), 4);
+        let spec = RackParam::Cutoff.spec();
+        let (c0, c1) = (spec.normalize(200.0), spec.normalize(8_000.0));
+        let moving = if ramped {
+            Moving::new(ValueMode::Ramp, [c0, c1, c1, c1]).unwrap()
+        } else {
+            Moving::new(ValueMode::Hold, [c1, c1, c1, c1]).unwrap()
+        };
+        snd.drive(
+            LEAD,
+            InstrumentParam::Rack {
+                param: RackParam::Cutoff,
+            },
+            moving,
+        )
+        .unwrap();
+        let mut sc = song(snd);
+        write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[]);
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        hear(&mut p, steps(1.1), 64)
+    };
+    let sc_ramped = run_shaping_cutoff(true);
+    let sc_steady = run_shaping_cutoff(false);
+    let sc_err: f32 = sc_ramped[6_032..6_200]
+        .iter()
+        .zip(&sc_steady[6_032..6_200])
+        .map(|(a, b)| (a[0] - b[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        sc_err < 2e-3,
+        "Shaping cutoff ramp lagged past step boundary: max err {sc_err}"
+    );
+
+    // 2. ModularVoice VCA gain + VCO level + Filter cutoff + Drive mix ramps arrive exact
+    //    at step boundary without 4 ms glide lag.
+    let mod_zone = {
+        use crate::modular_voice::fixture::{build_zone, cable, module};
+        let mut z = build_zone(
+            vec![
+                module(
+                    1,
+                    "Vco",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Saw,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 220.0,
+                        level: 1.0,
+                        ..VcoModule::default()
+                    }),
+                ),
+                module(
+                    2,
+                    "Flt",
+                    ModuleKind::Filter(FilterModule {
+                        cutoff_hz: 200.0,
+                        resonance: 0.0,
+                        ..FilterModule::default()
+                    }),
+                ),
+                module(
+                    3,
+                    "Drv",
+                    ModuleKind::Drive(DriveModule {
+                        drive: 0.0,
+                        tone_hz: 18_000.0,
+                        output_db: 0.0,
+                        mix: 0.0,
+                        ..DriveModule::default()
+                    }),
+                ),
+                module(
+                    4,
+                    "Vca",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 0.2,
+                        bias: 1.0,
+                    }),
+                ),
+                module(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![
+                cable(1, 1, 2, InPort::In, 1.0),
+                cable(2, 2, 3, InPort::In, 1.0),
+                cable(3, 3, 4, InPort::In, 1.0),
+                cable(4, 4, 5, InPort::In, 1.0),
+            ],
+        );
+        z.set_voice(z.playing().voice().with_phase_reset(true));
+        z
+    };
+    let inst = Instrument::of(mod_zone);
+    let zone_id = inst.first().0;
+
+    // Ramp VCA gain 0.2 -> 1.0, Filter cutoff 200 Hz -> 8000 Hz, VCO level 0.5 -> 1.0,
+    // Drive mix 0.0 -> 1.0 across step 0, then hold steady across step 1.
+    // Compare early step 1 against a reference already at target from step 0: zero lag!
+    let run_mod = |ramped: bool| {
+        let mut snd = sound(racks_with(inst.clone()), 4);
+        let spec_cutoff = ModuleParam::Cutoff.spec();
+        let spec_vca = ModuleParam::VcaGain.spec();
+        let spec_level = ModuleParam::Level.spec();
+        let (c0, c1) = (spec_cutoff.normalize(200.0), spec_cutoff.normalize(8_000.0));
+        let (g0, g1) = (spec_vca.normalize(0.2), spec_vca.normalize(1.0));
+        let (l0, l1) = (spec_level.normalize(0.5), spec_level.normalize(1.0));
+        let vals = |a: f32, b: f32| {
+            if ramped {
+                Moving::new(ValueMode::Ramp, [a, b, b, b]).unwrap()
+            } else {
+                Moving::new(ValueMode::Hold, [b, b, b, b]).unwrap()
+            }
+        };
+        snd.drive(
+            LEAD,
+            InstrumentParam::Module {
+                zone: zone_id,
+                module: id!(ModuleId(2)),
+                param: ModuleParam::Cutoff,
+            },
+            vals(c0, c1),
+        )
+        .unwrap();
+        snd.drive(
+            LEAD,
+            InstrumentParam::Module {
+                zone: zone_id,
+                module: id!(ModuleId(4)),
+                param: ModuleParam::VcaGain,
+            },
+            vals(g0, g1),
+        )
+        .unwrap();
+        snd.drive(
+            LEAD,
+            InstrumentParam::Module {
+                zone: zone_id,
+                module: id!(ModuleId(1)),
+                param: ModuleParam::Level,
+            },
+            vals(l0, l1),
+        )
+        .unwrap();
+        snd.drive(
+            LEAD,
+            InstrumentParam::Module {
+                zone: zone_id,
+                module: id!(ModuleId(3)),
+                param: ModuleParam::Mix,
+            },
+            vals(0.0, 1.0),
+        )
+        .unwrap();
+        let mut sc = song(snd);
+        write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[]);
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        hear(&mut p, steps(1.25), 64)
+    };
+    let ramped_mod = run_mod(true);
+    let steady_mod = run_mod(false);
+    // Just 1 ms (48 frames) into step 1 — well before 4 ms GLIDE_MS would settle —
+    // the ramped modular voice already matches the settled target voice tightly!
+    let err: f32 = ramped_mod[6_048..6_300]
+        .iter()
+        .zip(&steady_mod[6_048..6_300])
+        .map(|(a, b)| (a[0] - b[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        err < 2e-3,
+        "ModularVoice ramps lagged past step boundary: max err {err}"
+    );
+
+    // 3. Mixer Insert ramps: RhythmicFilter cutoff (200 -> 10000 Hz) + Drive output_db (0 -> +6 dB)
+    //    arrive at exact step boundary with zero GLIDE_MS lag.
+    let name = |s| MixerName::new(s).expect("name");
+    let rf_dev = EffectDevice::new(
+        id!(EffectId(1)),
+        name("Filter"),
+        false,
+        EffectKind::Filter(FilterEffect {
+            patch: FilterPatch {
+                cutoff_hz: 200.0,
+                resonance: 0.0,
+                mix: 1.0,
+                ..FilterPatch::default()
+            },
+            ..FilterEffect::default()
+        }),
+    )
+    .unwrap();
+    let drv_dev = EffectDevice::new(
+        id!(EffectId(2)),
+        name("Drive"),
+        false,
+        EffectKind::Drive(DrivePatch {
+            drive: 0.0,
+            tone_hz: 18_000.0,
+            output_db: 0.0,
+            mix: 1.0,
+            ..DrivePatch::default()
+        }),
+    )
+    .unwrap();
+    let run_insert = |ramped: bool| {
+        let strip = Strip::new(
+            name("Lead"),
+            vec![rf_dev.clone(), drv_dev.clone()],
+            vec![],
+            vec![],
+            1.0,
+            0.0,
+        )
+        .unwrap();
+        let lead = Rack::new(LEAD, strip, Some(dc_inst.clone()), StripRef::Master, vec![]).unwrap();
+        let mixer = Mixer::new(Strip::master(), vec![lead], vec![]).unwrap();
+        let mut snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+        let out_spec = EffectParam::Output.spec();
+        let (o0, o1) = (out_spec.normalize(0.0), out_spec.normalize(6.0));
+        let fc_spec = EffectParam::Cutoff.spec();
+        let (f0, f1) = (fc_spec.normalize(200.0), fc_spec.normalize(10_000.0));
+        let mk = |a: f32, b: f32| {
+            if ramped {
+                Moving::new(ValueMode::Ramp, [a, b, b, b]).unwrap()
+            } else {
+                Moving::new(ValueMode::Hold, [b, b, b, b]).unwrap()
+            }
+        };
+        snd.drive_mixer(
+            MixerParam::Effect {
+                device: id!(EffectId(1)),
+                param: EffectParam::Cutoff,
+            },
+            mk(f0, f1),
+        )
+        .unwrap();
+        snd.drive_mixer(
+            MixerParam::Effect {
+                device: id!(EffectId(2)),
+                param: EffectParam::Output,
+            },
+            mk(o0, o1),
+        )
+        .unwrap();
+        let mut sc = song(snd);
+        write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[]);
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        hear(&mut p, steps(1.1), 64)
+    };
+    let ins_ramped = run_insert(true);
+    let ins_steady = run_insert(false);
+    // At frame 6016 (0.33 ms into step 1), Drive output_db + RhythmicFilter cutoff have
+    // already landed exact (zero 4 ms lag!).
+    let ins_err: f32 = ins_ramped[6_016..6_200]
+        .iter()
+        .zip(&ins_steady[6_016..6_200])
+        .map(|(a, b)| (a[0] - b[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        ins_err < 1e-3,
+        "Insert ramps lagged past step boundary: max err {ins_err}"
+    );
+}
+
+#[test]
+fn mid_interval_note_snaps_at_start_frame_and_ramps_exact_to_interval_end() {
+    use cadence_dsp::level::db_to_lin;
+
+    let dc_inst = Instrument::of(constant_dc_zone());
+    let along = |db: f32| RackParam::Gain.spec().normalize(db);
+    let make = |within: f32| {
+        let mut snd = sound(racks_with(dc_inst.clone()), 4);
+        snd.drive(
+            LEAD,
+            InstrumentParam::Rack {
+                param: RackParam::Gain,
+            },
+            Moving::new(
+                ValueMode::Ramp,
+                [along(-24.0), along(0.0), along(0.0), along(0.0)],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut sc = song(snd);
+        write_held(&mut sc, 0, LEAD, within, 60, 2.0, &[]);
+        let mut p = player(sc.finish().unwrap());
+        p.play(0, None);
+        hear(&mut p, 128, 64)
+    };
+
+    // Frame 18 is `within = 0.003` into a 6000-frame step (midway inside the first 64-frame
+    // follow interval). Its voice snaps at frame 18 and ramps over the remaining 46 frames
+    // to land exact on frame 63 — matching the note started at frame 0 from frame 63 onward!
+    let from_start = make(0.0);
+    let mid_interval = make(0.003);
+    assert_eq!(mid_interval[17][0], 0.0);
+    // First sample at frame 18 is already near v(18/6000) (not stuck at v(0) or 0).
+    let expected_18 = std::f32::consts::FRAC_1_SQRT_2
+        * db_to_lin(
+            RackParam::Gain
+                .spec()
+                .denormalize(along(-24.0) + (along(0.0) - along(-24.0)) * (18.0 / 6_000.0)),
+        );
+    assert!(
+        (mid_interval[18][0] - expected_18).abs() < 2e-3,
+        "mid-interval start at frame 18: got {}, expected {expected_18}",
+        mid_interval[18][0]
+    );
+    // By frame 63 (end of the first follow interval), mid-interval voice has arrived exact!
+    for f in 63..128 {
+        assert!(
+            (mid_interval[f][0] - from_start[f][0]).abs() < 1e-5,
+            "frame {f}: mid={} vs from_start={}",
+            mid_interval[f][0],
+            from_start[f][0]
+        );
+    }
+}
+
+#[test]
+fn mono_legato_take_over_preserves_four_ms_glide_on_stationary_params_across_follow_ticks() {
+    use cadence_dsp::level::db_to_lin;
+    use cadence_playback::score::Lock;
+    use cadence_sound::instrument::VoiceMode;
+
+    // Mono legato DC zone: step 0 locks RackParam::Gain to -24 dB, step 1 strikes an
+    // unlocked legato note (targeting 0 dB) while a stationary Hold lane also sits on
+    // RackParam::Gain at 0 dB (and another lane actively ramps RackParam::Pan).
+    let mut zone = constant_dc_zone();
+    zone.set_voice(
+        zone.playing()
+            .voice()
+            .with_voice_mode(VoiceMode::Mono)
+            .with_legato(true),
+    );
+    let inst = Instrument::of(zone);
+    let along_gain = |db: f32| RackParam::Gain.spec().normalize(db);
+
+    let mut snd = sound(racks_with(inst), 4);
+    snd.drive(
+        LEAD,
+        InstrumentParam::Rack {
+            param: RackParam::Gain,
+        },
+        Moving::new(ValueMode::Hold, [along_gain(0.0); 4]).unwrap(),
+    )
+    .unwrap();
+    snd.drive(
+        LEAD,
+        InstrumentParam::Rack {
+            param: RackParam::Pan,
+        },
+        Moving::new(ValueMode::Ramp, [0.5, 0.5, 0.5, 0.5]).unwrap(),
+    )
+    .unwrap();
+    let mut sc = song(snd);
+    let lock_low = Lock::new(
+        InstrumentParam::Rack {
+            param: RackParam::Gain,
+        }
+        .into(),
+        along_gain(-24.0),
+    );
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 2.0, &[lock_low]);
+    write_held(&mut sc, 1, LEAD, 0.0, 62, 2.0, &[]);
+
+    let mut p = player(sc.finish().unwrap());
+    p.play(0, None);
+    let heard = hear(&mut p, steps(1.2), 64);
+
+    let dc_unity = std::f32::consts::FRAC_1_SQRT_2;
+    let low = dc_unity * db_to_lin(-24.0_f32);
+    // Just before step 1, still at locked -24 dB.
+    assert!((heard[5_999][0] - low).abs() < 1e-4);
+
+    // After 64 frames (1 follow tick, 1.33 ms): if the follow tick had cut the legato glide
+    // short with Pace::Ramp(64), level would already be 100% (dc_unity). Instead it stays on
+    // the 4 ms one-pole glide (~28.3% of the way: 1 - exp(-64/192)).
+    let frac_64 = (heard[6_063][0] - low) / (dc_unity - low);
+    let expected_64 = 1.0 - (-64.0_f32 / 192.0).exp();
+    assert!(
+        (frac_64 - expected_64).abs() < 0.02,
+        "legato glide at 64 frames cut short: frac={frac_64}, expected {expected_64}"
+    );
+
+    // After 192 frames (4 ms, 3 follow ticks): reaches 1 - 1/e ~= 63.2%!
+    let frac_192 = (heard[6_191][0] - low) / (dc_unity - low);
+    let expected_192 = 1.0 - (-1.0_f32).exp();
+    assert!(
+        (frac_192 - expected_192).abs() < 0.02,
+        "legato glide at 192 frames (4 ms): frac={frac_192}, expected {expected_192}"
+    );
+}
+
+#[test]
+fn ramped_voice_modular_and_mixer_rendering_performs_no_heap_operations() {
+    use cadence_dsp::saturate::DrivePatch;
+    use cadence_sound::instrument::ModuleParam;
+    use cadence_sound::mixer::EffectParam;
+
+    let name = |s| MixerName::new(s).expect("name");
+    let rf = EffectDevice::new(
+        id!(EffectId(1)),
+        name("Filter"),
+        false,
+        EffectKind::Filter(FilterEffect::default()),
+    )
+    .unwrap();
+    let drv = EffectDevice::new(
+        id!(EffectId(2)),
+        name("Drive"),
+        false,
+        EffectKind::Drive(DrivePatch::default()),
+    )
+    .unwrap();
+    let mut zone = constant_dc_zone();
+    zone.set_voice(
+        zone.playing()
+            .voice()
+            .with_voice_mode(cadence_sound::instrument::VoiceMode::Mono)
+            .with_legato(true),
+    );
+    let inst = Instrument::of(zone);
+    let zone_id = inst.first().0;
+    let strip = Strip::new(name("Lead"), vec![rf, drv], vec![], vec![], 1.0, 0.0).unwrap();
+    let lead = Rack::new(LEAD, strip, Some(inst), StripRef::Master, vec![]).unwrap();
+    let mixer = Mixer::new(Strip::master(), vec![lead], vec![]).unwrap();
+    let mut snd = Sound::new(mixer, LiveFlags::default(), Arc::from([]), 4, Err).unwrap();
+
+    snd.drive(
+        LEAD,
+        InstrumentParam::Rack {
+            param: RackParam::Cutoff,
+        },
+        Moving::new(ValueMode::Ramp, [0.2, 0.9, 0.3, 0.8]).unwrap(),
+    )
+    .unwrap();
+    snd.drive(
+        LEAD,
+        InstrumentParam::Module {
+            zone: zone_id,
+            module: id!(ModuleId(2)),
+            param: ModuleParam::VcaGain,
+        },
+        Moving::new(ValueMode::Ramp, [0.3, 1.0, 0.4, 0.9]).unwrap(),
+    )
+    .unwrap();
+    snd.drive(
+        LEAD,
+        InstrumentParam::Cable {
+            zone: zone_id,
+            cable: id!(CableId(1)),
+        },
+        Moving::new(ValueMode::Ramp, [0.5, 1.0, 0.5, 1.0]).unwrap(),
+    )
+    .unwrap();
+    snd.drive_mixer(
+        MixerParam::Strip {
+            strip: StripRef::Rack(LEAD),
+            param: StripParam::Gain,
+        },
+        Moving::new(ValueMode::Ramp, [0.2, 1.0, 0.4, 0.8]).unwrap(),
+    )
+    .unwrap();
+    snd.drive_mixer(
+        MixerParam::Effect {
+            device: id!(EffectId(1)),
+            param: EffectParam::Cutoff,
+        },
+        Moving::new(ValueMode::Ramp, [0.1, 0.9, 0.2, 0.8]).unwrap(),
+    )
+    .unwrap();
+    snd.drive_mixer(
+        MixerParam::Effect {
+            device: id!(EffectId(2)),
+            param: EffectParam::Drive,
+        },
+        Moving::new(ValueMode::Hold, [0.1, 0.8, 0.2, 0.9]).unwrap(),
+    )
+    .unwrap();
+
+    let mut sc = song(snd);
+    write_held(&mut sc, 0, LEAD, 0.0, 60, 1.5, &[]);
+    write_held(&mut sc, 1, LEAD, 0.25, 64, 1.5, &[]);
+    write_held(&mut sc, 2, LEAD, 0.0, 67, 1.5, &[]);
+    let mut p = player(sc.finish().unwrap());
+    let mut out = [[0.0; 2]; 512];
+
+    assert_no_heap_operations(|| {
+        p.play(0, None);
+        for _ in 0..48 {
+            p.render(&mut out);
+        }
+        p.stop();
+        p.render(&mut out);
+    });
+    assert!(out.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
+}

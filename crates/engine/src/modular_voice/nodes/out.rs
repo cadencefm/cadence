@@ -10,12 +10,14 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::gain::{pan_mono_equal_power, stereo_ms_decode, stereo_ms_encode};
 use cadence_dsp::level::db_to_lin;
-use cadence_dsp::smooth::smooth_step;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_sound::instrument::OutModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct OutNode {
-    current: OutModule,
+    gain_db: Smooth<f32>,
+    pan: Smooth<f32>,
+    spread: Smooth<f32>,
     target: OutModule,
     has_cv: bool,
     cached_gain_db_bits: u32,
@@ -30,7 +32,9 @@ impl OutNode {
         let pan = f64::from(params.pan);
         let gain_db = params.gain_db;
         Self {
-            current: params,
+            gain_db: Smooth::new(gain_db),
+            pan: Smooth::new(params.pan),
+            spread: Smooth::new(params.spread),
             target: params,
             has_cv: false,
             cached_gain_db_bits: gain_db.to_bits(),
@@ -50,9 +54,20 @@ impl VoiceModule for OutNode {
     }
 
     #[inline]
+    fn sync_targets(&mut self, pace: Pace) {
+        self.gain_db.aim(self.target.gain_db, pace);
+        self.pan.aim(self.target.pan, pace);
+        self.spread.aim(self.target.spread, pace);
+    }
+
+    #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         if !ctx.taking_over {
-            self.current = self.target;
+            self.gain_db.snap(self.target.gain_db);
+            self.pan.snap(self.target.pan);
+            self.spread.snap(self.target.spread);
+        } else {
+            self.sync_targets(Pace::Glide);
         }
         self.has_cv = ctx.has_cv;
     }
@@ -60,14 +75,13 @@ impl VoiceModule for OutNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(&mut self.current.gain_db, self.target.gain_db, s32);
-        smooth_step(&mut self.current.pan, self.target.pan, s32);
-        smooth_step(&mut self.current.spread, self.target.spread, s32);
+        self.gain_db.step(s32);
+        self.pan.step(s32);
+        self.spread.step(s32);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let out_p = self.current;
         let mut sig = inputs.in_audio;
         if self.has_cv {
             sig = [sig[0] * inputs.cv_stereo[0], sig[1] * inputs.cv_stereo[1]];
@@ -75,12 +89,12 @@ impl VoiceModule for OutNode {
         if ctx.output_gate < 1.0 {
             sig = [sig[0] * ctx.output_gate, sig[1] * ctx.output_gate];
         }
-        let spread = f64::from(out_p.spread);
+        let spread = f64::from(self.spread.current());
         if spread > 0.0 {
             let [mid, side] = stereo_ms_encode(sig);
             sig = stereo_ms_decode(mid, side * (1.0 + spread));
         }
-        let gain_db = out_p.gain_db;
+        let gain_db = self.gain_db.current();
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {
             self.cached_gain_db_bits = gain_db_bits;
@@ -88,7 +102,7 @@ impl VoiceModule for OutNode {
         }
         let gain = self.cached_gain_lin * ctx.velocity;
         // The pan law holds the sum of its pan and the zone's to its range.
-        let eff_pan = f64::from(out_p.pan) + f64::from(ctx.zone_pan);
+        let eff_pan = f64::from(self.pan.current()) + f64::from(ctx.zone_pan);
         let pan_bits = eff_pan.to_bits();
         if pan_bits != self.cached_pan_bits {
             self.cached_pan_bits = pan_bits;

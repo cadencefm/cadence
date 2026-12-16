@@ -9,7 +9,7 @@ use cadence_dsp::env::HoldDecayEnv;
 use cadence_dsp::fade::FAST_RELEASE_MS;
 use cadence_dsp::pitch::semitones_to_ratio;
 use cadence_dsp::sampler_voice::SamplerCursor;
-use cadence_dsp::smooth::smooth_step;
+use cadence_dsp::smooth::{Pace, Smooth};
 use cadence_sound::instrument::{FrameControls, PitchTracking, SamplerParams};
 use cadence_sound::sample::{ModuleSampleKey, SampleData};
 
@@ -52,7 +52,9 @@ pub(in crate::modular_voice) struct SamplerNode {
     /// The fall its release takes once the note is let go.
     let_go: HoldDecayEnv,
     stopped: bool,
-    coarse_smooth: f64,
+    coarse_smooth: Smooth<f64>,
+    fine_cents: Smooth<f32>,
+    level: Smooth<f32>,
     prev_trig: f64,
     has_trig_in: bool,
     source: Source,
@@ -70,7 +72,9 @@ impl SamplerNode {
             release: Closing::OPEN,
             let_go: HoldDecayEnv::new(sample_rate, 0.0, FAST_RELEASE_MS as f32),
             stopped: false,
-            coarse_smooth: f64::from(params.coarse_semitones),
+            coarse_smooth: Smooth::new(f64::from(params.coarse_semitones)),
+            fine_cents: Smooth::new(params.fine_cents),
+            level: Smooth::new(params.level),
             prev_trig: 0.0,
             has_trig_in: false,
             source,
@@ -160,6 +164,14 @@ impl VoiceModule for SamplerNode {
     }
 
     #[inline]
+    fn sync_targets(&mut self, pace: Pace) {
+        self.coarse_smooth
+            .aim(f64::from(self.target.coarse_semitones), pace);
+        self.fine_cents.aim(self.target.fine_cents, pace);
+        self.level.aim(self.target.level, pace);
+    }
+
+    #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         self.stopped = false;
         let smp = self.target;
@@ -173,9 +185,12 @@ impl VoiceModule for SamplerNode {
             self.current.loop_end = smp.loop_end;
             self.current.loop_xfade_ms = smp.loop_xfade_ms;
             self.current.one_shot = smp.one_shot;
+            self.sync_targets(Pace::Glide);
         } else {
             self.current = smp;
-            self.coarse_smooth = f64::from(smp.coarse_semitones);
+            self.coarse_smooth.snap(f64::from(smp.coarse_semitones));
+            self.fine_cents.snap(smp.fine_cents);
+            self.level.snap(smp.level);
         }
         self.has_trig_in = ctx.has_trig_in;
         // A note that does not carry on plays the sample again from its start; its level
@@ -191,14 +206,10 @@ impl VoiceModule for SamplerNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(
-            &mut self.coarse_smooth,
-            f64::from(self.target.coarse_semitones),
-            s64,
-        );
+        self.coarse_smooth.step(s64);
         self.current.coarse_semitones = self.target.coarse_semitones;
-        smooth_step(&mut self.current.fine_cents, self.target.fine_cents, s32);
-        smooth_step(&mut self.current.level, self.target.level, s32);
+        self.current.fine_cents = self.fine_cents.step(s32);
+        self.current.level = self.level.step(s32);
     }
 
     #[inline]
@@ -238,7 +249,7 @@ impl VoiceModule for SamplerNode {
             fixed_hz: 0.0,
             note_pitch: ctx.note_pitch,
             rack_tune: ctx.rack_tune,
-            tune_semitones: self.coarse_smooth,
+            tune_semitones: self.coarse_smooth.current(),
             fine_cents: smp.fine_cents,
             pitch_cv: inputs.pitch_cv,
         });

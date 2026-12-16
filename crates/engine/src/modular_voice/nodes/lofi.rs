@@ -3,12 +3,13 @@
 use super::{NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceModule};
 use cadence_dsp::lofi::{LoFiProcessor, LOFI_MAX_RATE_HZ, LOFI_MIN_RATE_HZ};
 use cadence_dsp::resonator::ModalResonator;
-use cadence_dsp::smooth::{smooth_step, LogSmoother};
+use cadence_dsp::smooth::{LogSmoother, Pace, Smooth};
 use cadence_sound::instrument::LoFiModule;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LoFiNode {
-    current: LoFiModule,
+    bits: Smooth<f32>,
+    mix: Smooth<f32>,
     target: LoFiModule,
     proc: LoFiProcessor,
     rate: LogSmoother,
@@ -18,7 +19,8 @@ impl LoFiNode {
     #[inline]
     pub(super) fn new(params: LoFiModule, sample_rate: f64) -> Self {
         Self {
-            current: params,
+            bits: Smooth::new(params.bits),
+            mix: Smooth::new(params.mix),
             target: params,
             proc: LoFiProcessor::new(sample_rate),
             rate: LogSmoother::new_clamped(
@@ -39,19 +41,21 @@ impl VoiceModule for LoFiNode {
     }
 
     #[inline]
-    fn sync_target_logs(&mut self) {
-        self.rate.set_target(f64::from(self.target.rate_hz));
+    fn sync_targets(&mut self, pace: Pace) {
+        self.bits.aim(self.target.bits, pace);
+        self.mix.aim(self.target.mix, pace);
+        self.rate.aim(f64::from(self.target.rate_hz), pace);
     }
 
     #[inline]
     fn on_trigger(&mut self, ctx: &TriggerCtx, _state: &mut TriggerState<'_>) {
         let lofi = self.target;
         if ctx.taking_over {
-            self.rate.set_target(f64::from(lofi.rate_hz));
+            self.sync_targets(Pace::Glide);
             return;
         }
-        self.current = lofi;
-
+        self.bits.snap(lofi.bits);
+        self.mix.snap(lofi.mix);
         self.proc = LoFiProcessor::new(ctx.sample_rate);
         self.rate = LogSmoother::new_clamped(
             f64::from(lofi.rate_hz),
@@ -63,19 +67,18 @@ impl VoiceModule for LoFiNode {
     #[inline]
     fn smooth_step(&mut self, s64: f64) {
         let s32 = s64 as f32;
-        smooth_step(&mut self.current.bits, self.target.bits, s32);
-        smooth_step(&mut self.current.mix, self.target.mix, s32);
-        self.current.rate_hz = self.rate.step(s64) as f32;
+        self.bits.step(s32);
+        self.mix.step(s32);
+        self.rate.step(s64);
     }
 
     #[inline]
     fn process(&mut self, inputs: &NodeInputs, _ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
-        let lofi = self.current;
         self.proc.process_stereo(
             inputs.in_audio,
-            lofi.bits,
+            self.bits.current(),
             self.rate.current() as f32,
-            lofi.mix,
+            self.mix.current(),
         )
     }
 
