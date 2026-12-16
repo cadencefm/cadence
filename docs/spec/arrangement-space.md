@@ -89,7 +89,7 @@ The distinction matters during a rest. A material query can establish that no no
 - Any consumer may point at any type-compatible node, including a node inside another lane's chain. Views display each node's live incoming pointer count (`Project::pointer_counts`).
 - Pointers are counted across placements (on Song, Section, and Instance sheets), lane launch slots (`Lane.launch`), other nodes (`Apply::{main, side}` and `Variation::base`), conductor harmony (Song, Section, and Instance), global modulations (`Modulation.node`), rhythmic filter envelopes (`FilterPatch.env_node_id`), and cycle launch boundaries (`Boundary::Cycle { node }`).
 - **Lifecycle and visibility follow pointer count and name:**
-  - **0 pointers:** Unnamed nodes with zero incoming pointers are garbage-collected automatically to a fixed point at transaction commit (`Project::gc_unnamed_nodes`). Named nodes with zero pointers stay in the Bank marked unused until deleted or reused.
+  - **0 pointers:** Unnamed nodes with zero incoming pointers are garbage-collected automatically to a fixed point on every transaction except gain and pan writes (`Project::gc_unnamed_nodes`). Gain and pan writes leave unplaced phrases available to active and queued launches. Named nodes with zero pointers stay in the Bank marked unused until deleted or reused.
   - **1 pointer, unnamed (`Project::is_inline_node`):** Renders inline inside its single consumer (the placement's chain or parent transform) and stays out of the Bank and top-level Composition Graph columns while remaining directly addressable by `Id`.
   - **2 or more pointers, or named:** Appears as a first-class card in the Bank and Composition Graph with its live pointer count. A node cannot be deleted while anything points at it.
 

@@ -15,6 +15,22 @@ use crate::score::ScoreWindow;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
+impl Edit {
+    /// Terminal output controls never change which material is referenced.
+    pub(crate) fn strip_only(edits: &[Self]) -> bool {
+        !edits.is_empty()
+            && edits.iter().all(|edit| {
+                matches!(
+                    edit,
+                    Self::SetParam {
+                        address: ParamRef::Out { .. },
+                        ..
+                    }
+                )
+            })
+    }
+}
+
 impl Project {
     fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamRef) -> bool) {
         self.modulations.retain(|m| !remove_addr(m.target));
@@ -247,13 +263,17 @@ impl Project {
             }
             candidate.mutate(edit)?;
         }
-        let collected = candidate.gc_unnamed_nodes_collecting();
-        if !collected.is_empty() {
-            let dead: HashSet<Id> = collected.into_iter().collect();
-            candidate.prune_address_refs(
-                |addr| matches!(addr, ParamRef::Node { node, .. } if dead.contains(&node)),
-            );
-            needs_macro_prune = true;
+        // An unnamed phrase can be playing or queued by value without a
+        // placement. A change of level or pan cannot end its lifetime.
+        if !Edit::strip_only(edits) {
+            let collected = candidate.gc_unnamed_nodes_collecting();
+            if !collected.is_empty() {
+                let dead: HashSet<Id> = collected.into_iter().collect();
+                candidate.prune_address_refs(
+                    |addr| matches!(addr, ParamRef::Node { node, .. } if dead.contains(&node)),
+                );
+                needs_macro_prune = true;
+            }
         }
         if needs_rack_check {
             for rack in &candidate.racks {
@@ -1418,24 +1438,13 @@ impl Project {
         }
         match address {
             ParamRef::Out { rack, param } => {
+                self.param_spec(address)
+                    .context("Rack is missing")?
+                    .validate_native(value)?;
                 let out = self.rack_out_mut(rack).context("Rack is missing")?;
                 match param {
-                    OutParam::Gain => {
-                        ensure!(
-                            value.is_finite()
-                                && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                            "Out gain must be within 0..={}",
-                            crate::dsp::MAX_CHANNEL_GAIN
-                        );
-                        out.gain = value;
-                    }
-                    OutParam::Pan => {
-                        ensure!(
-                            value.is_finite() && (-1.0..=1.0).contains(&value),
-                            "Out pan must be within -1..=1"
-                        );
-                        out.pan = value;
-                    }
+                    OutParam::Gain => out.gain = value,
+                    OutParam::Pan => out.pan = value,
                 }
             }
             ParamRef::Send { rack, target } => {

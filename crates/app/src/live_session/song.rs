@@ -4,11 +4,10 @@ use super::LiveSession;
 use crate::{Document, HostIo};
 use anyhow::{ensure, Result};
 use cadence_core::live::{Change, Landed, Performance};
-use cadence_core::material::{Boundary, Edit, EditTiming, LiveFlags, Project};
+use cadence_core::material::{Boundary, Edit, LiveFlags, Project};
 use cadence_core::params::ParamRef;
 use cadence_core::score::ScoreWindow;
 use cadence_core::timeline::Segment;
-use std::sync::Arc;
 
 /// One normalized performance change, optionally accompanying an authored edit.
 pub(crate) struct Ride {
@@ -200,36 +199,8 @@ impl LiveSession {
         let mut performance = self.perf.clone();
         let mut flags = doc.flags().clone();
         next.prune_flags(&mut flags);
-        let mut landed = if doc.project().timeline_compatible(next) {
-            let boundary = requested.unwrap_or(match next.timing.edits {
-                EditTiming::Now => Boundary::Now,
-                EditTiming::Launch => next.timing.launch,
-            });
-            let at = performance.boundary(next, boundary)?;
-            performance.enqueue(
-                at,
-                Change::Song {
-                    project: Arc::new(next.clone()),
-                    edits: Some(edits.into()),
-                },
-                label.to_owned(),
-            );
-            performance.land_due()
-        } else {
-            let mut landed = performance.land_all();
-            performance.reset_heard(next, &flags);
-            if !edits.is_empty() {
-                landed.push(Landed {
-                    at: performance.next_step,
-                    change: Change::Song {
-                        project: performance.heard_snapshot(),
-                        edits: Some(edits.into()),
-                    },
-                    label: label.to_owned(),
-                });
-            }
-            landed
-        };
+        let mut landed =
+            performance.apply_song(doc.project(), next, &flags, edits, requested, label)?;
         apply_rides(&mut performance, next, rides, &mut landed)?;
         self.prepare_playback(doc, next, &flags, performance, landed)
     }

@@ -6,6 +6,7 @@
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
 mod notes;
+mod strip;
 
 pub(crate) use notes::Window;
 use notes::WindowNotes;
@@ -125,10 +126,14 @@ impl PerformanceState {
         match change {
             Change::Timeline { segment } => self.timeline = Some(*segment),
             Change::Song { project, .. } => {
+                // A live control may already address a lane scheduled for a
+                // later boundary. Retire it only when this change removes it.
+                self.live_values.retain(|(target, _)| {
+                    project.validate_address(*target).is_ok()
+                        || self.project.validate_address(*target).is_err()
+                });
                 self.project = Arc::clone(project);
                 self.active.retain(|a| self.project.override_valid(a));
-                self.live_values
-                    .retain(|(target, _)| self.project.validate_address(*target).is_ok());
                 if let Some(seg) = &mut self.timeline {
                     seg.end = self.project.end;
                 }

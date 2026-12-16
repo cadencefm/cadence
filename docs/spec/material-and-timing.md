@@ -96,7 +96,7 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 
 ## 2. Node Algebra & Stateless Evaluation
 
-Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(NodeType, period: u64)` signature across 4 output types (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`), rejecting cycles, type mismatches, non-positive periods, and depth `>= MAX_DEPTH`. Unnamed 0-pointer nodes are garbage-collected to a fixed point on transaction commit; unnamed 1-pointer nodes render inline inside their consumer.
+Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(NodeType, period: u64)` signature across 4 output types (`Notes`, `Rhythm`, `Values(Degrees)`, `Values(Normalized)`), rejecting cycles, type mismatches, non-positive periods, and depth `>= MAX_DEPTH`. Unnamed 0-pointer nodes are garbage-collected to a fixed point on every transaction except gain and pan writes; unnamed 1-pointer nodes render inline inside their consumer.
 
 ### 2.1 Generators & Variations (6)
 
@@ -180,6 +180,8 @@ Both full song compilation and sliding-ring live compilation emit one flat, zero
 - **`mod_lanes` & `provenance`:** Sparse normalized automation lanes obeying the **Value Rule** (unmodulated parameters emit no lane and read native values directly), plus event provenance for inspection.
 
 The score owns one immutable set of hits, step ranges, locks, required Racks and origins. A mix change can share those notes while rebuilding the sound, automation and tempo. Arrangement edits, previews and same-project history use the same compatibility check. Live playback retains at most one evaluated segment. A new ring position, timeline, launch, lane mute or solo, or score control needs a fresh evaluation. Auditions and windows spanning multiple revisions always evaluate in full.
+
+Gain and pan apply immediately to the heard mix and each queued song revision. A fader move leaves the scheduled steps of launches, releases, lane flags and arrangement jumps intact. A take must reproduce both the move and the subsequent transitions at their original steps.
 
 The score stores each sampler marker in its native or normalized units. A frame lane distinguishes a written value from a pin in frames and a live, curve or Macro value in normalized units. Resolve the full crop and loop at trigger time against the decoded buffer. The same resolution supplies the Sound Rack readouts. A missing sample has no frame scale.
 
