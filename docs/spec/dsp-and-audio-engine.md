@@ -1,5 +1,7 @@
 # Pure DSP Library, Unified Rack Engine & Real-Time Audio Contract
 
+Aim for production-grade sound. Choose musical and measurable targets first, then assess the full processor in context, including quiet passages, rapid modulation and parallel routing. See [regression testing and quality assessment](../verification.md#regression-testing-and-quality-assessment).
+
 This specification defines Cadence's pure DSP library (`cadence-core::dsp`), the **Unified Rack-as-Channel** audio architecture (voice zones, modular voice graphs, rack-level stereo processors/modulators, terminal `Out` strips, acyclic Rack DAG routing, and chained Plugin Delay Compensation), the unclipped 32-bit float signal chain, pan and fader headroom laws, and the lock-free real-time execution contract (`cadence-engine`).
 
 > **Target design.** See the [user guide](../guide/04-mixing-fx-and-routing.md) for available workflows.
@@ -21,7 +23,7 @@ All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, 
 | `env` | `AdsrState`, `HoldDecayEnv`, `ModularEnv` (pre-delay + multi-burst), `RhythmicEnv` | Analytical ADSR / modular envelope curve evaluators |
 | `biquad` | `StereoBiquad`, `Eq`, `TptOnePoleLpf`, `TptOnePoleHpf`, `DcBlocker` | RBJ filter coefficients and exact `eq_response_db` frequency response |
 | `filter` | `Svf`, `AcidLadder`, `RhythmicFilter` | Complex transfer functions (`svf_transfer`, `acid_ladder_transfer`, `one_pole_lpf_transfer`, parallel dry/wet `filter_mix_magnitude_db`), Acid accent & decay laws |
-| `saturate` | `Drive` (`Tape`/`HardClip`/`Fold`, 2× elliptic polyphase allpass halfband oversampling + dry phase alignment) | Waveshaper transfer curves, `soft_knee_guard`, `voice_guard` (`C¹` transparent inside `[-4, 4]`, bounded inside `(-8, 8)`) |
+| `saturate` | `Drive` (`Tape`/`HardClip`/`Fold`, 4× oversampling on the driven component, direct dry input) | Waveshaper transfer curves, `soft_knee_guard`, `voice_guard` (`C¹` transparent inside `[-4, 4]`, bounded inside `(-8, 8)`) |
 | `lofi` | `LoFiProcessor` (continuous mid-tread bit quantizer + phase-accumulating ZOH decimator with `quiet()` tail state) | Quantizer transfer curve (`2..24` bits, `500..48k Hz`) |
 | `resonator` | `ModalResonator` (sample-rate-invariant stereo 32-mode complex damped phasor bank: `String`/`Bar`/`Membrane`/`Plate`) | Analytical mode descriptors & RT60 decay bounds (`15..8_000 ms`) |
 | `sampler_voice` | `SamplerCursor`, `SamplerRegion` (4-point Catmull-Rom cubic Hermite stereo playback with crossfaded `Forward`/`PingPong` loops) | Cubic Hermite stereo interpolation |
@@ -49,20 +51,22 @@ Every module supports per-module `bypassed: bool` (click-free bypass crossfade),
 | :--- | :--- | :--- |
 | **Voice Sources** | `Vco`, `Sampler`, `Noise` | PolyBLEP/PolyBLAMP 7-voice unison + 2× through-zero FM; 4-point Catmull-Rom stereo sampler with RIFF `smpl`/`inst`/`cue` metadata and `TrigIn`; White/Pink filtered noise. |
 | **Modulators** | `Env`, `Lfo` | `Adsr`/`HoldDecay` with pre-delay and 1..=8 multi-bursts (native clap/flam contours) + Acid accent decay; free-Hz or tempo-synced 5-shape LFO. |
-| **Modular Processors & Utility** | `Filter`, `Drive`, `LoFi`, `Resonator`, `Vca`, `Out` | 5-mode ZDF/Acid filter; 2× oversampled 3-mode Drive; bit/rate LoFi; 32-mode physical ModalResonator; 4-quadrant VCA / RingMod; mandatory terminal `Out` with DC blocker and `voice_guard`. |
+| **Modular Processors & Utility** | `Filter`, `Drive`, `LoFi`, `Resonator`, `Vca`, `Out` | 5-mode ZDF/Acid filter; 4× oversampled 3-mode Drive; bit/rate LoFi; 32-mode physical ModalResonator; 4-quadrant VCA / RingMod; mandatory terminal `Out` with DC blocker and `voice_guard`. |
 | **Studio Stereo Processors (`StereoEffect`)** | `Eq`, `Filter` (rhythmic), `Compressor`, `Limiter`, `Drive`, `Chorus`, `Delay`, `Reverb` | Zero-alloc stereo rack-chain processors implementing one cohesive `StereoEffect` trait (`process_block`, `process_block_with_gr`, `reset`, `is_quiet`, `advance_silent_frames`) with click-free `BypassFader` and smooth parameter transitions. |
 
 Sampler crop and loop controls are evaluated together when a note starts. Written bounds, native frame pins and normalized automation remain distinct in the compiled score. Resolve them against the decoded sample length before applying note locks. A cell with no override leaves the written marker intact. Passing through an unpinned bar must preserve both the original crop and its end-of-file sentinel.
 
 A repeated live attack on the same pitch retargets matching mono zones without restarting their legato envelopes. Retire the previous layers when a velocity or key split excludes them. This transition uses the same bounded matching pass as the trigger.
 
-### Drive transparency
+#### Drive quality targets
 
-The voice module and stereo insert share one Drive circuit. At zero effective Drive with unity output, at zero Mix, or in bypass, the settled output is the current input frame. This includes stereo transients and values above unity. Drive reports zero fixed latency. At zero Drive the wet output trim still participates according to Mix. The voice uses the sum of its Drive control and incoming CV.
+Drive controls nonlinear coloration. Mix blends the original frame with the wet result. Output trims only the wet signal. Tone shapes the driven component and has a fully open setting. Suppress DC generated by the effect without high-passing the clean signal. The insert and voice share these rules, including when CV moves the effective Drive through zero.
 
-Only the active circuit uses the oversampler, phase-matched parallel path, DC removal and Tone filter. Entering and leaving that circuit uses the bypass fade time. Automation starts the fade on the control change, including during silent blocks. After the fade to neutral the circuit releases its stored audio. Re-engaging it cannot replay a previous transient.
+- **Regression testing.** At unity trim, zero Drive, zero Mix and bypass each preserve the corresponding dry input exactly after settling. Check asymmetric stereo impulses, silence and signals above unity. Drive adds no fixed latency. Compare continuous processing with skipped silence. Preserve timing, determinism and real-time safety.
+- **Quality assessment.** Probe every mode at 44.1, 48, 96 and 192 kHz with a sine of peak amplitude 0.125. At 0.1% Drive fully wet and at 0.1% Mix with 35% Drive, keep gain within 0.1 dB and phase within 1° of dry from 20 Hz through 16 kHz at the probe frequencies. A separate equal-level dry branch must sum within 0.1 dB of unity. As either control tends to zero, the error must tend to zero too. Check intermediate settings for cancellation and sweep controls in both directions.
+- **Character and integrity.** Keep Tape saturation, Hard Clip odd harmonics and Fold reversals distinct. Measure alias suppression against direct waveshaping with Tone open. On a 3.7 kHz sine at 48 kHz keep the ninth-order Tape alias below 15% and the eleventh-order Fold alias below 45% of the direct result. Keep the settled DC magnitude below 0.002 on the asymmetric sine test. Listen for bass weight, clear attacks and high-frequency harshness on isolated and layered sounds. Recalibrate affected instruments before regenerating them.
 
-For any effect claiming transparency, compare an asymmetric stereo impulse and the following silence with the input shifted by exactly the declared latency. Repeat after active processing and check that skipped silence and processed silence wake to the same response.
+The transfer splits into a direct term and a driven curve. A causal four-phase reconstruction filter processes the curve. Its phase is frequency-dependent. Check intermediate mixes up to 18 kHz against the quieter branch to catch cancellation deeper than 6 dB. Tone uses a single pole on the driven term. Its top octave opens continuously to unity at 18 kHz. The offset estimate follows the audible weight of the driven term, with an 8 Hz corner at full strength. Mode changes start from the current blend, including interrupted fades.
 
 ### 2.2 Ports, Bipolar Cables & Deterministic DAG Compilation
 - Every `PatchCable { id, from_module, to_module, to_port, amount }` carries a first-class automatable bipolar attenuverter depth typed to the target port (`In` audio, `PitchCv` semitones, `FmIn` linear FM, `PwCv` pulse width, `TrigIn` gate, `Cv` octaves/depth).

@@ -1,21 +1,24 @@
 //! Continuous zero-pop saturation waveshapers, voice safety guard, and Cadence's
 //! multi-mode `Drive` insert processor (`Tape` / `HardClip` / `Fold`, with zero-alloc
-//! 2× oversampling across all three modes).
+//! 4× oversampling of the driven component).
 //!
 //! All waveshapers satisfy exact identity `f(x, 0.0) == x` with smooth continuity
 //! across `drive ∈ [0.0, 1.0]` for click-free drive automation from zero.
 
 mod circuit;
 use crate::dsp::math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64,
-    flush_denormal_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, NYQUIST_SAFE_RATIO,
+    control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64, flush_denormal_f64,
+    mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
+    sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep, LogSmoother, Smoother,
 };
 use crate::mixer::{DriveMode, DrivePatch};
 use circuit::{DriveCircuit, DriveFrame};
 mod voice;
 pub use voice::VoiceDrive;
+
+/// The Drive and Mix controls share a short time constant. This also
+/// bounds the time to return to the dry endpoint after automation.
+const DRIVE_SMOOTH_MS: f32 = 2.0;
 
 /// Minimum post-shaper tone low-pass cutoff in Hz shared by `Drive` and `DriveModule`.
 pub const DRIVE_MIN_TONE_HZ: f32 = 600.0;
@@ -96,183 +99,144 @@ pub fn soft_clip_drive(x: f32, drive: f32) -> f32 {
     soft_clip_drive_f64(f64::from(x), f64::from(drive)) as f32
 }
 
-/// Precomputed parameter-only waveshaper coefficients shared by [`drive_shape_mode_asym_f64`],
-/// [`shape_drive_oversampled_2x_coeffs`], [`Drive`], and [`VoiceDrive`].
-///
-/// Computing `exp`, `powf`, `tanh(k)`, `tanh(bias)`, and `sin(bias)` once per parameter update
-/// eliminates 4× redundant transcendental work per oversampled stereo frame while keeping the
-/// waveshaper transfer function strictly identical.
+/// Split the transfer into a direct component and a driven curve. Only
+/// the latter is oversampled and filtered. Both the visualizer and audio
+/// path use the same proportion and gain compensation.
 #[derive(Clone, Copy, Debug)]
 pub struct DriveShaperCoeffs {
-    mode: DriveMode,
-    bypass: bool,
-    linear_only: bool,
-    has_asym: bool,
-    k: f64,
-    bias: f64,
-    bias_offset: f64,
-    scale: f64,
-    w: f64,
-    quad: f64,
-    ceil_pos: f64,
-    ceil_neg: f64,
+    weight: f64,
+    curve: Curve,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Curve {
+    Linear(f64),
+    Tape {
+        k: f64,
+        bias: f64,
+        offset: f64,
+        scale: f64,
+        direct: f64,
+    },
+    HardClip {
+        k: f64,
+        scale: f64,
+        quad: f64,
+        skew: f64,
+    },
+    Fold {
+        k: f64,
+        bias: f64,
+        offset: f64,
+        scale: f64,
+    },
 }
 
 impl DriveShaperCoeffs {
-    pub const BYPASS: Self = Self {
-        mode: DriveMode::Tape,
-        bypass: true,
-        linear_only: false,
-        has_asym: false,
-        k: 0.0,
-        bias: 0.0,
-        bias_offset: 0.0,
-        scale: 1.0,
-        w: 0.0,
-        quad: 0.0,
-        ceil_pos: 1.0,
-        ceil_neg: 1.0,
+    const BYPASS: Self = Self {
+        weight: 0.0,
+        curve: Curve::Linear(1.0),
     };
 
     #[inline]
     pub fn new(drive: f64, asymmetry: f64, mode: DriveMode) -> Self {
         let d = sanitize_sample_f64(drive).clamp(0.0, 1.0);
-        if d <= 0.0 {
+        if d == 0.0 {
             return Self::BYPASS;
         }
         let a = sanitize_sample_f64(asymmetry).clamp(-1.0, 1.0);
         let d2 = d * d;
-        let has_asym = a != 0.0;
-        let env_a = if has_asym {
-            1.0 - (-5.0 * d).exp()
-        } else {
-            0.0
-        };
-        match mode {
+        let env = -(-5.0 * d).exp_m1();
+        let skew = a * env;
+        let (weight, curve) = match mode {
             DriveMode::Tape => {
                 let k = d * 1.5 + d2 * 12.5;
-                let bias = 0.08 * d2 + 0.70 * a * env_a;
+                let bias = 0.08 * d2 + 0.70 * skew;
                 let comp = (1.0 + k).powf(-0.18);
-                if k < 1e-4 {
-                    Self {
-                        mode,
-                        bypass: false,
-                        linear_only: true,
-                        has_asym,
+                // Solve f(x) = (1-w)x + w·curve(x) for the compensated
+                // tape transfer. exp_m1 preserves precision near the origin.
+                let w = -(-k).exp_m1();
+                let curve = if k < 1e-4 {
+                    Curve::Linear(1.0 + (comp - 1.0) / w)
+                } else {
+                    Curve::Tape {
                         k,
                         bias,
-                        bias_offset: 0.0,
-                        scale: comp,
-                        w: 0.0,
-                        quad: 0.0,
-                        ceil_pos: 1.0,
-                        ceil_neg: 1.0,
+                        offset: bias.tanh(),
+                        scale: comp / (w * k.tanh()),
+                        direct: 1.0 - 1.0 / w,
                     }
-                } else {
-                    Self {
-                        mode,
-                        bypass: false,
-                        linear_only: false,
-                        has_asym,
-                        k,
-                        bias,
-                        bias_offset: bias.tanh(),
-                        scale: comp / k.tanh(),
-                        w: 0.0,
-                        quad: 0.0,
-                        ceil_pos: 1.0,
-                        ceil_neg: 1.0,
-                    }
-                }
-            }
-            DriveMode::HardClip => {
-                let k = 1.0 + d * 2.5 + d2 * 16.0 + d2 * d * 45.0;
-                let w = 1.0 - (-30.0 * d2).exp();
-                let comp = k.powf(-0.15);
-                Self {
-                    mode,
-                    bypass: false,
-                    linear_only: false,
-                    has_asym,
-                    k,
-                    bias: 0.0,
-                    bias_offset: 0.0,
-                    scale: comp * w,
-                    w,
-                    quad: 0.24 * a * env_a,
-                    ceil_pos: 1.0 - 0.30 * a * env_a,
-                    ceil_neg: 1.0 + 0.30 * a * env_a,
-                }
-            }
-            DriveMode::Fold => {
-                let k = 1.0 + d * 2.5 + d2 * 14.0;
-                let w = 1.0 - (-30.0 * d2).exp();
-                let env_5d = if has_asym {
-                    env_a
-                } else {
-                    1.0 - (-5.0 * d).exp()
                 };
-                let fold_scale = 1.0 / (1.0 + 0.5 * env_5d);
-                let bias = 0.55 * a * env_a;
-                Self {
-                    mode,
-                    bypass: false,
-                    linear_only: false,
-                    has_asym,
-                    k,
-                    bias,
-                    bias_offset: bias.sin(),
-                    scale: fold_scale * w,
-                    w,
-                    quad: 0.0,
-                    ceil_pos: 1.0,
-                    ceil_neg: 1.0,
-                }
+                (w, curve)
             }
-        }
-    }
-
-    #[inline]
-    pub const fn is_bypass(self) -> bool {
-        self.bypass
+            DriveMode::HardClip | DriveMode::Fold => {
+                let w = -(-30.0 * d2).exp_m1();
+                let curve = if mode == DriveMode::HardClip {
+                    let k = 1.0 + d * 2.5 + d2 * 16.0 + d2 * d * 45.0;
+                    Curve::HardClip {
+                        k,
+                        scale: k.powf(-0.15),
+                        quad: 0.24 * skew,
+                        skew: 0.30 * skew,
+                    }
+                } else {
+                    let bias = 0.55 * skew;
+                    Curve::Fold {
+                        k: 1.0 + d * 2.5 + d2 * 14.0,
+                        bias,
+                        offset: bias.sin(),
+                        scale: 1.0 / (1.0 + 0.5 * env),
+                    }
+                };
+                (w, curve)
+            }
+        };
+        Self { weight, curve }
     }
 
     #[inline]
     pub fn shape(self, x: f64) -> f64 {
         let x = sanitize_sample_f64(x);
-        if self.bypass {
-            return x;
-        }
-        match self.mode {
-            DriveMode::Tape => {
-                if self.linear_only {
-                    return x * self.scale;
-                }
-                ((self.k * x + self.bias).tanh() - self.bias_offset) * self.scale
-            }
-            DriveMode::HardClip => {
-                let u = self.k * x;
-                let u_asym = if !self.has_asym {
+        x * (1.0 - self.weight) + self.driven(x) * self.weight
+    }
+
+    #[inline]
+    fn driven(self, x: f64) -> f64 {
+        match self.curve {
+            Curve::Linear(gain) => x * gain,
+            Curve::Tape {
+                k,
+                bias,
+                offset,
+                scale,
+                direct,
+            } => x * direct + ((k * x + bias).tanh() - offset) * scale,
+            Curve::HardClip {
+                k,
+                scale,
+                quad,
+                skew,
+            } => {
+                let u = k * x;
+                let biased = if quad == 0.0 {
                     u
                 } else {
-                    u + self.quad * (u * u) / (1.0 + 0.5 * u.abs())
+                    u + quad * (u * u) / (1.0 + 0.5 * u.abs())
                 };
-                let ceil = if !self.has_asym {
-                    1.0
-                } else if u_asym >= 0.0 {
-                    self.ceil_pos
+                let ceil = if biased >= 0.0 {
+                    1.0 - skew
                 } else {
-                    self.ceil_neg
+                    1.0 + skew
                 };
                 let knee = 0.96 * ceil;
-                let span = (ceil - knee).max(1e-6);
-                let clipped = soft_knee_guard_f64(u_asym, knee, span);
-                x * (1.0 - self.w) + clipped * self.scale
+                soft_knee_guard_f64(biased, knee, ceil - knee) * scale
             }
-            DriveMode::Fold => {
-                let folded = (self.k * x + self.bias).sin() - self.bias_offset;
-                x * (1.0 - self.w) + folded * self.scale
-            }
+            Curve::Fold {
+                k,
+                bias,
+                offset,
+                scale,
+            } => ((k * x + bias).sin() - offset) * scale,
         }
     }
 }
@@ -383,7 +347,7 @@ pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let x = sanitize_sample(x);
     let def = DrivePatch::default();
     let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-    let active = patch.uses_drive_circuit(0.0);
+    let active = patch.driven();
     let shaped = if active {
         drive_shape_mode_asym(x, patch.drive, patch.asymmetry, patch.mode)
     } else {
@@ -515,93 +479,10 @@ impl Halfband2x {
     }
 }
 
-/// Zero-allocation stereo phase-alignment allpass matching the passband phase of
-/// [`Halfband2x`] (`A0(z)²`) with exact unity magnitude (`0.000 dB`) at every frequency.
-///
-/// Running parallel dry signals through `Halfband2xDryAlign` eliminates comb notches
-/// when blending un-shaped dry audio with 2× oversampled wet audio in [`Drive`] and
-/// [`VoiceDrive`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Halfband2xDryAlign {
-    stage1: [[f64; 2]; 2],
-    stage2: [[f64; 2]; 2],
-}
-
-impl Halfband2xDryAlign {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Process one stereo frame through two cascaded `HALFBAND_A0` allpass stages (`A0(z)²`).
-    #[inline]
-    pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
-        let x0 = sanitize_sample_f64(input[0]);
-        let x1 = sanitize_sample_f64(input[1]);
-        let mid0 = Halfband2x::cascade(&mut self.stage1[0], &HALFBAND_A0, x0);
-        let mid1 = Halfband2x::cascade(&mut self.stage1[1], &HALFBAND_A0, x1);
-        [
-            Halfband2x::cascade(&mut self.stage2[0], &HALFBAND_A0, mid0),
-            Halfband2x::cascade(&mut self.stage2[1], &HALFBAND_A0, mid1),
-        ]
-    }
-
-    /// True once all internal allpass states have decayed below the silence floor.
-    #[inline]
-    pub fn quiet(&self) -> bool {
-        const EPS: f64 = 1e-10;
-        self.stage1
-            .iter()
-            .chain(self.stage2.iter())
-            .flatten()
-            .all(|v| v.abs() < EPS)
-    }
-}
-
-/// Zero-alloc 2× oversampled stereo drive shaper using precomputed [`DriveShaperCoeffs`].
-#[inline]
-pub fn shape_drive_oversampled_2x_coeffs(
-    os: &mut Halfband2x,
-    input: [f64; 2],
-    coeffs: DriveShaperCoeffs,
-) -> [f64; 2] {
-    if coeffs.is_bypass() {
-        return os.process_stereo_with(input, |x| x);
-    }
-    os.process_stereo_with(input, |x| [coeffs.shape(x[0]), coeffs.shape(x[1])])
-}
-
-/// Single-point-of-truth zero-alloc 2× oversampled stereo drive shaper
-/// (polyphase elliptic halfband upsample → waveshaper → polyphase halfband downsample)
-/// shared by [`Drive`] channel inserts and `cadence-engine` modular rack `Drive` modules.
-///
-/// Applies identically across all three [`DriveMode`] circuits (`Tape`, `HardClip`, `Fold`).
-/// Keeps `os` primed in-phase at `drive <= 0.0` so sweeping drive across zero is click-free
-/// while preserving `< 0.01 dB` passband flatness up to `19 kHz`.
-#[inline]
-pub fn shape_drive_oversampled_2x(
-    os: &mut Halfband2x,
-    input: [f64; 2],
-    drive: f64,
-    asymmetry: f64,
-    mode: DriveMode,
-) -> [f64; 2] {
-    let coeffs = DriveShaperCoeffs::new(drive, asymmetry, mode);
-    shape_drive_oversampled_2x_coeffs(os, input, coeffs)
-}
-
-/// Multi-mode saturator/distortion/wavefolder insert composing [`drive_shape_mode_asym_f64`],
-/// zero-alloc polyphase halfband 2× oversampling ([`Halfband2x`] / [`shape_drive_oversampled_2x`])
-/// across `Tape`, `HardClip`, and `Fold`, click-free mode changes, smoothed
-/// parameters and bypass. The insert and [`VoiceDrive`] share the same circuit.
+/// Stereo saturator with smooth parameter and mode changes. The insert
+/// and [`VoiceDrive`] share the same direct path and oversampled circuit.
 pub struct Drive {
     sample_rate: f64,
-    mode: DriveMode,
-    prev_mode: DriveMode,
-    mode_xfade: Smoother,
     drive: Smoother,
     asymmetry: Smoother,
     output_gain: Smoother,
@@ -622,25 +503,17 @@ impl Drive {
         let default = DrivePatch::default();
         let init_drive = f64::from(sanitize_sample(default.drive).clamp(0.0, 1.0));
         let init_asym = f64::from(sanitize_sample(default.asymmetry).clamp(-1.0, 1.0));
-        let init_tone = clamp_freq_hz(
-            f64::from(default.tone_hz),
-            f64::from(DRIVE_MIN_TONE_HZ),
-            sr,
-            f64::from(DRIVE_MAX_TONE_HZ),
-        );
+        let init_tone = f64::from(default.tone_hz);
         let mut d = Self {
             sample_rate: sr,
-            mode: default.mode,
-            prev_mode: default.mode,
-            mode_xfade: Smoother::new(1.0, 3.0, sr),
-            drive: Smoother::new(init_drive, 4.0, sr),
+            drive: Smoother::new(init_drive, DRIVE_SMOOTH_MS, sr),
             asymmetry: Smoother::new(init_asym, 4.0, sr),
             output_gain: Smoother::new(db_to_lin_f64(f64::from(default.output_db)), 4.0, sr),
-            mix: Smoother::new(f64::from(default.mix), 4.0, sr),
+            mix: Smoother::new(f64::from(default.mix), DRIVE_SMOOTH_MS, sr),
             tone_hz: LogSmoother::new_clamped(
                 init_tone,
                 f64::from(DRIVE_MIN_TONE_HZ),
-                sr * NYQUIST_SAFE_RATIO,
+                f64::from(DRIVE_MAX_TONE_HZ),
             ),
             tone_coeff: one_pole_coeff_ms(4.0, sr),
             bypass: BypassFader::new(sr),
@@ -666,8 +539,6 @@ impl Drive {
 
     pub fn reset(&mut self) {
         self.circuit.reset();
-        self.prev_mode = self.mode;
-        self.mode_xfade.snap(1.0);
         self.drive.snap(self.drive.target());
         self.asymmetry.snap(self.asymmetry.target());
         self.output_gain.snap(self.output_gain.target());
@@ -705,15 +576,10 @@ impl Drive {
             f64::from(def.output_db),
         );
         let mix = f64::from(patch.wet_mix());
-        let tone = clamp_freq_hz(
-            sanitize_clamp_f64(
-                f64::from(patch.tone_hz),
-                f64::from(tone_lo),
-                f64::from(tone_hi),
-                f64::from(def.tone_hz),
-            ),
+        let tone = sanitize_clamp_f64(
+            f64::from(patch.tone_hz),
             f64::from(tone_lo),
-            self.sample_rate,
+            f64::from(tone_hi),
             f64::from(def.tone_hz),
         );
         let sanitized = DrivePatch {
@@ -730,9 +596,6 @@ impl Drive {
         self.last_patch = sanitized;
         let out_gain = db_to_lin_f64(out_db);
         if !self.has_processed {
-            self.mode = patch.mode;
-            self.prev_mode = patch.mode;
-            self.mode_xfade.snap(1.0);
             self.drive.snap(drive);
             self.asymmetry.snap(asym);
             self.output_gain.snap(out_gain);
@@ -740,12 +603,6 @@ impl Drive {
             self.tone_hz.snap(tone);
             self.circuit.set_tone(self.sample_rate, tone);
         } else {
-            if patch.mode != self.mode {
-                self.prev_mode = self.mode;
-                self.mode = patch.mode;
-                self.mode_xfade.snap(0.0);
-                self.mode_xfade.set_target(1.0);
-            }
             self.drive.set_target(drive);
             self.asymmetry.set_target(asym);
             self.output_gain.set_target(out_gain);
@@ -765,7 +622,7 @@ impl Drive {
         self.asymmetry.advance_silent(frames);
         self.output_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
-        self.mode_xfade.advance_silent(frames);
+        self.circuit.advance_silent(self.last_patch.mode, frames);
         if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
             self.tone_hz.advance_silent(self.tone_coeff, last_tick + 1);
             self.circuit
@@ -778,9 +635,6 @@ impl Drive {
             self.tone_hz.advance_silent(self.tone_coeff, frames);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
-        if !bypassed {
-            self.circuit.advance_silent(self.last_patch, frames);
-        }
     }
 
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -805,7 +659,6 @@ impl Drive {
         let out_g = self.output_gain.next();
         let mix = self.mix.next();
         let tone = self.tone_hz.step(self.tone_coeff);
-        let m_xf = self.mode_xfade.next();
         if self.ctrl_count == 0 {
             self.circuit.set_tone(self.sample_rate, tone);
         }
@@ -817,14 +670,11 @@ impl Drive {
             DriveFrame {
                 drive: drv,
                 asymmetry: asym,
-                mode: self.mode,
+                mode: self.last_patch.mode,
                 gain: out_g,
                 mix,
             },
-            self.last_patch,
             0.0,
-            self.prev_mode,
-            m_xf,
         );
         let out = mix_stereo_f64(dry64, active_out, bypass_w);
         [out[0] as f32, out[1] as f32]
@@ -1085,8 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn fold_mode_exhibits_non_monotonic_west_coast_foldback_and_2x_antialiasing() {
-        // 1. Transfer curve must rise, peak, and fold back downward past zero as x sweeps 0..1.
+    fn fold_transfer_reverses_direction_and_crosses_zero() {
         let samples: Vec<f64> = (0..=100)
             .map(|i| drive_shape_mode_f64(i as f64 / 100.0, 0.75, DriveMode::Fold))
             .collect();
@@ -1104,88 +953,51 @@ mod tests {
             max_val > 0.5 && min_val < -0.5 && sign_reversals >= 3,
             "Fold at d=0.75 must fold back non-monotonically across zero: max={max_val}, min={min_val}, reversals={sign_reversals}"
         );
+    }
 
-        // 2. Verify Drive::process with 2x oversampling reduces foldback aliasing on high-freq tone
-        // compared to naive 1x waveshaping at 48 kHz.
+    #[test]
+    fn oversampling_suppresses_foldback_with_tone_fully_open() {
+        // Use whole cycles. None of the first six harmonics coincide with
+        // the alias bins tested below. Tone must not mask the aliases.
         let sr = 48_000.0;
-        let freq = 4_000.0;
-        let mut drv = Drive::new(sr);
-        drv.set_parameters(DrivePatch {
-            mode: DriveMode::Fold,
-            drive: 0.7,
-            asymmetry: 0.0,
-            tone_hz: 18_000.0,
-            output_db: 0.0,
-            mix: 1.0,
-        });
-        drv.reset();
-        let warmup = 2_400;
-        let measure = 4_800;
-        let mut os_buf = Vec::with_capacity(measure);
-        let mut naive_buf = Vec::with_capacity(measure);
-        for i in 0..(warmup + measure) {
-            let x = (TAU * freq * i as f64 / sr).sin() as f32 * 0.9;
-            let y = drv.process([x, x], false);
-            if i >= warmup {
-                os_buf.push(y[0]);
-                naive_buf.push(drive_shape_mode(x, 0.7, DriveMode::Fold));
-            }
-        }
-        // Check a non-harmonic aliased frequency (e.g. 5*4k = 20k ok, 7*4k = 28k aliases to 20k,
-        // 9*4k = 36k aliases to 12k, 11*4k = 44k aliases to 4k, 13*4k = 52k aliases to 4k).
-        // Better: use an inharmonic prime-ish fundamental 3700 Hz so 9*3700=33300 aliases to 14700 Hz
-        // and 11*3700=40700 aliases to 7300 Hz, distinct from harmonics!
         let f_in = 3_700.0;
-        drv.reset();
-        os_buf.clear();
-        naive_buf.clear();
-        for i in 0..(warmup + measure) {
-            let x = (TAU * f_in * i as f64 / sr).sin() as f32 * 0.9;
-            let y = drv.process([x, x], false);
-            if i >= warmup {
-                os_buf.push(y[0]);
-                naive_buf.push(drive_shape_mode(x, 0.7, DriveMode::Fold));
+        for (mode, drive, asymmetry, order, limit) in [
+            (DriveMode::Tape, 0.85, 0.1, 9.0, 0.15),
+            (DriveMode::Fold, 0.7, 0.0, 11.0, 0.45),
+            (DriveMode::HardClip, 0.85, 0.0, 9.0, 0.15),
+        ] {
+            let mut fx = Drive::new(sr);
+            fx.set_parameters(DrivePatch {
+                mode,
+                drive,
+                asymmetry,
+                tone_hz: DRIVE_MAX_TONE_HZ,
+                output_db: 0.0,
+                mix: 1.0,
+            });
+            let mut processed = Vec::with_capacity(4800);
+            let mut direct = Vec::with_capacity(4800);
+            for i in 0..14400 {
+                let x = (TAU * f_in * f64::from(i) / sr).sin() as f32 * 0.9;
+                let y = fx.process([x; 2], false);
+                if i >= 9600 {
+                    processed.push(y[0]);
+                    direct.push(drive_shape_mode_asym(x, drive, asymmetry, mode));
+                }
             }
+            let alias = sr - order * f_in;
+            let reference = dft_mag(&direct, alias, sr);
+            let measured = dft_mag(&processed, alias, sr);
+            assert!(
+                reference > 1e-4 && measured < limit * reference,
+                "{mode:?} alias at {alias} Hz: {measured} vs direct {reference}"
+            );
         }
-        // 11 * 3700 = 40700 Hz aliases to 48000 - 40700 = 7300 Hz (below tone LPF 18 kHz!).
-        let alias_f = sr - 11.0 * f_in; // 7300 Hz
-        let alias_os = dft_mag(&os_buf, alias_f, sr);
-        let alias_1x = dft_mag(&naive_buf, alias_f, sr);
-        assert!(
-            alias_os < alias_1x * 0.45,
-            "2x oversampling must suppress foldback aliasing at {alias_f} Hz: os={alias_os:.5} vs 1x={alias_1x:.5}"
-        );
+    }
 
-        // 3. Verify DriveMode::Tape is also 2x oversampled and suppresses foldback aliasing.
-        let mut tape = Drive::new(sr);
-        tape.set_parameters(DrivePatch {
-            mode: DriveMode::Tape,
-            drive: 0.85,
-            asymmetry: 0.1,
-            tone_hz: 18_000.0,
-            output_db: 0.0,
-            mix: 1.0,
-        });
-        tape.reset();
-        os_buf.clear();
-        naive_buf.clear();
-        for i in 0..(warmup + measure) {
-            let x = (TAU * f_in * i as f64 / sr).sin() as f32 * 0.9;
-            let y = tape.process([x, x], false);
-            if i >= warmup {
-                os_buf.push(y[0]);
-                naive_buf.push(drive_shape_mode_asym(x, 0.85, 0.1, DriveMode::Tape));
-            }
-        }
-        let tape_alias_f = sr - 9.0 * f_in; // 14700 Hz (odd harmonic foldback)
-        let tape_os = dft_mag(&os_buf, tape_alias_f, sr);
-        let tape_1x = dft_mag(&naive_buf, tape_alias_f, sr);
-        assert!(
-            tape_os < tape_1x * 0.15,
-            "2x Halfband2x must suppress Tape foldback aliasing at {tape_alias_f} Hz: os={tape_os:.6} vs 1x={tape_1x:.6}"
-        );
-
-        // 4. Verify Halfband2x preserves flat passband (< 0.02 dB ripple up to 19 kHz @ 44.1 kHz).
+    #[test]
+    fn halfband_passband_is_flat() {
+        // Verify Halfband2x preserves flat passband (< 0.02 dB ripple up to 19 kHz @ 44.1 kHz).
         let sr44 = 44_100.0;
         for &freq_hz in &[200.0_f64, 5_000.0, 14_000.0, 18_000.0, 19_000.0] {
             let mut hb = Halfband2x::new();
@@ -1283,7 +1095,7 @@ mod tests {
                         previous = y;
                     }
                     if seconds == 0.1 && patch == on {
-                        assert!(previous[0].abs() < 0.01);
+                        assert!(previous[0].abs() < 0.01, "{previous:?}");
                     }
                 }
                 assert_eq!(previous, input);
@@ -1548,37 +1360,8 @@ mod tests {
     }
 
     #[test]
-    fn parallel_drive_is_phase_aligned_with_flat_response_across_sample_rates() {
+    fn subtle_drive_keeps_parallel_levels_even_across_sample_rates() {
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            // 1. Halfband2xDryAlign vs Halfband2x identity parallel 50/50 sum stays flat (< 0.02 dB)
-            //    all the way up to 0.42 * sr (zero allpass comb cancellation).
-            for &frac in &[0.005_f64, 0.05, 0.12, 0.22, 0.32, 0.40, 0.42] {
-                let freq = sr * frac;
-                let mut hb = Halfband2x::new();
-                let mut align = Halfband2xDryAlign::new();
-                let mut in_sq = 0.0_f64;
-                let mut sum_sq = 0.0_f64;
-                for i in 0..4_096 {
-                    let x = (TAU * freq * i as f64 / sr).sin();
-                    let w = hb.process_stereo_with([x, x], |s| s);
-                    let d = align.process_stereo([x, x]);
-                    let mix = 0.5 * (d[0] + w[0]);
-                    if i >= 1_024 {
-                        in_sq += x * x;
-                        sum_sq += mix * mix;
-                    }
-                }
-                let gain_db = crate::dsp::lin_to_db_f64((sum_sq / in_sq).sqrt());
-                assert!(
-                    gain_db.abs() < 0.02,
-                    "sr={sr} freq={freq:.0} Hz: Halfband2xDryAlign parallel sum drifted {gain_db:+.4} dB"
-                );
-                assert!(!align.quiet());
-                align.reset();
-                assert!(align.quiet());
-            }
-
-            // Exercise the phase match while the saturator is engaged.
             for &freq in &[200.0_f64, 1_000.0, 4_000.0, 8_000.0, 12_000.0, 16_000.0] {
                 if freq > sr * 0.40 {
                     continue;

@@ -575,13 +575,13 @@ pub fn build_limiter_visual(
     }
 }
 
-fn sample_tpt_lpf_db(cutoff_hz: f32, sr: f64) -> Vec<f32> {
+fn sample_response_db(sr: f64, response: impl Fn(f64) -> f64) -> Vec<f32> {
     let high_hz = freq_high_hz(sr);
     (0..TONE_CURVE_POINTS)
         .map(|i| {
             let x = i as f32 / (TONE_CURVE_POINTS - 1) as f32;
             let f = norm_to_log(x, FREQ_MIN_HZ, high_hz);
-            let db = TptOnePoleLpf::magnitude_db(f64::from(cutoff_hz), f64::from(f), sr);
+            let db = response(f64::from(f));
             if db.is_finite() {
                 db.clamp(-24.0, 3.0) as f32
             } else {
@@ -602,13 +602,11 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         .collect();
 
     let high_hz = freq_high_hz(sr);
-    let (tone_curve_db, tone_label) = if patch.uses_drive_circuit(0.0) {
-        (
-            sample_tpt_lpf_db(patch.tone_hz, sr),
-            format_hz(patch.tone_hz),
-        )
+    let tone_curve_db = sample_response_db(sr, |f| patch.tone_response_db(f, sr));
+    let tone_label = if patch.tone_active() {
+        format_hz(patch.tone_hz)
     } else {
-        (vec![0.0; TONE_CURVE_POINTS], "off".to_owned())
+        "off".to_owned()
     };
     let tone_norm = log_to_norm(patch.tone_hz, FREQ_MIN_HZ, high_hz);
     let summary = if patch.asymmetry.abs() >= 0.005 {
@@ -790,7 +788,9 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
     }
 
     let high_hz = freq_high_hz(sr);
-    let damping_curve_db = sample_tpt_lpf_db(damping_hz, sr);
+    let damping_curve_db = sample_response_db(sr, |f| {
+        TptOnePoleLpf::magnitude_db(f64::from(damping_hz), f, sr)
+    });
     let damping_norm = log_to_norm(damping_hz, FREQ_MIN_HZ, high_hz);
     let summary = format!(
         "RT60 {:.2} s · Pre {:.0} ms · Damp {} · Size {:.0}%",
@@ -1450,8 +1450,8 @@ mod tests {
                     for (i, &db) in tone_curve_db.iter().enumerate() {
                         let xn = i as f32 / (TONE_CURVE_POINTS - 1) as f32;
                         let f = norm_to_log(xn, FREQ_MIN_HZ, freq_high_hz);
-                        let expected = TptOnePoleLpf::magnitude_db(6_000.0, f64::from(f), sr)
-                            .clamp(-24.0, 3.0) as f32;
+                        let expected =
+                            active.tone_response_db(f64::from(f), sr).clamp(-24.0, 3.0) as f32;
                         assert!((db - expected).abs() < 1e-4);
                     }
                 }

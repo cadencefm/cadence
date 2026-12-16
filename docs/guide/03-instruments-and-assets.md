@@ -32,7 +32,7 @@ The **Quick** panel gathers controls for performance. Select a module in the str
 | **Env** | Try an ADSR for sustained playing or Hold/Decay for percussion. |
 | **LFO** | Try free-running motion or sync a division to the song. |
 | **Filter** | Set a cutoff and resonance. Compare low-pass, high-pass, band-pass and acid responses. |
-| **Drive** | Compare tape, clipping and folding at matched output levels. A CV cable can raise Drive from zero or pull it back to a clean signal. |
+| **Drive** | Compare tape, clipping and folding at matched output levels. A CV cable can raise Drive from zero or pull it back to a clean signal. Tone starts fully open and rolls off highs in the driven part as you turn it down. |
 | **LoFi** | Reduce bit depth or clock rate for different kinds of grit. |
 | **Resonator** | Excite a string, bar, membrane or plate with a short noise burst. |
 | **VCA** | Control the amplitude of an audio path with a second signal. |

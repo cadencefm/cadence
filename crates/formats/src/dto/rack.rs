@@ -101,10 +101,10 @@ fn default_filter_res() -> f32 {
     0.12
 }
 fn default_drive_amount() -> f32 {
-    0.35
+    DriveModule::default().drive
 }
 fn default_drive_tone() -> f32 {
-    12_000.0
+    DriveModule::default().tone_hz
 }
 fn default_lofi_bits() -> f32 {
     12.0

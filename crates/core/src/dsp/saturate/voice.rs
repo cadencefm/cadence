@@ -100,14 +100,7 @@ impl VoiceDrive {
             gain: self.gain,
             mix: f64::from(current.mix),
         };
-        self.circuit.process(
-            input,
-            frame,
-            self.target.to_drive_patch(),
-            cv,
-            current.mode,
-            1.0,
-        )
+        self.circuit.process(input, frame, cv)
     }
 
     pub fn quiet(&self) -> bool {

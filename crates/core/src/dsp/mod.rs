@@ -100,12 +100,11 @@ pub use reverb::{reverb_hf_rt60_envelope, reverb_rt60_envelope, Reverb};
 pub use sampler_voice::{sample_hermite_stereo_f64, SamplerCursor, SamplerRegion};
 pub use saturate::{
     asymmetric_drive_shape, asymmetric_drive_shape_f64, drive_shape_mode, drive_shape_mode_asym,
-    drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample,
-    shape_drive_oversampled_2x, shape_drive_oversampled_2x_coeffs, soft_clip_drive,
+    drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample, soft_clip_drive,
     soft_clip_drive_f64, soft_knee_guard_f64, voice_guard_f64, Drive, DriveShaperCoeffs,
-    Halfband2x, Halfband2xDryAlign, SoftClipCoeffs, VoiceDrive, DRIVE_MAX_OUTPUT_DB,
-    DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ, VOICE_GUARD_CEILING,
-    VOICE_GUARD_HEADROOM, VOICE_GUARD_KNEE,
+    Halfband2x, SoftClipCoeffs, VoiceDrive, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ,
+    DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ, VOICE_GUARD_CEILING, VOICE_GUARD_HEADROOM,
+    VOICE_GUARD_KNEE,
 };
 pub use slice::{
     compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, default_zero_snap_radius,

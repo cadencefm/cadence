@@ -1060,13 +1060,21 @@ pub struct DriveModule {
 
 impl Default for DriveModule {
     fn default() -> Self {
+        let DrivePatch {
+            mode,
+            drive,
+            asymmetry,
+            tone_hz,
+            output_db,
+            mix,
+        } = DrivePatch::default();
         Self {
-            mode: DriveMode::Tape,
-            drive: 0.35,
-            asymmetry: 0.0,
-            tone_hz: 12_000.0,
-            output_db: 0.0,
-            mix: 1.0,
+            mode,
+            drive,
+            asymmetry,
+            tone_hz,
+            output_db,
+            mix,
         }
     }
 }
