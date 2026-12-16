@@ -128,6 +128,7 @@ pub struct Chorus {
     bypass: BypassFader,
     high_cut: HighCut,
     last_patch: ChorusPatch,
+    last_pace: Pace,
     drain_frames: u32,
     tail_silent_frames: u32,
     tail_quiet: bool,
@@ -151,6 +152,7 @@ impl Chorus {
             bypass: BypassFader::new(sr),
             high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, default.high_cut_hz),
             last_patch: default,
+            last_pace: Pace::Glide,
             drain_frames,
             tail_silent_frames: 0,
             tail_quiet: true,
@@ -176,6 +178,7 @@ impl Chorus {
         self.bypass.reset();
         self.tail_silent_frames = 0;
         self.tail_quiet = true;
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -234,10 +237,19 @@ impl Chorus {
             high_cut_hz: high_cut,
             mix: mix as f32,
         };
-        if !force_snap && self.has_processed && sanitized == self.last_patch {
+        if !force_snap
+            && self.has_processed
+            && sanitized == self.last_patch
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.last_patch = sanitized;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         if force_snap || !self.has_processed {
             self.rate_hz.snap(rate);
             self.depth.snap(depth);

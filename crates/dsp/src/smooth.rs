@@ -107,7 +107,7 @@ pub enum Pace {
 /// Per-frame linear increment from `from` to `to` over `frames` samples, guarding
 /// against overflow on huge finite endpoints.
 #[inline]
-pub(crate) fn ramp_delta<F: Float>(from: F, to: F, frames: usize) -> F {
+fn ramp_delta<F: Float>(from: F, to: F, frames: usize) -> F {
     if frames <= 1 {
         return F::ZERO;
     }
@@ -1190,18 +1190,36 @@ mod tests {
             Pace::Ramp(span),
         );
 
+        let mut mid_c = 0.0;
+        let mut mid_d = 0.0;
+        let mut mid_r = 0.0;
         let mut last_c = 0.0;
         let mut last_d = 0.0;
         let mut last_r = 0.0;
-        for _ in 0..64 {
+        for frame in 1..=64 {
             last_c = chorus.process([1.0, 1.0], false)[0];
             last_d = delay.process([1.0, 1.0], false)[0];
             last_r = reverb.process([1.0, 1.0], false)[0];
+            if frame == 32 {
+                mid_c = last_c;
+                mid_d = last_d;
+                mid_r = last_r;
+            }
         }
-        for (name, dry_out) in [("chorus", last_c), ("delay", last_d), ("reverb", last_r)] {
+        // Frame 32 is the exact linear midpoint (mix=0.5 => dry=0.5), proving
+        // snap_parameters initialized from 0.2 and ramped rather than snapping to 0.8.
+        for (name, mid_out, end_out) in [
+            ("chorus", mid_c, last_c),
+            ("delay", mid_d, last_d),
+            ("reverb", mid_r, last_r),
+        ] {
             assert!(
-                (dry_out - 0.2).abs() < 1e-6,
-                "{name}: expected dry=0.2 at frame 64, got {dry_out}"
+                (mid_out - 0.5).abs() < 1e-5,
+                "{name}: expected dry=0.5 at frame 32, got {mid_out}"
+            );
+            assert!(
+                (end_out - 0.2).abs() < 1e-6,
+                "{name}: expected dry=0.2 at frame 64, got {end_out}"
             );
         }
 
@@ -1258,7 +1276,7 @@ mod tests {
             "compressor expected {expected_comp}, got {comp_out}"
         );
 
-        // Limiter & RhythmicFilter accept snap_parameters + set_parameters_paced cleanly.
+        // Limiter input drive ramps exact over 64 frames (measured after lookahead delay).
         let mut lim = Limiter::new(RATE);
         lim.snap_parameters(LimiterPatch {
             ceiling_db: -0.3,
@@ -1275,31 +1293,66 @@ mod tests {
             },
             Pace::Ramp(span),
         );
+        let lookahead = lim.latency_frames();
+        let mut lim_end = 0.0;
         for _ in 0..64 {
-            assert!(lim.process([0.05, 0.05], false)[0].is_finite());
+            lim_end = lim.process([0.05, 0.05], false)[0];
         }
+        for _ in 0..lookahead {
+            lim_end = lim.process([0.05, 0.05], false)[0];
+        }
+        let expected_lim = (0.05 * crate::level::db_to_lin(6.0)) as f32;
+        assert!(
+            (lim_end - expected_lim).abs() < 1e-4,
+            "limiter expected {expected_lim}, got {lim_end}"
+        );
 
-        let mut rf = RhythmicFilter::new(RATE);
-        rf.snap_parameters(FilterPatch {
+        // RhythmicFilter ramps its cutoff to the exact target on frame 64 without glide lag.
+        let rf_start = FilterPatch {
             mode: FilterMode::LowPass,
             cutoff_hz: 400.0,
             resonance: 0.2,
             mix: 1.0,
             ..FilterPatch::default()
-        });
-        rf.set_parameters_paced(
-            FilterPatch {
-                mode: FilterMode::LowPass,
-                cutoff_hz: 4_000.0,
-                resonance: 0.2,
-                mix: 1.0,
-                ..FilterPatch::default()
-            },
-            Pace::Ramp(span),
-        );
-        for _ in 0..64 {
-            assert!(rf.process([0.1, 0.1], false)[0].is_finite());
+        };
+        let rf_end = FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 4_000.0,
+            resonance: 0.2,
+            mix: 1.0,
+            ..FilterPatch::default()
+        };
+        let mut rf_ramped = RhythmicFilter::new(RATE);
+        let mut rf_glided = RhythmicFilter::new(RATE);
+        let mut rf_snapped = RhythmicFilter::new(RATE);
+        rf_ramped.snap_parameters(rf_start);
+        rf_glided.snap_parameters(rf_start);
+        rf_snapped.snap_parameters(rf_end);
+        rf_ramped.set_parameters_paced(rf_end, Pace::Ramp(span));
+        rf_glided.set_parameters(rf_end);
+        // Advance silently through the 64-frame ramp so filter delay state starts identical.
+        rf_ramped.advance_silent_frames(64, false);
+        rf_glided.advance_silent_frames(64, false);
+        // Process a 2 kHz burst to read the cutoff response cleanly (well above 400 Hz, below 4 kHz).
+        let (mut rms_r, mut rms_g, mut rms_s) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for i in 0..64 {
+            let s = (std::f64::consts::TAU * 2_000.0 * i as f64 / RATE).sin() as f32 * 0.1;
+            rms_r += f64::from(rf_ramped.process([s, s], false)[0]).powi(2);
+            rms_g += f64::from(rf_glided.process([s, s], false)[0]).powi(2);
+            rms_s += f64::from(rf_snapped.process([s, s], false)[0]).powi(2);
         }
+        assert!(
+            (rms_r.sqrt() - rms_s.sqrt()).abs() < 1e-4,
+            "RhythmicFilter ramp did not arrive at target cutoff: ramped={} snapped={}",
+            rms_r.sqrt(),
+            rms_s.sqrt()
+        );
+        assert!(
+            rms_r.sqrt() > rms_g.sqrt() * 1.15,
+            "RhythmicFilter ramp should arrive ahead of 4 ms glide: ramped={} glided={}",
+            rms_r.sqrt(),
+            rms_g.sqrt()
+        );
 
         // Eq ramps its biquad coefficients to exact target at frame 64 without glide lag.
         use crate::biquad::{Eq, EqPatch};
@@ -1325,5 +1378,377 @@ mod tests {
             y_snapped[0].to_bits(),
             "Eq ramp did not land bit-exact on frame 64: {y_ramped:?} vs {y_snapped:?}"
         );
+    }
+
+    #[test]
+    fn is_settled_stays_false_during_tiny_delta_active_ramp() {
+        const RATE: f64 = 48_000.0;
+        let span = NonZeroUsize::new(64).unwrap();
+
+        let mut sm = Smooth::<f64>::new(1.0);
+        sm.aim(1.0 + 1e-12, Pace::Ramp(span));
+        assert!(!sm.is_settled());
+        for _ in 0..63 {
+            sm.step(0.1);
+            assert!(!sm.is_settled());
+        }
+        sm.step(0.1);
+        assert!(sm.is_settled());
+        assert_eq!(sm.current(), 1.0 + 1e-12);
+
+        let mut sr = Smoother::new(1.0, GLIDE_MS, RATE);
+        sr.aim(1.0 + 1e-11, Pace::Ramp(span));
+        assert!(
+            !sr.is_settled(),
+            "Smoother must not report settled mid-ramp"
+        );
+        sr.advance_silent(63);
+        assert!(!sr.is_settled(), "Smoother still has 1 frame left");
+        sr.next();
+        assert!(sr.is_settled());
+        assert_eq!(sr.current(), 1.0 + 1e-11);
+
+        let mut ls = LogSmoother::new(1_000.0, 20.0);
+        let tiny_target = 1_000.0 * (1e-10_f64).exp();
+        ls.aim(tiny_target, Pace::Ramp(span));
+        assert!(
+            !ls.is_settled(),
+            "LogSmoother must not report settled mid-ramp"
+        );
+        ls.advance_silent(0.1, 63);
+        assert!(!ls.is_settled(), "LogSmoother still has 1 frame left");
+        ls.step(0.1);
+        assert!(ls.is_settled());
+        assert_eq!(ls.current(), tiny_target);
+    }
+
+    #[test]
+    fn ramp_to_glide_cancels_active_ramp_on_smoothers_and_all_eight_effects() {
+        const RATE: f64 = 48_000.0;
+        use crate::biquad::{BiquadCoeffs, Eq, EqPatch, StereoBiquad};
+        use crate::chorus::{Chorus, ChorusPatch};
+        use crate::delay::{Delay, DelayMode, DelayPatch};
+        use crate::dynamics::{Compressor, CompressorPatch, Limiter, LimiterPatch};
+        use crate::filter::{FilterMode, FilterPatch, RhythmicFilter};
+        use crate::reverb::{Reverb, ReverbPatch};
+        use crate::saturate::{Drive, DrivePatch};
+        use crate::tempo::Bpm;
+
+        let long_span = NonZeroUsize::new(48_000).unwrap();
+        let glide_frames = (RATE * f64::from(GLIDE_MS) * 0.001).round() as usize;
+        let coeff = one_pole_coeff_ms(GLIDE_MS, RATE);
+
+        // Smooth / Smoother / LogSmoother / StereoBiquad: switching Ramp -> Glide on same target.
+        let mut sm = Smooth::<f64>::new(0.0);
+        sm.aim(1.0, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            sm.step(coeff);
+        }
+        sm.aim(1.0, Pace::Glide);
+        for _ in 0..glide_frames {
+            sm.step(coeff);
+        }
+        assert!(
+            sm.current() > 0.6,
+            "Smooth did not cancel ramp on Pace::Glide: {}",
+            sm.current()
+        );
+
+        let mut sr = Smoother::new(0.0, GLIDE_MS, RATE);
+        sr.aim(1.0, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            sr.next();
+        }
+        sr.aim(1.0, Pace::Glide);
+        for _ in 0..glide_frames {
+            sr.next();
+        }
+        assert!(
+            sr.current() > 0.6,
+            "Smoother did not cancel ramp on Pace::Glide: {}",
+            sr.current()
+        );
+
+        let mut ls = LogSmoother::new(200.0, 20.0);
+        ls.aim(4_000.0, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            ls.step(coeff);
+        }
+        ls.aim(4_000.0, Pace::Glide);
+        for _ in 0..glide_frames {
+            ls.step(coeff);
+        }
+        assert!(
+            ls.current() > 1_200.0,
+            "LogSmoother did not cancel ramp on Pace::Glide: {}",
+            ls.current()
+        );
+
+        let mut bq = StereoBiquad::new(RATE);
+        let lo = BiquadCoeffs::low_shelf(RATE, 200.0, 0.0);
+        let hi = BiquadCoeffs::low_shelf(RATE, 200.0, 12.0);
+        bq.snap_coeffs(lo);
+        bq.aim_coeffs(hi, Pace::Ramp(long_span));
+        bq.advance_silent(10);
+        bq.aim_coeffs(hi, Pace::Glide);
+        bq.advance_silent(glide_frames);
+        let y_bq = bq.process([1.0, 1.0])[0];
+        assert!(
+            y_bq > 1.005,
+            "StereoBiquad did not cancel ramp on Pace::Glide: {y_bq}"
+        );
+
+        // All 8 DSP effects: calling set_parameters(same_patch) mid-ramp cancels the 1 s ramp.
+        let ch_start = ChorusPatch {
+            depth: 0.0,
+            mix: 0.0,
+            ..ChorusPatch::default()
+        };
+        let ch_end = ChorusPatch {
+            depth: 0.0,
+            mix: 1.0,
+            ..ChorusPatch::default()
+        };
+        let mut chorus = Chorus::new(RATE);
+        chorus.snap_parameters(ch_start);
+        chorus.set_parameters_paced(ch_end, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            chorus.process([1.0, 1.0], false);
+        }
+        chorus.set_parameters(ch_end);
+        let mut ch_out = 1.0;
+        for _ in 0..glide_frames {
+            ch_out = chorus.process([1.0, 1.0], false)[0];
+        }
+        assert!(
+            ch_out < 0.45,
+            "Chorus stayed stuck on long ramp after set_parameters(same): {ch_out}"
+        );
+
+        let del_start = DelayPatch {
+            mode: DelayMode::Stereo,
+            steps: 1.0,
+            mix: 0.0,
+            ..DelayPatch::default()
+        };
+        let del_end = DelayPatch {
+            mode: DelayMode::Stereo,
+            steps: 1.0,
+            mix: 1.0,
+            ..DelayPatch::default()
+        };
+        let mut delay = Delay::new(RATE);
+        delay.snap_parameters(del_start, Bpm::clamped(120.0));
+        delay.set_parameters_paced(del_end, Bpm::clamped(120.0), Pace::Ramp(long_span));
+        for _ in 0..10 {
+            delay.process([1.0, 1.0], false);
+        }
+        delay.set_parameters(del_end, Bpm::clamped(120.0));
+        let mut del_out = 1.0;
+        for _ in 0..glide_frames {
+            del_out = delay.process([1.0, 1.0], false)[0];
+        }
+        assert!(
+            del_out < 0.45,
+            "Delay stayed stuck on long ramp after set_parameters(same): {del_out}"
+        );
+
+        let rev_start = ReverbPatch {
+            predelay_ms: 120.0,
+            mix: 0.0,
+            ..ReverbPatch::default()
+        };
+        let rev_end = ReverbPatch {
+            predelay_ms: 120.0,
+            mix: 1.0,
+            ..ReverbPatch::default()
+        };
+        let mut reverb = Reverb::new(RATE);
+        reverb.snap_parameters(rev_start);
+        reverb.set_parameters_paced(rev_end, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            reverb.process([1.0, 1.0], false);
+        }
+        reverb.set_parameters(rev_end);
+        let mut rev_out = 1.0;
+        for _ in 0..glide_frames {
+            rev_out = reverb.process([1.0, 1.0], false)[0];
+        }
+        assert!(
+            rev_out < 0.45,
+            "Reverb stayed stuck on long ramp after set_parameters(same): {rev_out}"
+        );
+
+        let drv_start = DrivePatch {
+            drive: 0.0,
+            tone_hz: 1_000.0,
+            mix: 1.0,
+            ..DrivePatch::default()
+        };
+        let drv_end = DrivePatch {
+            drive: 0.0,
+            tone_hz: 8_000.0,
+            mix: 1.0,
+            ..DrivePatch::default()
+        };
+        let mut drive = Drive::new(RATE);
+        drive.snap_parameters(drv_start);
+        drive.set_parameters_paced(drv_end, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            drive.process([0.0, 0.0], false);
+        }
+        drive.set_parameters(drv_end);
+        for _ in 0..glide_frames {
+            drive.process([0.0, 0.0], false);
+        }
+        assert!(
+            drive.tone_hz_current() > 3_000.0,
+            "Drive stayed stuck on long ramp after set_parameters(same): {}",
+            drive.tone_hz_current()
+        );
+
+        let cmp_start = CompressorPatch {
+            threshold_db: 0.0,
+            makeup_db: 0.0,
+            mix: 1.0,
+            ..CompressorPatch::default()
+        };
+        let cmp_end = CompressorPatch {
+            threshold_db: 0.0,
+            makeup_db: 6.0,
+            mix: 1.0,
+            ..CompressorPatch::default()
+        };
+        let mut comp = Compressor::new(RATE);
+        comp.snap_parameters(cmp_start);
+        comp.set_parameters_paced(cmp_end, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            comp.process([0.1, 0.1], false);
+        }
+        comp.set_parameters(cmp_end);
+        let mut cmp_out = 0.0;
+        for _ in 0..glide_frames {
+            cmp_out = comp.process([0.1, 0.1], false)[0];
+        }
+        assert!(
+            cmp_out > 0.15,
+            "Compressor stayed stuck on long ramp after set_parameters(same): {cmp_out}"
+        );
+
+        let lim_start = LimiterPatch {
+            ceiling_db: -0.3,
+            input_drive_db: 0.0,
+            mix: 1.0,
+            ..LimiterPatch::default()
+        };
+        let lim_end = LimiterPatch {
+            ceiling_db: -0.3,
+            input_drive_db: 6.0,
+            mix: 1.0,
+            ..LimiterPatch::default()
+        };
+        let mut lim = Limiter::new(RATE);
+        lim.snap_parameters(lim_start);
+        lim.set_parameters_paced(lim_end, Pace::Ramp(long_span));
+        for _ in 0..10 {
+            lim.process([0.05, 0.05], false);
+        }
+        lim.set_parameters(lim_end);
+        let mut lim_out = 0.0;
+        for _ in 0..(glide_frames + lim.latency_frames()) {
+            lim_out = lim.process([0.05, 0.05], false)[0];
+        }
+        assert!(
+            lim_out > 0.075,
+            "Limiter stayed stuck on long ramp after set_parameters(same): {lim_out}"
+        );
+
+        let eq_start = EqPatch {
+            low_db: 0.0,
+            ..EqPatch::default()
+        };
+        let eq_end = EqPatch {
+            low_db: 12.0,
+            ..EqPatch::default()
+        };
+        let mut eq = Eq::new(RATE);
+        let mut eq_ramping = Eq::new(RATE);
+        eq.snap_parameters(eq_start);
+        eq_ramping.snap_parameters(eq_start);
+        eq.set_parameters_paced(eq_end, Pace::Ramp(long_span));
+        eq_ramping.set_parameters_paced(eq_end, Pace::Ramp(long_span));
+        eq.advance_silent_frames(10, false);
+        eq_ramping.advance_silent_frames(10, false);
+        eq.set_parameters(eq_end);
+        eq.advance_silent_frames(glide_frames, false);
+        eq_ramping.advance_silent_frames(glide_frames, false);
+        let eq_out = eq.process([1.0, 1.0], false)[0];
+        let eq_ramp_out = eq_ramping.process([1.0, 1.0], false)[0];
+        assert!(
+            eq_out > eq_ramp_out + 0.004,
+            "Eq stayed stuck on long ramp after set_parameters(same): glided={eq_out} ramping={eq_ramp_out}"
+        );
+
+        let rf_start = FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 200.0,
+            resonance: 0.0,
+            mix: 1.0,
+            ..FilterPatch::default()
+        };
+        let rf_end = FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 8_000.0,
+            resonance: 0.0,
+            mix: 1.0,
+            ..FilterPatch::default()
+        };
+        let mut rf = RhythmicFilter::new(RATE);
+        rf.snap_parameters(rf_start);
+        rf.set_parameters_paced(rf_end, Pace::Ramp(long_span));
+        rf.advance_silent_frames(10, false);
+        rf.set_parameters(rf_end);
+        rf.advance_silent_frames(glide_frames, false);
+        let mut rf_sq = 0.0_f64;
+        for i in 0..64 {
+            let s = (std::f64::consts::TAU * 2_000.0 * i as f64 / RATE).sin() as f32 * 0.2;
+            rf_sq += f64::from(rf.process([s, s], false)[0]).powi(2);
+        }
+        assert!(
+            (rf_sq / 64.0).sqrt() > 0.08,
+            "RhythmicFilter stayed stuck on long ramp after set_parameters(same): {}",
+            (rf_sq / 64.0).sqrt()
+        );
+    }
+
+    #[test]
+    fn stereo_biquad_advance_silent_guards_extreme_finite_endpoints() {
+        const RATE: f64 = 48_000.0;
+        use crate::biquad::{BiquadCoeffs, StereoBiquad};
+        let mut bq = StereoBiquad::new(RATE);
+        let neg = BiquadCoeffs {
+            b0: -f64::MAX,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            active: true,
+        };
+        let pos = BiquadCoeffs {
+            b0: f64::MAX,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            active: true,
+        };
+        bq.snap_coeffs(neg);
+        bq.aim_coeffs(pos, Pace::Ramp(NonZeroUsize::new(100).unwrap()));
+        bq.advance_silent(60);
+        let mid = bq.process([1e-300, 1e-300]);
+        assert!(mid[0].is_finite() && mid[1].is_finite());
+        bq.advance_silent(40);
+        let end = bq.process([1e-300, 1e-300]);
+        assert!(end[0].is_finite() && end[1].is_finite());
     }
 }

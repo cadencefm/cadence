@@ -314,6 +314,7 @@ pub struct Delay {
     bypass: BypassFader,
     high_cut: HighCut,
     last_params: Option<(DelayPatch, Bpm)>,
+    last_pace: Pace,
     tail_silent_frames: u32,
     tail_quiet: bool,
     has_processed: bool,
@@ -345,6 +346,7 @@ impl Delay {
             bypass: BypassFader::new(sr),
             high_cut: HighCut::new(sr, bounds::HIGH_CUT_HZ, *bounds::HIGH_CUT_HZ.end()),
             last_params: None,
+            last_pace: Pace::Glide,
             tail_silent_frames: 0,
             tail_quiet: true,
             has_processed: false,
@@ -366,6 +368,7 @@ impl Delay {
         self.bypass.reset();
         self.tail_silent_frames = 0;
         self.tail_quiet = true;
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -421,10 +424,19 @@ impl Delay {
             high_cut_hz: high_cut,
             mix: mix as f32,
         };
-        if !force_snap && self.has_processed && self.last_params == Some((sanitized, bpm)) {
+        if !force_snap
+            && self.has_processed
+            && self.last_params == Some((sanitized, bpm))
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.last_params = Some((sanitized, bpm));
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         let pp = match patch.mode {
             DelayMode::PingPong => 1.0,
             DelayMode::Stereo => 0.0,

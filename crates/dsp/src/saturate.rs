@@ -786,6 +786,7 @@ pub struct Drive {
     mix: Smoother,
     bypass: BypassFader,
     last_patch: DrivePatch,
+    last_pace: Pace,
     has_processed: bool,
 }
 
@@ -801,6 +802,7 @@ impl Drive {
             mix: Smoother::new(f64::from(default.mix), GLIDE_MS, sr),
             bypass: BypassFader::new(sr),
             last_patch: default,
+            last_pace: Pace::Glide,
             has_processed: false,
         };
         d.set_parameters(default);
@@ -824,6 +826,7 @@ impl Drive {
         self.output_db.snap(self.output_db.target());
         self.mix.snap(self.mix.target());
         self.bypass.reset();
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -869,10 +872,19 @@ impl Drive {
             mix: mix as f32,
             block_dc: patch.block_dc,
         };
-        if !force_snap && self.has_processed && sanitized == self.last_patch {
+        if !force_snap
+            && self.has_processed
+            && sanitized == self.last_patch
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.last_patch = sanitized;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         if !force_snap && self.has_processed {
             self.stage.set_paced(patch.mode, tone, patch.block_dc, pace);
             self.drive.aim(drive, pace);

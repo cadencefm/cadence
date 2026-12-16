@@ -1173,6 +1173,7 @@ pub struct RhythmicFilter {
     env_amount: Smoother,
     /// Where its settings were last set to glide to.
     aim: Option<Aim>,
+    last_pace: Pace,
     ctrl_count: u32,
     ctrl_mask: u32,
     has_processed: bool,
@@ -1200,6 +1201,7 @@ impl RhythmicFilter {
             env: RhythmicEnv::new(sr),
             env_amount: Smoother::new(f64::from(default.env_amount), GLIDE_MS, sr),
             aim: None,
+            last_pace: Pace::Glide,
             ctrl_count: 0,
             ctrl_mask: control_stride_mask(sr, RETUNE_HZ),
             has_processed: false,
@@ -1216,6 +1218,7 @@ impl RhythmicFilter {
         self.mix.snap(self.mix.target());
         self.env_amount.snap(self.env_amount.target());
         self.bypass.reset();
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
         self.ctrl_count = 0;
         self.retune(0.0);
@@ -1267,10 +1270,19 @@ impl RhythmicFilter {
             mix,
             env_amount: amt,
         });
-        if !force_snap && self.has_processed && aim == self.aim {
+        if !force_snap
+            && self.has_processed
+            && aim == self.aim
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.aim = aim;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         self.stage.set_mode(patch.mode);
 
         if !force_snap && self.has_processed {

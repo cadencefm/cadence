@@ -143,6 +143,7 @@ pub struct Compressor {
     gr_db: f64,
     current_gr_db: f32,
     last_patch: CompressorPatch,
+    last_pace: Pace,
     has_processed: bool,
 }
 
@@ -162,6 +163,7 @@ impl Compressor {
             gr_db: 0.0,
             current_gr_db: 0.0,
             last_patch: default,
+            last_pace: Pace::Glide,
             has_processed: false,
         };
         c.set_parameters(default);
@@ -179,6 +181,7 @@ impl Compressor {
         self.makeup_gain.snap(self.makeup_gain.target());
         self.mix.snap(self.mix.target());
         self.bypass.reset();
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -245,10 +248,19 @@ impl Compressor {
             makeup_db: makeup_db as f32,
             mix: mix as f32,
         };
-        if !force_snap && self.has_processed && sanitized == self.last_patch {
+        if !force_snap
+            && self.has_processed
+            && sanitized == self.last_patch
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.last_patch = sanitized;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         self.threshold_db = threshold_db;
         self.ratio = ratio;
         self.attack_decay = one_pole_decay_ms(att_ms, self.sample_rate);
@@ -422,6 +434,7 @@ pub struct Limiter {
     gr_db: f64,
     current_gr_db: f32,
     last_patch: LimiterPatch,
+    last_pace: Pace,
     tail_silent_frames: u32,
     tail_quiet: bool,
     has_processed: bool,
@@ -459,6 +472,7 @@ impl Limiter {
             gr_db: 0.0,
             current_gr_db: 0.0,
             last_patch: default,
+            last_pace: Pace::Glide,
             tail_silent_frames: 0,
             tail_quiet: true,
             has_processed: false,
@@ -486,6 +500,7 @@ impl Limiter {
         self.bypass.reset();
         self.tail_silent_frames = 0;
         self.tail_quiet = true;
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -567,10 +582,19 @@ impl Limiter {
             release_ms: rel_ms,
             mix: mix as f32,
         };
-        if !force_snap && self.has_processed && sanitized == self.last_patch {
+        if !force_snap
+            && self.has_processed
+            && sanitized == self.last_patch
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.last_patch = sanitized;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
         self.release_decay = one_pole_decay_ms(rel_ms, self.sample_rate);
         if force_snap || !self.has_processed {
             self.ceiling_db.snap(ceil);

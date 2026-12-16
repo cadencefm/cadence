@@ -204,6 +204,7 @@ pub struct Reverb {
     ctrl_mask: u32,
     tail_silent_frames: u32,
     tail_quiet: bool,
+    last_pace: Pace,
     has_processed: bool,
 }
 
@@ -271,6 +272,7 @@ impl Reverb {
             ctrl_mask: control_stride_mask(sr, CONTROL_RATE_HZ),
             tail_silent_frames: 0,
             tail_quiet: true,
+            last_pace: Pace::Glide,
             has_processed: false,
         };
         effect.set_parameters(default);
@@ -328,6 +330,7 @@ impl Reverb {
         self.ctrl_count = 0;
         self.tail_silent_frames = 0;
         self.tail_quiet = true;
+        self.last_pace = Pace::Glide;
         self.has_processed = false;
     }
 
@@ -407,10 +410,19 @@ impl Reverb {
             mix: mix as f32,
             width: width as f32,
         };
-        if !force_snap && self.has_processed && self.target == sanitized {
+        if !force_snap
+            && self.has_processed
+            && self.target == sanitized
+            && (matches!(pace, Pace::Ramp(_)) || self.last_pace == Pace::Glide)
+        {
             return;
         }
         self.target = sanitized;
+        self.last_pace = if force_snap || !self.has_processed {
+            Pace::Glide
+        } else {
+            pace
+        };
 
         let line_cap = self.lines[0].capacity();
         let new_lengths =
