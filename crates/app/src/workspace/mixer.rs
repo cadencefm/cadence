@@ -262,7 +262,13 @@ impl Workspace {
         change: ListZoomChange,
     ) -> Option<f32> {
         let id = self.lens_id(DeckKind::Mixer, tile)?;
-        Some(self.layout.deck_mut(id)?.state.mixer.zoom.apply(change))
+        let state = &mut self.layout.deck_mut(id)?.state.mixer;
+        if matches!(change, ListZoomChange::Horizontal(super::zoom::Zoom::Fit)) {
+            state.bank_scroll = 0;
+            state.detail_scroll = 0;
+            state.hovered_chip_scroll = None;
+        }
+        Some(state.zoom.apply(change))
     }
 
     pub(crate) fn update_mixer_viewport(&mut self, tile: TileId, capacity: MixerCapacity) {
@@ -338,20 +344,13 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn reset_mixer_scroll(&mut self) {
-        let state = self.mixer_mut();
-        state.bank_scroll = 0;
-        state.detail_scroll = 0;
-        state.hovered_chip_scroll = None;
-    }
-
     pub(crate) fn hovered_mixer_rack(&self, id: TileId) -> Option<RackRef> {
         let hover = self.hovered_context()?;
         if self.lens_id(DeckKind::Mixer, hover.tile) != Some(id) {
             return None;
         }
         match hover.entity {
-            Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => Some(rack),
+            Some(crate::pointer::HoveredEntity::Lens(hit)) => hit.mixer().map(|(rack, _)| rack),
             _ => None,
         }
     }

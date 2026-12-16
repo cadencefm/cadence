@@ -542,6 +542,10 @@ pub fn draw_mixer(
     } else {
         format!("{} racks", view.racks.len())
     };
+    let badge = match &view.shortcut_hint {
+        Some(hint) => format!("{hint} · {badge}"),
+        None => badge,
+    };
     let inner = draw_deck_frame(
         dl,
         area,
@@ -2086,6 +2090,7 @@ mod tests {
             racks: vec![crowded],
             selected_index: 0,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,
@@ -2165,6 +2170,7 @@ mod tests {
             racks: make_console(0),
             selected_index: 0,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,
@@ -2193,6 +2199,7 @@ mod tests {
             racks: make_console(5),
             selected_index: 5,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,
@@ -2268,6 +2275,7 @@ mod tests {
             racks: vec![ch],
             selected_index: 0,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,
@@ -2311,6 +2319,7 @@ mod tests {
             racks: racks_4,
             selected_index: 0,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,
@@ -2416,6 +2425,7 @@ mod tests {
             racks: vec![hot_voice, clipped_master],
             selected_index: 0,
             hovered_rack: None,
+            shortcut_hint: None,
             bank_follow_selection: true,
             detail_follow_selection: true,
             hovered_chip_scroll: None,

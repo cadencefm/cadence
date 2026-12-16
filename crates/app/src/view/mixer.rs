@@ -168,6 +168,7 @@ pub struct MixerDeckView {
     pub racks: Vec<MixerRackView>,
     pub selected_index: usize,
     pub hovered_rack: Option<RackRef>,
+    pub shortcut_hint: Option<String>,
     pub bank_follow_selection: bool,
     pub detail_follow_selection: bool,
     pub hovered_chip_scroll: Option<(RackRef, usize)>,
@@ -482,6 +483,7 @@ impl App {
             racks,
             selected_index,
             hovered_rack: self.workspace.hovered_mixer_rack(tile.id),
+            shortcut_hint: self.mixer_shortcut_hint(tile.id),
             bank_follow_selection: window.bank_follow(),
             detail_follow_selection: window.detail_follow(),
             hovered_chip_scroll: window.hovered_chip_scroll(),
@@ -724,7 +726,7 @@ mod tests {
     #[test]
     fn mixer_twins_keep_their_strip_cursor_hover_and_viewport_across_focus_changes() {
         use crate::layout::{DeckKind, SplitAxis};
-        use crate::pointer::{HoveredContext, HoveredEntity, MixerOp, WorkspaceOp};
+        use crate::pointer::{HoverItem, HoveredContext, MixerOp, WorkspaceOp};
         use crate::MixerSlot;
 
         let mut app = App::new_in_memory(mixer_project(), "mixers.json".into()).unwrap();
@@ -759,13 +761,17 @@ mod tests {
             };
             view
         };
+        let frame = app.frame_view(&AudioSnapshot::default(), "");
         let hover = |tile| HoveredContext {
             tile: Some(tile),
             deck: Some(DeckKind::Mixer),
-            entity: Some(HoveredEntity::MixerRack {
-                rack: strip,
-                slot: None,
-            }),
+            entity: frame.lens_hover(
+                tile,
+                HoverItem::Mixer {
+                    rack: strip,
+                    slot: None,
+                },
+            ),
             param: None,
             radial_target: None,
             cursor_pos: [0.0; 2],

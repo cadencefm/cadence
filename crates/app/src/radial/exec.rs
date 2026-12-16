@@ -1345,7 +1345,7 @@ mod tests {
     #[test]
     fn radial_focus_isolation_compose_tab_persistence_and_subring_hints() {
         use crate::layout::DeckKind;
-        use crate::pointer::{HoveredContext, HoveredEntity};
+        use crate::pointer::HoveredContext;
         use cadence_core::material::{NodeBody, Project};
         use cadence_core::mixer::OutParam;
         use cadence_core::music::{NoteEvent, Pitch};
@@ -1394,12 +1394,15 @@ mod tests {
         };
         app.set_hovered_context(Some(HoveredContext {
             cursor_pos: [320.0, 260.0],
-            tile: None,
+            tile: Some(app.layout().focus()),
             deck: Some(DeckKind::Mixer),
-            entity: Some(HoveredEntity::MixerRack {
-                rack,
-                slot: Some(crate::MixerSlot::Fader),
-            }),
+            entity: app.frame_view(&AudioSnapshot::default(), "").lens_hover(
+                app.layout().focus(),
+                crate::pointer::HoverItem::Mixer {
+                    rack,
+                    slot: Some(crate::MixerSlot::Fader),
+                },
+            ),
             param: Some(gain_addr),
             radial_target: Some(RadialTarget::FocusedParam { address: gain_addr }),
         }));

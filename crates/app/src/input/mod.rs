@@ -7,6 +7,7 @@ mod decks;
 mod jam;
 mod keyboard;
 mod manipulate;
+mod mixer;
 mod normal;
 mod overlays;
 mod parse;

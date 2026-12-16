@@ -976,8 +976,9 @@ impl App {
         self.workspace.hovered_context()
     }
     #[inline]
-    pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) {
-        self.workspace.set_hover(hovered);
+    /// Returns whether projected content needs a refresh, independent of pointer halos.
+    pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) -> bool {
+        self.workspace.set_hover(hovered)
     }
     #[inline]
     pub fn is_hover_suppressed_until_move(&self) -> bool {

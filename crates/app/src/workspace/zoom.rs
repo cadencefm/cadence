@@ -246,6 +246,10 @@ impl App {
         (visible, span.base as f32 / visible as f32)
     }
 
+    pub(crate) fn fit_mixer(&mut self, tile: TileId) {
+        self.change_zoom(DeckKind::Mixer, Some(tile), Zoom::Fit);
+    }
+
     pub(crate) fn fit_time_view(&mut self, deck: DeckKind) {
         self.change_zoom(deck, None, Zoom::Fit);
     }

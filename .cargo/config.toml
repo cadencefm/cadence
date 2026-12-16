@@ -1,3 +1,6 @@
+[alias]
+gestures = "test -p cadence-gui --test pointer_hit_dispatch"
+
 [env]
 # Resolves to the repository root at compile time for locating bundled examples
 # without fragile relative `parent()` traversal across workspace crates.

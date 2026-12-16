@@ -66,17 +66,24 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     // 1. Hovering rack 1's fader while Arrange owns focus:
     //    `W` mutes rack 1, `S` solos rack 1, `E` opens exact ValueInput on rack 1 gain,
     //    `0` resets rack 1 gain to unity (0.0 dB = 1.0 linear), and `Q` opens `FocusedParam` Bind Pie!
-    app.set_hovered_context(Some(HoveredContext {
-        cursor_pos: [640.0, 620.0],
-        deck: Some(DeckKind::Mixer),
-        tile: None,
-        param: Some(r1_gain),
-        entity: Some(HoveredEntity::MixerRack {
-            rack: r1,
-            slot: None,
-        }),
-        radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
-    }));
+    let hover_gain = |app: &mut App| {
+        let tile = app.layout().find_kind(DeckKind::Mixer).unwrap();
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [640.0, 620.0],
+            deck: Some(DeckKind::Mixer),
+            tile: Some(tile),
+            param: Some(r1_gain),
+            entity: snap_view(app).lens_hover(
+                tile,
+                cadence_app::pointer::HoverItem::Mixer {
+                    rack: r1,
+                    slot: Some(cadence_app::MixerSlot::Fader),
+                },
+            ),
+            radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
+        }));
+    };
+    hover_gain(&mut app);
 
     assert!(!app.flags().rack_muted(r1));
     app.press_keys(["w"]).unwrap();
@@ -97,6 +104,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     .unwrap();
     assert!((app.read_param_native(r1_gain).unwrap() - 0.42).abs() < 1e-5);
 
+    hover_gain(&mut app);
     app.press_keys(["e", "-", "6", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(
@@ -104,12 +112,14 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
         "`E` must edit the hovered parameter directly"
     );
 
+    hover_gain(&mut app);
     app.press_keys(["0"]).unwrap();
     assert!(
         (app.read_param_native(r1_gain).unwrap() - 1.0).abs() < 1e-5,
         "`0` must reset the hovered parameter to unity default"
     );
 
+    hover_gain(&mut app);
     app.press_keys(["q"]).unwrap();
     assert_eq!(
         app.radial().map(|r| r.target),

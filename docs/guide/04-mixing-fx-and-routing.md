@@ -20,7 +20,8 @@ Try Afterglow’s first Drop at bar 25. Select **Anthem Lead** and follow its ca
 Double-click a strip’s name to open its Sound Rack. The Mixer strip and the rack share the same inserts and output. A Bus, Return or Master has audio processing controls without a keyboard map or playable zones.
 
 - Drag a fader, pan control or send level. Hold `Shift` during a drag for small adjustments. Double-click a fader or press `E` over it for a precise value such as `-3 dB`. Press `0` to reset a control. If you have a [live adjustment](05-macros-and-modulation.md#ride-release-or-keep), the first reset releases it.
-- Click an insert to select it. Press `W` over the insert to compare the processed and bypassed sound. Double-click the insert to open its controls. Use the strip’s mute and solo buttons to hear it in context. Master has mute only.
+- Point at a strip, fader or pan control for `W` mute and `S` solo. Master has mute only. Over an insert, `W` toggles bypass and `S` leaves the mix alone. Over a send, output, duck row or empty Mixer header, neither key changes the sound. Use `F` over the Mixer to reset its view. These quick gestures preserve focus and selection. Click the strip to select it.
+- Click an insert to select it. Double-click the insert to open its controls.
 - Right-click the strip’s name for **Add Chain FX** and **Routing & Sends**. Right-clicking a dial or fader opens that parameter’s controls instead. Press `C` over the Mixer to open the add picker for the selected rack.
 
 ## Build a drum bus and a shared echo

@@ -246,13 +246,6 @@ impl App {
                     self.set_control_cursor(pos);
                 }
             }
-            HoveredEntity::MixerRack { rack, slot } => {
-                if self.workspace.select_mixer_strip(self.doc.project(), rack) {
-                    if let Some(slot) = slot {
-                        self.set_mixer_slot(slot);
-                    }
-                }
-            }
             HoveredEntity::BankSection { index } => {
                 if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
                     self.open_section_detail(section_id, false);
@@ -465,6 +458,9 @@ impl App {
         if repeat {
             return Some(Ok(Outcome::default()));
         }
+        if let Some(point) = self.mixer_point() {
+            return Some(self.mute_at_mixer(point));
+        }
         let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
@@ -617,6 +613,9 @@ impl App {
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
+        if let Some(point) = self.mixer_point() {
+            return Some(self.solo_at_mixer(point));
+        }
         let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         if let Some(HoveredEntity::RackZone {
             rack_id, zone_id, ..
@@ -1015,6 +1014,12 @@ impl App {
     }
 
     fn execute_hover_fit_frame_zoom(&mut self) {
+        if let Some(target) = self.mixer_point() {
+            if let Some(tile) = target.tile {
+                self.fit_mixer(tile);
+            }
+            return;
+        }
         self.focus_hovered_spot_for_action();
         match self.focused_deck_kind() {
             Some(deck @ (layout::DeckKind::Arrange | layout::DeckKind::Pattern)) => {
@@ -1026,10 +1031,7 @@ impl App {
                 | layout::DeckKind::Graph
                 | layout::DeckKind::Macros),
             ) => self.reset_deck_zoom(deck),
-            Some(layout::DeckKind::Mixer) => {
-                self.workspace.reset_mixer_scroll();
-                self.reset_deck_zoom(layout::DeckKind::Mixer);
-            }
+            Some(layout::DeckKind::Mixer) => self.fit_mixer(self.layout().focus()),
             Some(layout::DeckKind::Bank) => {
                 self.workspace.reset_bank_pan();
                 self.reset_deck_zoom(layout::DeckKind::Bank);
