@@ -647,13 +647,32 @@ impl DriveStage {
         self.set_paced(mode, tone_hz, block_dc, Pace::Glide);
     }
 
+    /// Switches the saturation circuit along its crossfade without disturbing the tone
+    /// filter or DC blocker.
+    #[inline]
+    pub fn set_mode(&mut self, mode: DriveMode) {
+        self.circuit.set(mode);
+    }
+
+    /// Aims the tone filter cutoff at `pace` without disturbing the circuit or DC blocker.
+    #[inline]
+    pub fn aim_tone(&mut self, tone_hz: f32, pace: Pace) {
+        self.tone.aim(tone_hz, pace);
+    }
+
+    /// Fades the DC blocker in or out without disturbing the circuit or tone filter.
+    #[inline]
+    pub fn set_block_dc(&mut self, block_dc: bool) {
+        self.dc_block.set_target(Self::weight(block_dc));
+    }
+
     /// Sets what it moves to at `pace`: another circuit is crossed over to, the tone moves
     /// at `pace`, and the DC blocker fades in or out.
     #[inline]
     pub fn set_paced(&mut self, mode: DriveMode, tone_hz: f32, block_dc: bool, pace: Pace) {
-        self.circuit.set(mode);
-        self.tone.aim(tone_hz, pace);
-        self.dc_block.set_target(Self::weight(block_dc));
+        self.set_mode(mode);
+        self.aim_tone(tone_hz, pace);
+        self.set_block_dc(block_dc);
     }
 
     /// Is at once where it was going, and keeps the sound it holds.
