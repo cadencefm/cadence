@@ -558,7 +558,6 @@ impl Project {
                                 at: song_step as usize,
                                 offset: event.offset,
                                 ctx: event.ctx,
-                                rack: lane.rack,
                                 event: event.event,
                                 controls: event.controls,
                                 origin: EventOrigin {
@@ -578,7 +577,7 @@ impl Project {
         }
         let live_addrs: Vec<ParamRef> = live_values.iter().map(|(a, _)| *a).collect();
         out.write_sound_automation(self, &live_addrs, |at| (self, Some(at as u64), live_values))?;
-        out.finish()
+        out.finish(None)
     }
 
     /// Build a native `ScoreWindow` builder sized to `(bars, length)` steps, accounting for `live_values`
@@ -611,7 +610,6 @@ impl Project {
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
-            required: HashSet::new(),
             length,
         })
     }
@@ -636,7 +634,7 @@ impl Project {
             base.live_window.is_none(),
             "patch_score_sound only supports arrangement scores"
         );
-        let length = base.step_ranges.len().max(1);
+        let length = base.arrangement_steps();
         let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = VoiceAutomation::default();
         let (mut racks, master) = build_score_racks(self, &mut mod_lanes, &[])?;
@@ -1046,7 +1044,6 @@ pub(super) struct ScoreBuilder {
     locks: Vec<ParamLock>,
     mod_lanes: VoiceAutomation,
     provenance: Vec<EventOrigin>,
-    required: HashSet<Id>,
     length: usize,
 }
 
@@ -1057,7 +1054,6 @@ pub(super) struct EventWrite<'a> {
     pub(super) offset: f32,
     /// The context the event sounds in; its key turns the event's pitch into a MIDI note.
     pub(super) ctx: EvalContext<'a>,
-    pub(super) rack: Id,
     pub(super) event: NoteEvent,
     pub(super) controls: Vec<(String, f32)>,
     pub(super) origin: EventOrigin,
@@ -1075,13 +1071,12 @@ impl ScoreBuilder {
             at,
             offset,
             ctx,
-            rack,
             mut event,
             controls,
             origin,
         } = write;
         let index = self
-            .rack_index(rack)
+            .rack_index(origin.rack)
             .context("Lane voice rack is missing from the score")?;
         let rack_idx = index as u8;
         let lane_order = song
@@ -1151,7 +1146,6 @@ impl ScoreBuilder {
             lock_len,
         };
         self.buckets[at].push((lane_order, score_event));
-        self.required.insert(rack);
         self.provenance.push(origin);
         Ok(())
     }
@@ -1177,30 +1171,23 @@ impl ScoreBuilder {
         )
     }
 
-    pub(super) fn finish(mut self) -> Result<ScoreWindow> {
-        let mut events = Vec::new();
-        let mut step_ranges = Vec::with_capacity(self.length);
-        for mut bucket in self.buckets {
-            bucket.sort_by(|(lane_a, a), (lane_b, b)| {
-                a.offset
-                    .total_cmp(&b.offset)
-                    .then_with(|| a.rack_idx.cmp(&b.rack_idx))
-                    .then_with(|| lane_a.cmp(lane_b))
-            });
-            let start = events.len() as u32;
-            events.extend(bucket.into_iter().map(|(_, event)| event));
-            let end = events.len() as u32;
-            step_ranges.push((start, end));
-        }
+    pub(super) fn finish(
+        mut self,
+        reused: Option<Arc<crate::score::Notes>>,
+    ) -> Result<ScoreWindow> {
+        let notes = match reused {
+            Some(notes) => notes,
+            None => Arc::new(crate::score::Notes::from_steps(
+                self.buckets,
+                self.locks,
+                self.provenance,
+            )?),
+        };
         // Leave `step_bpm` empty when every slot equals `self.bpm` so sound-only tempo updates
         // via `ScoreWindow::with_sound_updates` take effect immediately without stale maps.
         if self.step_bpm.iter().all(|&b| (b - self.bpm).abs() < 1e-9) {
             self.step_bpm.clear();
         }
-        let mut required_rack_ids: Vec<_> = self.required.into_iter().collect();
-        required_rack_ids.sort_unstable();
-        self.provenance
-            .sort_by_key(|p| (p.song_step, p.rack, p.placement));
         let score = ScoreWindow {
             title: self.title,
             bpm: self.bpm,
@@ -1213,14 +1200,10 @@ impl ScoreBuilder {
             racks: self.racks,
             master: self.master,
             mixer: self.mixer,
-            events,
-            step_ranges,
+            notes,
             step_bpm: self.step_bpm,
-            locks: self.locks,
             mod_lanes: self.mod_lanes.normalized,
             frame_lanes: self.mod_lanes.frames,
-            required_rack_ids,
-            provenance: self.provenance,
         };
         score.validate()?;
         Ok(score)

@@ -881,7 +881,7 @@ impl App {
             .filter(|s| {
                 self.doc
                     .compiled()
-                    .required_rack_ids
+                    .required_rack_ids()
                     .contains(&s.key.rack_id)
             })
             .collect()

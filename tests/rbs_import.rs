@@ -1707,7 +1707,7 @@ fn bank_launchpad_populates_all_non_empty_slots_up_to_32_without_altering_song_a
     );
     let base_score = base_proj.compile().unwrap();
     let rich_score = rich_proj.compile().unwrap();
-    assert_eq!(base_score.events, rich_score.events);
+    assert_eq!(base_score.events(), rich_score.events());
 }
 
 #[test]

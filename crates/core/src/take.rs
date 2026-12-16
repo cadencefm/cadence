@@ -946,8 +946,9 @@ impl Take {
                 },
                 TakeChange::Segment { segment } => Change::Timeline { segment: *segment },
                 TakeChange::Edits { edits } => {
-                    let mut next = (*state.project).clone();
-                    next.apply_transaction_validated(edits)
+                    let next = state
+                        .project
+                        .edited(edits)
                         .with_context(|| format!("Take edit at step {}", event.at))?;
                     Change::Song {
                         project: Arc::new(next),

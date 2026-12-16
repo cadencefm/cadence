@@ -143,7 +143,7 @@ fn voice_reference_velocity(score: &cadence_core::score::ScoreWindow, rack_id: u
         return 1.0;
     };
     let mut max_vel = 0.0_f32;
-    for ev in &score.events {
+    for ev in score.events() {
         if usize::from(ev.rack_idx) == rack_idx {
             max_vel = max_vel.max(ev.velocity.clamp(0.0, 1.0));
             for tone in ev.chord_tones() {

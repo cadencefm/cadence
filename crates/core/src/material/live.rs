@@ -284,7 +284,6 @@ impl Project {
                     at: ctx.at,
                     offset: event.offset,
                     ctx: event.ctx,
-                    rack: lane.rack,
                     event: event.event,
                     controls: event.controls,
                     origin: EventOrigin {
@@ -390,12 +389,24 @@ impl Project {
         audition_patch: Option<RackPatch>,
         filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        let max_ring = crate::material::MAX_SONG_STEPS as u64;
-        ensure!(
-            (1..=max_ring).contains(&ring_steps),
-            "Live window must be 1..={max_ring} steps"
-        );
-        let ring = ring_steps;
+        self.compile_window(
+            flags,
+            crate::live::Window::new(base, ring_steps),
+            segments,
+            audition_patch,
+            filter_grooves,
+        )
+    }
+
+    pub(crate) fn compile_window(
+        &self,
+        flags: &LiveFlags,
+        window: crate::live::Window<'_>,
+        segments: &[LiveSegment<'_>],
+        audition_patch: Option<RackPatch>,
+        filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
+    ) -> Result<ScoreWindow> {
+        let (base, ring, end) = window.bounds()?;
         let spb = self.time_signature.steps_per_bar().max(1) as u64;
         let bars = (ring.div_ceil(spb) as usize).clamp(1, MAX_BARS);
         ensure!(
@@ -449,7 +460,6 @@ impl Project {
             &all_seg_live,
             filter_grooves,
         )?;
-        let end = base + ring;
         let stop_at = if solo_audition_any {
             None
         } else {
@@ -460,12 +470,17 @@ impl Project {
             end,
             stop_at,
         });
-        let mut eval_buf = Vec::with_capacity(4);
+        let notes = window.notes_for(&statics, segments);
+        let mut eval_buf = Vec::new();
         // What each segment's song plays on each lane, resolved once.
-        let sheets: Vec<super::Sheets<'_>> = segments
-            .iter()
-            .map(|segment| segment.song.sheets())
-            .collect();
+        let sheets: Vec<_> = if notes.is_none() {
+            segments
+                .iter()
+                .map(|segment| segment.song.sheets())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let default_voice = VoiceSlots::default();
         for step in base..end {
             let segment_index = segments
@@ -493,6 +508,9 @@ impl Project {
                 song.tempo_at(tempo_step, segment.live_values)
             };
 
+            if notes.is_some() {
+                continue;
+            }
             if !solo_audition {
                 // A live Override replaces what its own lane plays. Other lanes keep playing,
                 // including lanes that play the same Voice Rack.
@@ -550,7 +568,6 @@ impl Project {
                                 at,
                                 offset: event.offset,
                                 ctx: event.ctx,
-                                rack: lane.rack,
                                 event: event.event,
                                 controls: event.controls,
                                 origin: EventOrigin {
@@ -613,7 +630,6 @@ impl Project {
                                     at,
                                     offset: ev.offset,
                                     ctx: source.definition_context(),
-                                    rack: aud.rack,
                                     event: ev.event,
                                     controls: ev.controls,
                                     origin: EventOrigin {
@@ -658,7 +674,7 @@ impl Project {
                 (song, Some(mod_step), segment.live_values)
             })?;
         }
-        out.finish()
+        out.finish(notes)
     }
 
     /// Whether `next` differs from `self` only in per-step timeline/score state (`nodes`,
@@ -741,7 +757,7 @@ impl Project {
             && self.macros.iter().zip(&next.macros).all(|(a, b)| {
                 a.index == b.index
                     && a.bindings == b.bindings
-                    && (!macro_has_score_binding(a) || (a.value - b.value).abs() <= f32::EPSILON)
+                    && (!macro_has_score_binding(a) || a.value == b.value)
             });
         let voice_structural_equal = |va: Option<&RackPatch>, vb: Option<&RackPatch>| match (va, vb)
         {

@@ -496,7 +496,7 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
     if score.step_bpm.is_empty() {
         return (until - from) as f64 * score.step_seconds();
     }
-    let len = score.step_ranges.len();
+    let len = score.arrangement_steps();
     if len == 0 {
         return (until - from) as f64 * score.step_seconds();
     }

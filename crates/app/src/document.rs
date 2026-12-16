@@ -382,20 +382,29 @@ impl Document {
         let mut ids = self.transaction_ids();
         (0..count).map(|_| ids.allocate()).collect()
     }
-    /// Validate a transaction against a copy of the project, taking the sound-only
-    /// fast path strictly when `self.project.sound_patch_compatible(&next)` holds.
-    fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
-        let mut next = self.project.clone();
-        next.apply_transaction_validated(edits)?;
-        let compiled = if self.project.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                &self.compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
+    fn score_from(
+        &self,
+        base: &Project,
+        base_flags: &LiveFlags,
+        score: &ScoreWindow,
+        next: &Project,
+        flags: &LiveFlags,
+    ) -> Result<ScoreWindow> {
+        let grooves = self.filter_grooves_bank();
+        if flags.same_lanes(base_flags) && base.sound_patch_compatible(next) {
+            next.patch_score_sound_with_grooves(score, flags, grooves)
         } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
+            next.compile_with_grooves(flags, &[], grooves)
+        }
+    }
+
+    fn score_for(&self, next: &Project, flags: &LiveFlags) -> Result<ScoreWindow> {
+        self.score_from(&self.project, &self.flags, &self.compiled, next, flags)
+    }
+
+    fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
+        let next = self.project.edited(edits)?;
+        let compiled = self.score_for(&next, &self.flags)?;
         Ok(PreparedEdit {
             retired: Retirement::for_edits(&self.project, edits),
             project: next,
@@ -408,18 +417,7 @@ impl Document {
         if flags == self.flags {
             return Ok(None);
         }
-        let compiled = if flags.muted_lanes == self.flags.muted_lanes
-            && flags.solo_lanes == self.flags.solo_lanes
-        {
-            self.project.patch_score_sound_with_grooves(
-                &self.compiled,
-                &flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            self.project
-                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?
-        };
+        let compiled = self.score_for(&self.project, &flags)?;
         Ok(Some(PreparedFlags { flags, compiled }))
     }
 
@@ -502,17 +500,8 @@ impl Document {
         rack_id: Id,
         voice: RackPatch,
     ) -> Result<()> {
-        let mut next = base.clone();
-        next.apply_transaction_validated(&[Edit::UpdateRackVoice { id: rack_id, voice }])?;
-        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                base_compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
+        let next = base.edited(&[Edit::UpdateRackVoice { id: rack_id, voice }])?;
+        let compiled = self.score_from(base, base_flags, base_compiled, &next, &self.flags)?;
         self.project = next;
         self.compiled = compiled;
         Ok(())
@@ -543,15 +532,7 @@ impl Document {
         }
         ensure!(found, "Filter effect #{device_id} not found");
         next.validate()?;
-        let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
-            next.patch_score_sound_with_grooves(
-                base_compiled,
-                &self.flags,
-                self.filter_grooves_bank(),
-            )?
-        } else {
-            next.compile_with_grooves(&self.flags, &[], self.filter_grooves_bank())?
-        };
+        let compiled = self.score_from(base, base_flags, base_compiled, &next, &self.flags)?;
         self.project = next;
         self.compiled = compiled;
         Ok(())
@@ -598,10 +579,13 @@ impl Document {
             self.flags.clone()
         };
         entry.project.prune_flags(&mut flags);
-        let compiled =
+        let compiled = if boundary {
             entry
                 .project
-                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
+                .compile_with_grooves(&flags, &[], self.filter_grooves_bank())?
+        } else {
+            self.score_for(&entry.project, &flags)?
+        };
         Ok(PreparedFlags { flags, compiled })
     }
 

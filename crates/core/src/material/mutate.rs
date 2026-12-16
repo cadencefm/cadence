@@ -208,7 +208,9 @@ impl Project {
         None
     }
 
-    fn build_validated_candidate(&self, edits: &[Edit]) -> Result<Project> {
+    /// Return the validated result of one atomic edit, collecting unreachable
+    /// unnamed nodes on material changes. The current revision remains available for playback.
+    pub fn edited(&self, edits: &[Edit]) -> Result<Project> {
         ensure!(
             edits.len() <= MAX_TRANSACTION_EDITS,
             "Transaction exceeds {MAX_TRANSACTION_EDITS} operations"
@@ -267,10 +269,9 @@ impl Project {
         Ok(candidate)
     }
 
-    /// Apply an atomic transaction, collect unreachable unnamed nodes, and validate the
-    /// resulting project without compiling a full score.
+    /// Install the result of [`Project::edited`] without compiling a score.
     pub fn apply_transaction_validated(&mut self, edits: &[Edit]) -> Result<()> {
-        let candidate = self.build_validated_candidate(edits)?;
+        let candidate = self.edited(edits)?;
         *self = candidate;
         Ok(())
     }
@@ -293,7 +294,7 @@ impl Project {
         flags: &LiveFlags,
         filter_grooves: std::sync::Arc<[crate::filter_patterns::CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
-        let candidate = self.build_validated_candidate(edits)?;
+        let candidate = self.edited(edits)?;
         let compiled = candidate.compile_validated_with_grooves(flags, &[], filter_grooves)?;
         *self = candidate;
         Ok(compiled)

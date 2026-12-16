@@ -23,7 +23,7 @@ fn empty_workspace_has_a_real_horizon_and_no_phony_racks() {
     let prepared = p.compile().unwrap();
     assert!(prepared.racks.is_empty());
     assert_eq!(prepared.bars(), 256);
-    assert!(prepared.racks.is_empty() && prepared.required_rack_ids.is_empty());
+    assert!(prepared.racks.is_empty() && prepared.required_rack_ids().is_empty());
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn lanes_sharing_a_voice_rack_all_reach_it_in_lane_order() {
         }
     }
     let lanes_heard: Vec<_> = layered
-        .provenance
+        .provenance()
         .iter()
         .filter(|o| o.rack == shared && (80..96).contains(&o.song_step))
         .map(|o| order.iter().position(|&id| id == o.lane).unwrap())
@@ -288,9 +288,9 @@ fn audio_mute_does_not_erase_events_but_lane_activation_does() {
     flags.set_lane_muted(3, true);
     let disabled = p.compile_with_flags(&flags).unwrap();
     assert!(disabled.event_for(kick, 64).is_none());
-    assert!(!disabled.required_rack_ids.contains(&3));
+    assert!(!disabled.required_rack_ids().contains(&3));
     assert!(p.evaluate_node(6, 64).unwrap().active());
-    assert!(disabled.provenance.iter().all(|e| e.lane != 3));
+    assert!(disabled.provenance().iter().all(|e| e.lane != 3));
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn unplaced_sampler_keeps_identity_without_becoming_a_required_render_asset() {
         })
         .unwrap();
     assert!(prepared.rack_index(6).is_some());
-    assert!(!prepared.required_rack_ids.contains(&6));
+    assert!(!prepared.required_rack_ids().contains(&6));
     assert_eq!(prepared.racks[prepared.rack_index(6).unwrap()].id(), 6);
 }
 

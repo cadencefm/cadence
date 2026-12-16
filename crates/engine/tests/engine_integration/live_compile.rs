@@ -84,7 +84,7 @@ fn song_phase_slots_play_the_same_notes_as_song_phase_placements() {
         assert_eq!(a.map(|e| e.midi), b.map(|e| e.midi), "step {step}");
     }
     assert!(live
-        .provenance
+        .provenance()
         .iter()
         .all(|p| p.lane == LEAD && p.node == LEAD_ENTRY.node));
 }
@@ -128,7 +128,11 @@ fn a_pending_launch_starts_on_its_boundary_and_restart_phase_counts_from_there()
     let kick = track_of(&project, &live, 3);
     assert!((0..32).all(|s| live.event_for(kick, s).is_none()));
     assert!(live.event_for(kick, 32).is_some());
-    let first = live.provenance.iter().find(|p| p.song_step == 32).unwrap();
+    let first = live
+        .provenance()
+        .iter()
+        .find(|p| p.song_step == 32)
+        .unwrap();
     assert_eq!(first.pattern_time, 0);
     assert_eq!(first.node, KICK_ENTRY.node);
 }
@@ -162,7 +166,7 @@ fn the_ring_holds_steps_beyond_the_arrangement_and_is_silent_outside_its_window(
     assert!(window.contains(base) && !window.contains(base - 1));
     // Restart phase from anchor 0: source time equals the live step.
     let event = live
-        .provenance
+        .provenance()
         .iter()
         .find(|p| u64::from(p.song_step) == base)
         .expect("kick on the bar");

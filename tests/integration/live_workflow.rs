@@ -792,7 +792,7 @@ fn a_node_launched_while_the_song_plays_overrides_its_lane_over_the_arrangement(
     );
     let origins = |app: &App, lane: Id, from: u32| -> Vec<Id> {
         app.audio_compiled()
-            .provenance
+            .provenance()
             .iter()
             .filter(|o| o.lane == lane && o.song_step >= from && o.song_step < from + 64)
             .map(|o| o.node)

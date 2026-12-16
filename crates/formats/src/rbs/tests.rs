@@ -238,7 +238,7 @@ fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
     // Must compile cleanly into a valid executable ScoreWindow!
     let score = project.compile().unwrap();
     assert_eq!(score.bars(), 4);
-    assert!(!score.events.is_empty());
+    assert!(!score.events().is_empty());
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn synthetic_rebirth_1x_smf_parses_and_compiles() {
     assert_eq!(preview.version, summary.version);
     assert!((preview.bpm - project.bpm.as_f64()).abs() < 1e-6);
     let score = project.compile().unwrap();
-    assert!(!score.events.is_empty());
+    assert!(!score.events().is_empty());
 }
 
 #[test]

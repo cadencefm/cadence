@@ -149,7 +149,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
     let sorted = bank.is_sorted_by_key(|(id, _)| *id);
     let mut issues = Vec::new();
     for sr in &score.racks {
-        if !score.required_rack_ids.contains(&sr.id()) {
+        if !score.required_rack_ids().contains(&sr.id()) {
             continue;
         }
         let Some(voice) = sr.voice() else {

@@ -5,6 +5,11 @@
 //! song revision. Song edits made while performing are applied to the document
 //! at once (so editors show them), and the performance records the document
 //! snapshot to be *heard* from the change's boundary.
+mod notes;
+
+pub(crate) use notes::Window;
+use notes::WindowNotes;
+
 use crate::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
     LIVE_RING_STEPS,
@@ -146,6 +151,8 @@ impl PerformanceState {
 
 #[derive(Clone, Debug)]
 pub struct Performance {
+    /// Last single-segment reading. Cloned candidates share it until publication.
+    notes: Option<Arc<WindowNotes>>,
     /// Landed state after every change reached by the transport.
     state: PerformanceState,
     /// Landed plus pending timeline segments, for O(log n) future step queries.
@@ -175,6 +182,7 @@ impl Performance {
     pub fn new_with_flags(project: &Project, flags: LiveFlags) -> Self {
         let initial = Segment::new(0, 0, None, project.end);
         Self {
+            notes: None,
             state: PerformanceState {
                 project: Arc::new(project.clone()),
                 flags,
@@ -582,10 +590,6 @@ impl Performance {
     ) -> Result<ScoreWindow> {
         let last = self.next_step.saturating_sub(1);
         let base = statics.bar_map().snap_bar_down(last);
-        anyhow::ensure!(
-            base.checked_add(LIVE_RING_STEPS).is_some(),
-            "Live transport window exceeds step range"
-        );
         let mut owned: Vec<(u64, PerformanceState)> = vec![(0, self.state.clone())];
         for pending in self.ordered() {
             let (from, state) = owned.last_mut().expect("initial live state");
@@ -609,14 +613,15 @@ impl Performance {
                 live_values: &state.live_values,
             })
             .collect();
-        let audio = statics.compile_live_steps_with_grooves(
+        let window = notes::Window::for_performance(base, self.notes.as_deref());
+        let audio = statics.compile_window(
             current_flags,
-            base,
-            LIVE_RING_STEPS,
+            window,
             &segments,
             audition_patch,
             filter_grooves,
         )?;
+        self.notes = WindowNotes::remember(statics, self.audition, owned, base, &audio);
         self.base = base;
         Ok(audio)
     }

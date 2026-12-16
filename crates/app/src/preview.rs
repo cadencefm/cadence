@@ -662,7 +662,7 @@ impl App {
             scope: self.workspace.pattern_scope(),
             modulations: self.doc.project().modulations.clone(),
             ducks: self.doc.project().ducks.clone(),
-            required_rack_ids: self.doc.compiled().required_rack_ids.clone(),
+            required_rack_ids: self.doc.compiled().required_rack_ids().to_vec(),
         }
     }
 

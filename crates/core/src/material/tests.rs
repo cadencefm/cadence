@@ -499,7 +499,7 @@ fn validated_extreme_degree_compositions_compile_cleanly() {
     p.lanes[1].placements[0].node = nfv;
     p.validate().unwrap();
     let score = p.compile().unwrap();
-    assert!(!score.events.is_empty());
+    assert!(!score.events().is_empty());
 }
 
 #[test]
@@ -808,7 +808,7 @@ fn per_note_controls_sample_fractional_offset_and_a_live_override_replaces_only_
     assert_eq!(heard(1), [Some(p.lanes[0].id)]);
     // Lane 2's own arrangement is replaced for as long as the Override is active.
     assert!(live_score
-        .provenance
+        .provenance()
         .iter()
         .all(|origin| origin.lane != p.lanes[1].id || origin.node == sparse_node));
 }
@@ -3298,7 +3298,7 @@ fn a_section_plays_its_items_in_every_instance_over_the_song_beneath() {
     // Each event says which placement and node made it: the item's inside, the song's outside.
     let origin_at = |step: u32| {
         score
-            .provenance
+            .provenance()
             .iter()
             .find(|origin| origin.song_step == step)
             .map(|origin| (origin.placement, origin.node))
@@ -5030,7 +5030,11 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     }])
     .unwrap();
     assert!(p.check_control_warnings().is_empty());
-    assert!(p.compile().unwrap().locks.is_empty());
+    let score = p.compile().unwrap();
+    assert!(score
+        .events()
+        .iter()
+        .all(|event| score.event_locks(event).is_empty()));
 
     // 5. Exhaustive can_bypass() verification across all 13 bypassable and 5 non-bypassable ops.
     let bypassable_ops: Vec<(TransformOp, Id, Vec<Id>)> = vec![
@@ -6337,7 +6341,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     let patched = sound_only
         .patch_score_sound(&compiled_base, &LiveFlags::default())
         .unwrap();
-    assert_eq!(patched.events, compiled_base.events);
+    assert_eq!(patched.events(), compiled_base.events());
     assert!((patched.bpm - 128.0).abs() < 1e-6);
     assert!((patched.racks[0].rack.voice_patch().unwrap().gain_db - (-4.5)).abs() < 1e-6);
 }
@@ -6966,7 +6970,7 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
         live_values: &[],
     };
     let live_score = p.compile_live(&flags, 0, &[seg_none]).unwrap();
-    assert!(!live_score.events.is_empty());
+    assert!(!live_score.events().is_empty());
 }
 
 #[test]
@@ -7155,22 +7159,22 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     // Under `ContextMode::Own`, the pickup step 15 belongs to Chorus (`root_midi = 67`),
     // so when swing pushes it into step 16 its `prev_ctx` resolves degree 1 as G4 (67).
     let score_own = sp.compile_with_flags(&LiveFlags::default()).unwrap();
-    let (s16, e16) = score_own.step_ranges[16];
+    let pickup = score_own.step_events(16);
     assert_eq!(
-        e16 - s16,
+        pickup.len(),
         1,
         "swung pickup step 15 must carry over into step 16"
     );
-    assert_eq!(score_own.events[s16 as usize].midi, 67);
+    assert_eq!(pickup[0].midi, 67);
 
     // Under `ContextMode::Follow`, pickup step 15 precedes Chorus and reads Song root C4 (60).
     if let Item::Play { placement, .. } = &mut sp.sections[0].items[0] {
         placement.context = ContextMode::Follow;
     }
     let score_follow = sp.compile_with_flags(&LiveFlags::default()).unwrap();
-    let (s16_f, e16_f) = score_follow.step_ranges[16];
-    assert_eq!(e16_f - s16_f, 1);
-    assert_eq!(score_follow.events[s16_f as usize].midi, 60);
+    let pickup = score_follow.step_events(16);
+    assert_eq!(pickup.len(), 1);
+    assert_eq!(pickup[0].midi, 60);
 }
 
 #[test]

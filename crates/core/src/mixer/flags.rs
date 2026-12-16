@@ -25,6 +25,12 @@ impl LiveFlags {
             && !self.master_muted
     }
 
+    /// Only lane flags determine which notes enter a score. Rack flags
+    /// affect the mix after those notes have been evaluated.
+    pub fn same_lanes(&self, other: &Self) -> bool {
+        self.muted_lanes == other.muted_lanes && self.solo_lanes == other.solo_lanes
+    }
+
     pub fn lane_muted(&self, lane: u64) -> bool {
         self.muted_lanes.contains(&lane)
     }

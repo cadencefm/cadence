@@ -946,7 +946,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
         let lane_id = project.lanes[lane].id;
         let score = project.compile().unwrap();
         let origins: Vec<_> = score
-            .provenance
+            .provenance()
             .iter()
             .filter(|o| o.lane == lane_id && u64::from(o.song_step) == step)
             .map(|o| o.rack)
@@ -4878,7 +4878,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     let score = app.project().compile().unwrap();
     let origin_node_at = |step: u32| -> Id {
         score
-            .provenance
+            .provenance()
             .iter()
             .find(|o| o.lane == lead_lane && o.song_step == step)
             .expect("provenance at step")
