@@ -24,6 +24,16 @@ Double-click a strip’s name to open its Sound Rack. The Mixer strip and the ra
 - Click an insert to select it. Double-click the insert to open its controls.
 - Right-click the strip’s name for **Add Chain FX** and **Routing & Sends**. Right-clicking a dial or fader opens that parameter’s controls instead. Press `C` over the Mixer to open the add picker for the selected rack.
 
+## Solo a group with one effect
+
+Play Afterglow’s first Drop. Point at each strip name and press `S` to toggle its solo.
+
+1. Solo **Drums**. You hear the drums with their Echo and Hall sends.
+2. Add **Echo**. The direct drums stay audible alongside their echoes. Hall drops out. Club Kick stays in the mix even though it has no Echo send.
+3. Turn off **Drums**, leaving **Echo** soloed. You hear only Echo, now fed by the whole unmuted mix.
+
+Soloing a bus includes its inputs. Soloing several returns lets you hear those effects together. Muting a soloed return silences it and takes it out of the return selection. With no active return solos, the other unmuted returns pass normally.
+
 ## Build a drum bus and a shared echo
 
 Afterglow already has a Drums bus and an Echo return. To build your own, start with a song that has at least one drum Voice Rack.

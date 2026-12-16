@@ -2,6 +2,7 @@
 //! Prepared storage and fixed routing tables keep processing zero-alloc and
 //! independent of frontend, filesystem, and audio-device APIs.
 mod offline;
+mod solo;
 
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
@@ -20,6 +21,7 @@ use cadence_core::rack::LfoModule;
 use cadence_core::runtime::{EffectMeter, RackMeter, RackModOutput};
 use cadence_core::score::ScoreWindow;
 use offline::StageWindow;
+use solo::{ChainGates, SoloRouting};
 
 const MASTER: usize = MAX_RACKS;
 /// Gain-reduction meter hold snap floor in dB (`0.0001 dB`).
@@ -221,9 +223,6 @@ struct SendPlan {
 struct RackPlan {
     rack: Option<RackRef>,
     role: RackSlotRole,
-    source_enabled: bool,
-    muted: bool,
-    solo: bool,
     /// Downstream rack slot index in `0..MAX_RACK_SLOTS`, or `None` for Inactive / Master.
     output: Option<u8>,
     /// Packed indices into `MixerEngine::effects`, with unused trailing entries `None`.
@@ -240,6 +239,7 @@ struct RackPlan {
     target_scale: f32,
     pdc_delay: usize,
     max_pdc_delay: usize,
+    input_latency: usize,
     output_latency: usize,
     meter: MeterState,
 }
@@ -249,9 +249,6 @@ impl Default for RackPlan {
         Self {
             rack: None,
             role: RackSlotRole::Inactive,
-            source_enabled: true,
-            muted: false,
-            solo: false,
             output: None,
             chain: [None; MAX_CHAIN_EFFECTS],
             sends: [SendPlan::default(); MAX_SENDS],
@@ -265,6 +262,7 @@ impl Default for RackPlan {
             target_scale: 1.0,
             pdc_delay: 0,
             max_pdc_delay: 0,
+            input_latency: 0,
             output_latency: 0,
             meter: MeterState::default(),
         }
@@ -1002,7 +1000,7 @@ pub(crate) struct MixerEngine {
     total_output_latency: usize,
     sample_rate: f64,
     envelope_smoothing: f32,
-    wet_only: bool,
+    solo: SoloRouting,
     smoothing: f32,
     meter_decay: f32,
     hold_frames: u32,
@@ -1058,7 +1056,7 @@ impl MixerEngine {
             total_output_latency: 0,
             sample_rate: sr,
             envelope_smoothing: one_pole_coeff_ms(1.0, sr) as f32,
-            wet_only: false,
+            solo: SoloRouting::new(pdc_cap),
             smoothing: one_pole_coeff_ms(10.0, sr) as f32,
             meter_decay: one_pole_decay_ms(300.0, sr) as f32,
             hold_frames: (1.5 * sr).round().max(1.0) as u32,
@@ -1211,7 +1209,6 @@ impl MixerEngine {
 
         std::mem::swap(&mut self.racks, &mut self.previous_racks);
         self.racks.fill(RackPlan::default());
-        let flags = &score.mixer.flags;
         let visible_racks = &score.racks[..score.racks.len().min(MAX_RACKS)];
         let rack_slot = |id: u64| {
             visible_racks
@@ -1219,10 +1216,6 @@ impl MixerEngine {
                 .position(|sr| sr.rack.id == id)
                 .unwrap_or(MASTER)
         };
-        let source_solo = visible_racks.iter().any(|sr| {
-            sr.rack.role() != RackRole::Return && flags.rack_solo(RackRef::Rack(sr.rack.id))
-        });
-
         // Slots 0..MAX_RACKS map 1:1 to `score.racks`, and slot MASTER maps to `score.master`.
         for (slot, sr) in visible_racks.iter().enumerate() {
             let rref = RackRef::Rack(sr.rack.id);
@@ -1304,51 +1297,6 @@ impl MixerEngine {
                     bus_in_degree[target_idx] = bus_in_degree[target_idx].saturating_sub(1);
                 }
             }
-        }
-
-        // Compute ancestor-aware mute/solo `source_enabled` for Voice and Bus Racks.
-        let mut bus_has_solo_descendant = [false; MAX_RACKS];
-        for slot in 0..rack_count {
-            let plan = self.racks[slot];
-            if !plan.role.is_bus_source() || !plan.solo {
-                continue;
-            }
-            let mut cur = plan.output_slot();
-            for _ in 0..MAX_RACKS {
-                let Some(cur_slot) = cur.filter(|&s| s < MASTER) else {
-                    break;
-                };
-                if self.racks[cur_slot].role != RackSlotRole::Bus {
-                    break;
-                }
-                bus_has_solo_descendant[cur_slot] = true;
-                cur = self.racks[cur_slot].output_slot();
-            }
-        }
-        for (slot, &has_solo_desc) in bus_has_solo_descendant.iter().enumerate().take(rack_count) {
-            let plan = self.racks[slot];
-            if !plan.role.is_bus_source() {
-                continue;
-            }
-            let mut ancestor_muted = false;
-            let mut ancestor_solo = false;
-            let mut cur = plan.output_slot();
-            for _ in 0..MAX_RACKS {
-                let Some(cur_slot) = cur.filter(|&s| s < MASTER) else {
-                    break;
-                };
-                if self.racks[cur_slot].role != RackSlotRole::Bus {
-                    break;
-                }
-                ancestor_muted |= self.racks[cur_slot].muted;
-                ancestor_solo |= self.racks[cur_slot].solo;
-                cur = self.racks[cur_slot].output_slot();
-            }
-            let solo_ok = !source_solo
-                || plan.solo
-                || ancestor_solo
-                || (plan.role == RackSlotRole::Bus && has_solo_desc);
-            self.racks[slot].source_enabled = !plan.muted && !ancestor_muted && solo_ok;
         }
 
         // Compute parallel-path Plugin Delay Compensation (PDC) so Limiters on Voice/Bus/Return
@@ -1438,6 +1386,7 @@ impl MixerEngine {
                 }
             }
             self.racks[c_slot].max_pdc_delay = max_pdc;
+            self.racks[c_slot].input_latency = lat.saturating_sub(chain_lat[c_slot]);
             self.racks[c_slot].output_latency = lat;
             let slot_changed = self.previous_racks[c_slot].rack != self.racks[c_slot].rack;
             if boundary || slot_changed || max_pdc == 0 {
@@ -1458,6 +1407,13 @@ impl MixerEngine {
                 master_chain_lat = master_chain_lat.saturating_add(effect.latency_frames());
             }
         }
+        self.solo.adopt(
+            &self.racks[..rack_count],
+            &self.previous_racks,
+            &score.mixer.flags,
+            max_master_in,
+            boundary,
+        );
         self.total_output_latency = max_master_in.saturating_add(master_chain_lat);
         self.racks[MASTER].output_latency = self.total_output_latency;
 
@@ -1623,12 +1579,6 @@ impl MixerEngine {
             }
         }
         self.controls_dirty = true;
-
-        // Ignore muted returns when deciding whether soloed returns isolate wet-only monitoring.
-        self.wet_only = visible_racks.iter().any(|sr| {
-            let rref = RackRef::Rack(sr.rack.id);
-            sr.rack.role() == RackRole::Return && flags.rack_solo(rref) && !flags.rack_muted(rref)
-        });
     }
 
     fn rack_has_automation(plan: &RackPlan, score: &ScoreWindow) -> bool {
@@ -1671,8 +1621,6 @@ impl MixerEngine {
         let out = &r.out;
         let chain = r.chain.as_slice();
         let sends_slice = out.sends.as_slice();
-        let muted = score.mixer.flags.rack_muted(rack);
-        let solo = score.mixer.flags.rack_solo(rack);
         let mut plan = RackPlan {
             rack: Some(rack),
             role,
@@ -1680,8 +1628,6 @@ impl MixerEngine {
             pan: out.pan,
             target_gain: out.gain,
             target_pan: out.pan,
-            muted,
-            solo,
             ..RackPlan::default()
         };
         let old_plan = if !boundary {
@@ -1741,7 +1687,10 @@ impl MixerEngine {
     /// (neither `Master`, the Voice Rack itself, nor any intermediate `Bus` Rack is muted,
     /// non-soloed, or fader-zeroed, and mixer is not in Return-only solo mode).
     pub(crate) fn is_rack_audible(&self, rack_idx: usize) -> bool {
-        if self.wet_only || self.racks[MASTER].muted || self.racks[MASTER].target_gain <= 1e-6 {
+        if !self.solo.direct_to_master()
+            || !self.solo.enabled(MASTER)
+            || self.racks[MASTER].target_gain <= 1e-6
+        {
             return false;
         }
         if rack_idx >= MAX_RACKS || self.racks[rack_idx].role != RackSlotRole::Voice {
@@ -1758,7 +1707,7 @@ impl MixerEngine {
             let Some(plan) = self.racks.get(slot) else {
                 return false;
             };
-            if !plan.source_enabled || plan.muted || plan.target_gain <= 1e-6 {
+            if !self.solo.enabled(slot) || plan.target_gain <= 1e-6 {
                 return false;
             }
             cur = plan.output_slot();
@@ -1963,6 +1912,7 @@ impl MixerEngine {
             line.reset();
         }
         self.pdc_active_frames.fill(0);
+        self.solo.reset();
         for duck in &mut self.ducks {
             duck.elapsed = f64::INFINITY;
             duck.gain = 1.0;
@@ -2173,7 +2123,6 @@ fn step_rack_smoothers(
 
 #[inline]
 fn route_output_block(
-    wet_only: bool,
     plan: RackPlan,
     output: &[[f32; 2]],
     buses: &mut [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
@@ -2184,15 +2133,13 @@ fn route_output_block(
     let n = output.len();
     match plan.output_slot() {
         Some(MASTER) => {
-            if !wet_only {
-                if !*master_active {
-                    master[..n].copy_from_slice(output);
-                    *master_active = true;
-                } else {
-                    for (dst, &src) in master[..n].iter_mut().zip(output) {
-                        dst[0] += src[0];
-                        dst[1] += src[1];
-                    }
+            if !*master_active {
+                master[..n].copy_from_slice(output);
+                *master_active = true;
+            } else {
+                for (dst, &src) in master[..n].iter_mut().zip(output) {
+                    dst[0] += src[0];
+                    dst[1] += src[1];
                 }
             }
         }
@@ -2258,6 +2205,7 @@ fn observe_silent_chain(
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn process_rack_chain_block(
+    gates: ChainGates,
     chain: [Option<u8>; MAX_CHAIN_EFFECTS],
     effects: &mut [EffectSlot],
     input: Option<&[[f32; 2]]>,
@@ -2269,15 +2217,17 @@ fn process_rack_chain_block(
 ) -> bool {
     if let Some(src) = input {
         work.copy_from_slice(src);
-        run_chain_block(chain, effects, work, hold_frames, hold_decay, gr_scratch)
-    } else if !chain_quiet {
-        work.fill([0.0; 2]);
-        run_chain_block(chain, effects, work, hold_frames, hold_decay, gr_scratch)
+        gates.before(work);
     } else {
         work.fill([0.0; 2]);
-        observe_silent_chain(chain, effects, work.len(), hold_frames, hold_decay);
-        false
+        if chain_quiet {
+            observe_silent_chain(chain, effects, work.len(), hold_frames, hold_decay);
+            return false;
+        }
     }
+    let non_finite = run_chain_block(chain, effects, work, hold_frames, hold_decay, gr_scratch);
+    gates.after(work);
+    non_finite
 }
 
 #[inline]
@@ -2405,13 +2355,11 @@ impl MixerEngine {
         let decay = self.meter_decay;
         let hold_frames = self.hold_frames;
         let hold_decay = self.hold_decay;
-        let wet_only = self.wet_only;
 
         let has_input = bus_active[slot];
         let sleep_enabled = self.sleep_enabled();
         let chain_quiet = self.rack_chain_quiet(slot);
         let was_pdc_active = self.pdc_active_frames[slot] > 0;
-        let source_enabled = self.racks[slot].source_enabled;
 
         // Fast sleep: completely silent input, drained chain, and drained PDC line.
         if !has_input && chain_quiet && !was_pdc_active {
@@ -2427,7 +2375,8 @@ impl MixerEngine {
         let scratch = &mut *self.scratch;
         // Muted / non-soloed Rack: keep pre-chain input metering live, drain chain FX
         // with silence until quiet, then skip chain DSP cleanly.
-        if !source_enabled {
+        let gates = self.solo.chain(slot, &self.racks[slot], frames);
+        if gates.closed() {
             let meter = &mut self.racks[slot].meter;
             if has_input {
                 for &inp in &scratch.buses[slot][..frames] {
@@ -2505,7 +2454,6 @@ impl MixerEngine {
                 }
                 if slice_has_audio(&scratch.work[..frames]) {
                     route_output_block(
-                        wet_only,
                         plan,
                         &scratch.work[..frames],
                         &mut scratch.buses,
@@ -2529,6 +2477,7 @@ impl MixerEngine {
         );
         let plan = self.racks[slot];
         let mut chain_non_finite = process_rack_chain_block(
+            gates,
             plan.chain,
             &mut self.effects,
             has_input.then_some(&scratch.buses[slot][..frames]),
@@ -2643,7 +2592,6 @@ impl MixerEngine {
                 }
                 if slice_has_audio(&scratch.work[..frames]) {
                     route_output_block(
-                        wet_only,
                         plan,
                         &scratch.work[..frames],
                         &mut scratch.buses,
@@ -2692,7 +2640,6 @@ impl MixerEngine {
             }
         }
         route_output_block(
-            wet_only,
             plan,
             &scratch.work[..frames],
             &mut scratch.buses,
@@ -2841,6 +2788,17 @@ impl MixerEngine {
             );
         }
 
+        // Direct paths are now aligned at the Master input. Gate the sum
+        // once, before adding returns, using the solo state of those frames.
+        if master_active {
+            let gate = self.solo.direct_gate(frames);
+            if gate.closed() {
+                master_active = false;
+            } else {
+                gate.apply(&mut self.scratch.master[..frames]);
+            }
+        }
+
         // Process active Return Racks (dense list precomputed in `adopt_prepared`).
         let sm = self.smoothing;
         let decay = self.meter_decay;
@@ -2852,7 +2810,6 @@ impl MixerEngine {
             let sleep_enabled = self.sleep_enabled();
             let chain_quiet = self.rack_chain_quiet(slot);
             let was_pdc_active = self.pdc_active_frames[slot] > 0;
-            let enabled = !self.racks[slot].muted && (!self.wet_only || self.racks[slot].solo);
 
             if !has_input && chain_quiet && !was_pdc_active {
                 step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
@@ -2865,7 +2822,8 @@ impl MixerEngine {
             }
 
             let scratch = &mut *self.scratch;
-            if !enabled {
+            let gates = self.solo.chain(slot, &self.racks[slot], frames);
+            if gates.closed() {
                 step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
                 let meter = &mut self.racks[slot].meter;
                 if has_input {
@@ -2927,6 +2885,7 @@ impl MixerEngine {
             );
             let plan = self.racks[slot];
             let mut chain_non_finite = process_rack_chain_block(
+                gates,
                 plan.chain,
                 &mut self.effects,
                 has_input.then_some(&scratch.returns[slot][..frames]),
@@ -3024,6 +2983,8 @@ impl MixerEngine {
             }
         }
 
+        self.solo.advance(frames);
+
         // Process Master Rack.
         let master_chain_quiet = self.rack_chain_quiet(MASTER);
         let has_preview = !preview.is_empty();
@@ -3040,8 +3001,7 @@ impl MixerEngine {
         }
 
         let scratch = &mut *self.scratch;
-        let master_muted = self.racks[MASTER].muted;
-        if master_muted {
+        if !self.solo.enabled(MASTER) {
             step_rack_smoothers_silent(&mut self.racks[MASTER], sm, frames);
             let chain = self.racks[MASTER].chain;
             if master_chain_quiet {
@@ -3105,6 +3065,7 @@ impl MixerEngine {
         );
         let master_plan = self.racks[MASTER];
         let mut master_non_finite = process_rack_chain_block(
+            ChainGates::OPEN,
             master_plan.chain,
             &mut self.effects,
             master_active.then_some(&scratch.master[..frames]),
