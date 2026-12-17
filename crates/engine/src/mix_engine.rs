@@ -3,6 +3,9 @@
 //! independent of frontend, filesystem, and audio-device APIs.
 mod offline;
 mod solo;
+mod strip;
+use strip::Control;
+pub(crate) use strip::StripTime;
 
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
@@ -214,8 +217,7 @@ struct SendPlan {
     /// Target Return rack slot index in `0..MAX_RACKS`, or `None` when unused.
     target: Option<u8>,
     target_rack_id: u64,
-    amount: f32,
-    target_amount: f32,
+    amount: Control,
     pdc_delay: usize,
 }
 
@@ -229,14 +231,11 @@ struct RackPlan {
     chain: [Option<u8>; MAX_CHAIN_EFFECTS],
     /// Packed send entries, with unused trailing entries having `target: None`.
     sends: [SendPlan; MAX_SENDS],
-    gain: f32,
-    pan: f32,
+    gain: Control,
+    pan: Control,
     cached_pan_bits: u32,
     cached_pan_lr: [f32; 2],
-    target_gain: f32,
-    target_pan: f32,
-    scale: f32,
-    target_scale: f32,
+    scale: Control,
     pdc_delay: usize,
     max_pdc_delay: usize,
     input_latency: usize,
@@ -252,14 +251,11 @@ impl Default for RackPlan {
             output: None,
             chain: [None; MAX_CHAIN_EFFECTS],
             sends: [SendPlan::default(); MAX_SENDS],
-            gain: 1.0,
-            pan: 0.0,
+            gain: Control::fixed(1.),
+            pan: Control::fixed(0.),
+            scale: Control::fixed(1.),
             cached_pan_bits: 0.0_f32.to_bits(),
-            cached_pan_lr: [1.0, 1.0],
-            target_gain: 1.0,
-            target_pan: 0.0,
-            scale: 1.0,
-            target_scale: 1.0,
+            cached_pan_lr: [1., 1.],
             pdc_delay: 0,
             max_pdc_delay: 0,
             input_latency: 0,
@@ -271,35 +267,16 @@ impl Default for RackPlan {
 
 impl RackPlan {
     #[inline]
-    fn refresh_pan_cache(&mut self) {
-        let bits = self.pan.to_bits();
+    fn refresh_pan_cache(&mut self, pan: f32) {
+        let bits = pan.to_bits();
         if bits != self.cached_pan_bits {
             self.cached_pan_bits = bits;
-            self.cached_pan_lr = if self.pan == 0.0 {
-                [1.0, 1.0]
+            self.cached_pan_lr = if pan == 0. {
+                [1., 1.]
             } else {
-                pan_stereo_balance(self.pan)
+                pan_stereo_balance(pan)
             };
         }
-    }
-
-    #[inline]
-    fn has_smoothers_unsettled(&self) -> bool {
-        if self.gain != self.target_gain
-            || self.pan != self.target_pan
-            || self.scale != self.target_scale
-        {
-            return true;
-        }
-        for send in &self.sends {
-            if send.target.is_none() {
-                break;
-            }
-            if send.amount != send.target_amount {
-                return true;
-            }
-        }
-        false
     }
 
     #[inline]
@@ -717,6 +694,8 @@ struct MixerBlockScratch {
     gr_scratch: [f32; AUDIO_SUB_BLOCK_FRAMES],
     gain_buf: [f32; AUDIO_SUB_BLOCK_FRAMES],
     scale_buf: [f32; AUDIO_SUB_BLOCK_FRAMES],
+    tap_pan_lr: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
+    pan_buf: [f32; AUDIO_SUB_BLOCK_FRAMES],
     pan_lr_buf: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
     send_amt_buf: [[f32; AUDIO_SUB_BLOCK_FRAMES]; MAX_SENDS],
 }
@@ -735,6 +714,8 @@ impl MixerBlockScratch {
             gr_scratch: [0.0; AUDIO_SUB_BLOCK_FRAMES],
             gain_buf: [0.0; AUDIO_SUB_BLOCK_FRAMES],
             scale_buf: [0.0; AUDIO_SUB_BLOCK_FRAMES],
+            tap_pan_lr: [[1.; 2]; AUDIO_SUB_BLOCK_FRAMES],
+            pan_buf: [0.; AUDIO_SUB_BLOCK_FRAMES],
             pan_lr_buf: [[1.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
             send_amt_buf: [[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_SENDS],
         })
@@ -900,7 +881,7 @@ impl RackModBank {
     /// Both the audible send and trigger reachability use this source.
     fn send_level(&self, score: &ScoreWindow, position: f64, index: usize, send: &SendPlan) -> f32 {
         let Some(rack) = self.rack else {
-            return send.target_amount;
+            return send.amount.target;
         };
         let target = send.target_rack_id;
         let address = MixerParamTarget::Send { rack, target };
@@ -976,6 +957,7 @@ pub(crate) struct MixerEngine {
     active_mod_slots: [usize; MAX_RACK_SLOTS],
     active_mod_slot_count: usize,
     effects: Box<[EffectSlot]>,
+    strip_history: Box<[strip::History]>,
     pdc_lines: Box<[DelayLine]>,
     pdc_active_frames: [usize; MAX_RACKS],
     scratch: Box<MixerBlockScratch>,
@@ -1032,6 +1014,9 @@ impl MixerEngine {
             active_mod_slots: [0; MAX_RACK_SLOTS],
             active_mod_slot_count: 0,
             effects,
+            strip_history: (0..MAX_RACK_SLOTS)
+                .map(|_| strip::History::new(pdc_cap))
+                .collect(),
             pdc_lines,
             pdc_active_frames: [0; MAX_RACKS],
             scratch: MixerBlockScratch::new_boxed(),
@@ -1388,18 +1373,6 @@ impl MixerEngine {
             self.racks[c_slot].max_pdc_delay = max_pdc;
             self.racks[c_slot].input_latency = lat.saturating_sub(chain_lat[c_slot]);
             self.racks[c_slot].output_latency = lat;
-            let slot_changed = self.previous_racks[c_slot].rack != self.racks[c_slot].rack;
-            if boundary || slot_changed || max_pdc == 0 {
-                self.pdc_lines[c_slot].reset();
-                self.pdc_active_frames[c_slot] = 0;
-            } else if max_pdc > self.previous_racks[c_slot].max_pdc_delay {
-                // Conservatively drain existing PDC history when delay grows without a reset.
-                self.pdc_active_frames[c_slot] = self.pdc_active_frames[c_slot].max(max_pdc);
-            }
-        }
-        for (c_slot, line) in self.pdc_lines.iter_mut().enumerate().skip(rack_count) {
-            line.reset();
-            self.pdc_active_frames[c_slot] = 0;
         }
         let mut master_chain_lat = 0usize;
         for &eff_slot in self.racks[MASTER].chain.iter().flatten() {
@@ -1416,6 +1389,7 @@ impl MixerEngine {
         );
         self.total_output_latency = max_master_in.saturating_add(master_chain_lat);
         self.racks[MASTER].output_latency = self.total_output_latency;
+        self.adopt_histories(boundary);
 
         std::mem::swap(&mut self.ducks, &mut self.previous_ducks);
         self.ducks.fill(DuckState::default());
@@ -1473,7 +1447,7 @@ impl MixerEngine {
                         if send.target.is_none() {
                             break;
                         }
-                        bank.base_sends[s_idx] = send.target_amount;
+                        bank.base_sends[s_idx] = send.amount.target;
                     }
                     let old_bank = if !boundary {
                         self.previous_rack_mods
@@ -1538,14 +1512,14 @@ impl MixerEngine {
                 }
                 _ => {}
             }
-            if Self::rack_has_automation(&self.racks[slot], score)
+            if Self::rack_has_automation(&self.racks[slot])
                 || self.rack_mods[slot].targets_out_or_send()
             {
                 self.automated_rack_slots[self.automated_rack_slot_count] = slot;
                 self.automated_rack_slot_count += 1;
             }
         }
-        if Self::rack_has_automation(&self.racks[MASTER], score)
+        if Self::rack_has_automation(&self.racks[MASTER])
             || self.rack_mods[MASTER].targets_out_or_send()
         {
             self.automated_rack_slots[self.automated_rack_slot_count] = MASTER;
@@ -1581,32 +1555,51 @@ impl MixerEngine {
         self.controls_dirty = true;
     }
 
-    fn rack_has_automation(plan: &RackPlan, score: &ScoreWindow) -> bool {
-        let Some(rack) = plan.rack else {
-            return false;
-        };
-        if score.has_mixer_automation(MixerParamTarget::Out {
-            rack,
-            param: OutParam::Gain,
-        }) || score.has_mixer_automation(MixerParamTarget::Out {
-            rack,
-            param: OutParam::Pan,
-        }) || score.has_mixer_automation(CompiledMixerTarget::OutGainScale { rack })
-        {
-            return true;
-        }
-        for send in &plan.sends {
-            if send.target.is_none() {
-                break;
+    /// Solo has consumed the original slot order. Move the in-flight
+    /// audio, control samples and their routing metadata as one unit.
+    fn adopt_histories(&mut self, boundary: bool) {
+        if !boundary {
+            for (slot, plan) in self.racks.iter().enumerate() {
+                let Some(rack) = plan.rack else { continue };
+                if self.previous_racks[slot].rack == Some(rack) {
+                    continue;
+                }
+                let Some(old) = self
+                    .previous_racks
+                    .iter()
+                    .position(|p| p.rack == Some(rack))
+                else {
+                    continue;
+                };
+                self.previous_racks.swap(slot, old);
+                self.strip_history.swap(slot, old);
+                if slot < MAX_RACKS && old < MAX_RACKS {
+                    self.pdc_lines.swap(slot, old);
+                    self.pdc_active_frames.swap(slot, old);
+                }
             }
-            if score.has_mixer_automation(MixerParamTarget::Send {
-                rack,
-                target: send.target_rack_id,
-            }) {
-                return true;
+        }
+        for (slot, history) in self.strip_history.iter_mut().enumerate() {
+            let old = &self.previous_racks[slot];
+            let plan = &self.racks[slot];
+            history.adopt(old, plan, boundary);
+            let Some(line) = self.pdc_lines.get_mut(slot) else {
+                continue;
+            };
+            if boundary || old.rack != plan.rack || plan.max_pdc_delay == 0 {
+                line.reset();
+                self.pdc_active_frames[slot] = 0;
+            } else if plan.max_pdc_delay > old.max_pdc_delay {
+                self.pdc_active_frames[slot] = self.pdc_active_frames[slot].max(plan.max_pdc_delay);
             }
         }
-        false
+    }
+
+    fn rack_has_automation(plan: &RackPlan) -> bool {
+        plan.gain.automated()
+            || plan.pan.automated()
+            || plan.scale.automated()
+            || plan.sends.iter().any(|s| s.amount.automated())
     }
 
     fn build_rack_plan(
@@ -1621,27 +1614,42 @@ impl MixerEngine {
         let out = &r.out;
         let chain = r.chain.as_slice();
         let sends_slice = out.sends.as_slice();
+        let old_plan = if boundary {
+            None
+        } else {
+            previous.iter().find(|x| x.rack == Some(rack))
+        };
         let mut plan = RackPlan {
             rack: Some(rack),
             role,
-            gain: out.gain,
-            pan: out.pan,
-            target_gain: out.gain,
-            target_pan: out.pan,
+            gain: Control::bind(
+                score,
+                MixerParamTarget::Out {
+                    rack,
+                    param: OutParam::Gain,
+                },
+                out.gain,
+                old_plan.map(|p| p.gain),
+            ),
+            pan: Control::bind(
+                score,
+                MixerParamTarget::Out {
+                    rack,
+                    param: OutParam::Pan,
+                },
+                out.pan,
+                old_plan.map(|p| p.pan),
+            ),
+            scale: Control::bind(
+                score,
+                CompiledMixerTarget::OutGainScale { rack },
+                1.,
+                old_plan.map(|p| p.scale),
+            ),
+            meter: old_plan.map_or_else(MeterState::default, |p| p.meter),
             ..RackPlan::default()
         };
-        let old_plan = if !boundary {
-            previous.iter().find(|old| old.rack == Some(rack))
-        } else {
-            None
-        };
-        if let Some(old) = old_plan {
-            plan.gain = old.gain;
-            plan.pan = old.pan;
-            plan.meter = old.meter;
-            plan.scale = old.scale;
-        }
-        plan.refresh_pan_cache();
+        plan.refresh_pan_cache(plan.pan.current);
         let mut chain_count = 0usize;
         for device in chain.iter().take(MAX_CHAIN_EFFECTS) {
             if let Some(slot) = effects.iter().position(|slot| slot.id == Some(device.id)) {
@@ -1662,19 +1670,25 @@ impl MixerEngine {
                 .position(|sr| sr.rack.id == send.target && sr.rack.role() == RackRole::Return)
             {
                 let target_tag = Some(target as u8);
-                let prev_amount = old_plan
+                let previous = old_plan
                     .and_then(|old| {
                         old.sends
                             .iter()
-                            .find(|s| s.target == target_tag)
-                            .map(|s| s.amount)
+                            .find(|s| s.target.is_some() && s.target_rack_id == send.target)
                     })
-                    .unwrap_or(send.amount);
+                    .map(|s| s.amount);
                 plan.sends[send_count] = SendPlan {
                     target: target_tag,
                     target_rack_id: send.target,
-                    amount: prev_amount,
-                    target_amount: send.amount,
+                    amount: Control::bind(
+                        score,
+                        MixerParamTarget::Send {
+                            rack,
+                            target: send.target,
+                        },
+                        send.amount,
+                        previous,
+                    ),
                     pdc_delay: 0,
                 };
                 send_count += 1;
@@ -1689,7 +1703,7 @@ impl MixerEngine {
     pub(crate) fn is_rack_audible(&self, rack_idx: usize) -> bool {
         if !self.solo.direct_to_master()
             || !self.solo.enabled(MASTER)
-            || self.racks[MASTER].target_gain <= 1e-6
+            || self.racks[MASTER].gain.target <= 1e-6
         {
             return false;
         }
@@ -1707,7 +1721,7 @@ impl MixerEngine {
             let Some(plan) = self.racks.get(slot) else {
                 return false;
             };
-            if !self.solo.enabled(slot) || plan.target_gain <= 1e-6 {
+            if !self.solo.enabled(slot) || plan.gain.target <= 1e-6 {
                 return false;
             }
             cur = plan.output_slot();
@@ -1715,20 +1729,22 @@ impl MixerEngine {
         false
     }
 
+    fn snap_strips(&mut self) {
+        for plan in &mut self.racks {
+            plan.gain.snap();
+            plan.pan.snap();
+            plan.scale.snap();
+            plan.refresh_pan_cache(plan.pan.current);
+            for send in &mut plan.sends {
+                send.amount.snap();
+            }
+        }
+    }
+
     /// Snap all Rack output strip, send, and effect smoothers immediately to their current targets
     /// (eliminates startup slew when starting a mid-song render at `start_step > 0`).
     pub(crate) fn snap_smoothers(&mut self) {
-        for plan in &mut self.racks {
-            plan.gain = plan.target_gain;
-            plan.pan = plan.target_pan;
-            plan.refresh_pan_cache();
-            plan.scale = plan.target_scale;
-            for send in &mut plan.sends {
-                if send.target.is_some() {
-                    send.amount = send.target_amount;
-                }
-            }
-        }
+        self.snap_strips();
         for slot in self.effects.iter_mut() {
             if slot.id.is_some() {
                 slot.reset();
@@ -1794,60 +1810,22 @@ impl MixerEngine {
         let auto_slots = self.automated_rack_slots;
         for &slot in &auto_slots[..self.automated_rack_slot_count] {
             let plan = &mut self.racks[slot];
-            let Some(rack) = plan.rack else {
-                continue;
-            };
             let bank = &self.rack_mods[slot];
-            let has_mod = bank.has_active_links();
-            let gain_target = MixerParamTarget::Out {
-                rack,
-                param: OutParam::Gain,
-            };
-            let gain_delta = if has_mod {
-                bank.sum_delta(RackModTarget::Out {
-                    param: OutParam::Gain,
-                })
-            } else {
-                0.0
-            };
-            if score.has_mixer_automation(gain_target) {
-                let norm =
-                    (score.resolve_mixer_param(gain_target, auto_pos) + gain_delta).clamp(0.0, 1.0);
-                plan.target_gain = OutParam::Gain.denormalize(norm);
-            } else if has_mod {
-                let base_norm = OutParam::Gain.normalize(bank.base_gain);
-                plan.target_gain =
-                    OutParam::Gain.denormalize((base_norm + gain_delta).clamp(0.0, 1.0));
-            }
-            let pan_target = MixerParamTarget::Out {
-                rack,
-                param: OutParam::Pan,
-            };
-            let pan_delta = if has_mod {
-                bank.sum_delta(RackModTarget::Out {
-                    param: OutParam::Pan,
-                })
-            } else {
-                0.0
-            };
-            if score.has_mixer_automation(pan_target) {
-                let norm =
-                    (score.resolve_mixer_param(pan_target, auto_pos) + pan_delta).clamp(0.0, 1.0);
-                plan.target_pan = OutParam::Pan.denormalize(norm);
-            } else if has_mod {
-                let base_norm = OutParam::Pan.normalize(bank.base_pan);
-                plan.target_pan =
-                    OutParam::Pan.denormalize((base_norm + pan_delta).clamp(0.0, 1.0));
-            }
-            let scale_target = CompiledMixerTarget::OutGainScale { rack };
-            if score.has_mixer_automation(scale_target) {
-                plan.target_scale = score.resolve_mixer_param(scale_target, auto_pos);
-            }
-            for (s_idx, send) in plan.sends.iter_mut().enumerate() {
+            let delta = |param| bank.sum_delta(RackModTarget::Out { param });
+            plan.gain
+                .update(score, auto_pos, bank.base_gain, delta(OutParam::Gain));
+            plan.pan
+                .update(score, auto_pos, bank.base_pan, delta(OutParam::Pan));
+            plan.scale.update(score, auto_pos, 1., 0.);
+            for (idx, send) in plan.sends.iter_mut().enumerate() {
                 if send.target.is_none() {
                     break;
                 }
-                send.target_amount = bank.send_level(score, auto_pos, s_idx, send);
+                let offset = bank.sum_delta(RackModTarget::Send {
+                    target: send.target_rack_id,
+                });
+                send.amount
+                    .update(score, auto_pos, bank.base_sends[idx], offset);
             }
         }
 
@@ -1913,6 +1891,10 @@ impl MixerEngine {
         }
         self.pdc_active_frames.fill(0);
         self.solo.reset();
+        for history in &mut self.strip_history {
+            history.reset();
+        }
+        self.snap_strips();
         for duck in &mut self.ducks {
             duck.elapsed = f64::INFINITY;
             duck.gain = 1.0;
@@ -2045,80 +2027,6 @@ const DUCK_TAIL_SETTLE_SEC: f64 = 0.01;
 #[inline]
 fn slice_has_audio(buf: &[[f32; 2]]) -> bool {
     buf.iter().any(|&[l, r]| l != 0.0 || r != 0.0)
-}
-
-/// Advance unsettled strip & send smoothers in place for a silent/sleeping Rack
-/// without writing per-frame scratch buffers.
-#[inline]
-fn step_rack_smoothers_silent(rack: &mut RackPlan, sm: f32, frames: usize) {
-    if !rack.has_smoothers_unsettled() {
-        return;
-    }
-    if rack.gain != rack.target_gain
-        || rack.pan != rack.target_pan
-        || rack.scale != rack.target_scale
-    {
-        for _ in 0..frames {
-            smooth_step_f32(&mut rack.gain, rack.target_gain, sm);
-            smooth_step_f32(&mut rack.pan, rack.target_pan, sm);
-            smooth_step_f32(&mut rack.scale, rack.target_scale, sm);
-        }
-        rack.refresh_pan_cache();
-    }
-    for send in &mut rack.sends {
-        if send.target.is_none() {
-            break;
-        }
-        if send.amount != send.target_amount {
-            for _ in 0..frames {
-                smooth_step_f32(&mut send.amount, send.target_amount, sm);
-            }
-        }
-    }
-}
-
-/// Step one Rack's output strip (`gain`, `pan`, `scale`) and active aux-send smoothers
-/// across `frames` frames, returning `true` when strip smoothers were already settled.
-#[inline]
-fn step_rack_smoothers(
-    rack: &mut RackPlan,
-    sm: f32,
-    frames: usize,
-    gain_buf: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-    scale_buf: &mut [f32; AUDIO_SUB_BLOCK_FRAMES],
-    pan_lr_buf: &mut [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
-    send_amt_buf: &mut [[f32; AUDIO_SUB_BLOCK_FRAMES]; MAX_SENDS],
-) -> bool {
-    let strip_settled = rack.gain == rack.target_gain
-        && rack.pan == rack.target_pan
-        && rack.scale == rack.target_scale;
-    if strip_settled {
-        rack.refresh_pan_cache();
-    } else {
-        for i in 0..frames {
-            smooth_step_f32(&mut rack.gain, rack.target_gain, sm);
-            smooth_step_f32(&mut rack.pan, rack.target_pan, sm);
-            rack.refresh_pan_cache();
-            smooth_step_f32(&mut rack.scale, rack.target_scale, sm);
-            gain_buf[i] = rack.gain;
-            scale_buf[i] = rack.scale;
-            pan_lr_buf[i] = rack.cached_pan_lr;
-        }
-    }
-    for (s_idx, send) in rack.sends.iter_mut().enumerate() {
-        if send.target.is_none() {
-            break;
-        }
-        if send.amount == send.target_amount {
-            send_amt_buf[s_idx][..frames].fill(send.amount);
-        } else {
-            for amt in &mut send_amt_buf[s_idx][..frames] {
-                smooth_step_f32(&mut send.amount, send.target_amount, sm);
-                *amt = send.amount;
-            }
-        }
-    }
-    strip_settled
 }
 
 #[inline]
@@ -2344,6 +2252,7 @@ impl MixerEngine {
     #[allow(clippy::too_many_arguments)]
     fn process_bus_rack_block(
         &mut self,
+        time: StripTime<'_>,
         slot: usize,
         frames: usize,
         duck_dirty: &[bool; MAX_RACK_SLOTS],
@@ -2356,6 +2265,13 @@ impl MixerEngine {
         let hold_frames = self.hold_frames;
         let hold_decay = self.hold_decay;
 
+        let strip_settled = self.racks[slot].render_controls(
+            time,
+            sm,
+            frames,
+            &mut self.scratch,
+            &mut self.strip_history[slot],
+        );
         let has_input = bus_active[slot];
         let sleep_enabled = self.sleep_enabled();
         let chain_quiet = self.rack_chain_quiet(slot);
@@ -2363,7 +2279,6 @@ impl MixerEngine {
 
         // Fast sleep: completely silent input, drained chain, and drained PDC line.
         if !has_input && chain_quiet && !was_pdc_active {
-            step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
             let chain = self.racks[slot].chain;
             observe_silent_chain(chain, &mut self.effects, frames, hold_frames, hold_decay);
             self.racks[slot]
@@ -2402,18 +2317,8 @@ impl MixerEngine {
                 }
             }
             if !was_pdc_active {
-                step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
                 return;
             }
-            let strip_settled = step_rack_smoothers(
-                &mut self.racks[slot],
-                sm,
-                frames,
-                &mut scratch.gain_buf,
-                &mut scratch.scale_buf,
-                &mut scratch.pan_lr_buf,
-                &mut scratch.send_amt_buf,
-            );
             let plan = self.racks[slot];
             let const_pan = plan.cached_pan_lr;
             self.pdc_active_frames[slot] = self.pdc_active_frames[slot].saturating_sub(frames);
@@ -2444,6 +2349,8 @@ impl MixerEngine {
                     line.write([0.0; 2]);
                     let pan_lr = if strip_settled {
                         const_pan
+                    } else if plan.pdc_delay > 0 {
+                        scratch.tap_pan_lr[i]
                     } else {
                         scratch.pan_lr_buf[i]
                     };
@@ -2466,15 +2373,6 @@ impl MixerEngine {
             return;
         }
 
-        let strip_settled = step_rack_smoothers(
-            &mut self.racks[slot],
-            sm,
-            frames,
-            &mut scratch.gain_buf,
-            &mut scratch.scale_buf,
-            &mut scratch.pan_lr_buf,
-            &mut scratch.send_amt_buf,
-        );
         let plan = self.racks[slot];
         let mut chain_non_finite = process_rack_chain_block(
             gates,
@@ -2491,8 +2389,8 @@ impl MixerEngine {
         let has_duck = duck_dirty[slot];
         let mut post_has_audio = false;
         let meter = &mut self.racks[slot].meter;
-        let const_gain = plan.gain;
-        let const_scale = plan.scale;
+        let const_gain = plan.gain.current;
+        let const_scale = plan.scale.current;
         let const_pan = plan.cached_pan_lr;
         for i in 0..frames {
             let inp = if has_input {
@@ -2582,6 +2480,8 @@ impl MixerEngine {
                     line.write(safe_pf);
                     let pan_lr = if strip_settled {
                         const_pan
+                    } else if plan.pdc_delay > 0 {
+                        scratch.tap_pan_lr[i]
                     } else {
                         scratch.pan_lr_buf[i]
                     };
@@ -2654,6 +2554,7 @@ impl MixerEngine {
     /// chain effects, PDC lines, sends, ducking, and metering.
     pub(crate) fn process_block(
         &mut self,
+        time: StripTime<'_>,
         sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
         source_active_mask: u32,
         preview: &[[f32; 2]],
@@ -2664,7 +2565,14 @@ impl MixerEngine {
         if frames == 0 {
             return;
         }
-        self.process_block_inner(sources, source_active_mask, preview, monitor, out, frames);
+        self.process_block_inner(
+            time,
+            sources,
+            source_active_mask,
+            preview,
+            monitor,
+            &mut out[..frames],
+        );
         self.advance_rack_modulators(frames);
     }
 
@@ -2674,13 +2582,14 @@ impl MixerEngine {
 
     fn process_block_inner(
         &mut self,
+        time: StripTime<'_>,
         sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
         source_active_mask: u32,
         preview: &[[f32; 2]],
         monitor: &[[f32; 2]],
         out: &mut [[f32; 2]],
-        frames: usize,
     ) {
+        let frames = out.len();
         self.scratch.scope_mask = 0;
         let mut duck_dirty = [false; MAX_RACK_SLOTS];
         let env_sm = self.envelope_smoothing;
@@ -2766,6 +2675,7 @@ impl MixerEngine {
         let active_voices = self.active_voices;
         for &slot in &active_voices[..self.active_voice_count] {
             self.process_bus_rack_block(
+                time,
                 slot,
                 frames,
                 &duck_dirty,
@@ -2779,6 +2689,7 @@ impl MixerEngine {
         let bus_order = self.bus_order;
         for &slot in bus_order.iter().take(self.bus_count) {
             self.process_bus_rack_block(
+                time,
                 slot,
                 frames,
                 &duck_dirty,
@@ -2806,13 +2717,19 @@ impl MixerEngine {
         let hold_decay = self.hold_decay;
         let active_returns = self.active_returns;
         for &slot in &active_returns[..self.active_return_count] {
+            let strip_settled = self.racks[slot].render_controls(
+                time,
+                sm,
+                frames,
+                &mut self.scratch,
+                &mut self.strip_history[slot],
+            );
             let has_input = return_active[slot];
             let sleep_enabled = self.sleep_enabled();
             let chain_quiet = self.rack_chain_quiet(slot);
             let was_pdc_active = self.pdc_active_frames[slot] > 0;
 
             if !has_input && chain_quiet && !was_pdc_active {
-                step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
                 let chain = self.racks[slot].chain;
                 observe_silent_chain(chain, &mut self.effects, frames, hold_frames, hold_decay);
                 self.racks[slot]
@@ -2824,7 +2741,6 @@ impl MixerEngine {
             let scratch = &mut *self.scratch;
             let gates = self.solo.chain(slot, &self.racks[slot], frames);
             if gates.closed() {
-                step_rack_smoothers_silent(&mut self.racks[slot], sm, frames);
                 let meter = &mut self.racks[slot].meter;
                 if has_input {
                     for &inp in &scratch.returns[slot][..frames] {
@@ -2874,15 +2790,6 @@ impl MixerEngine {
                 continue;
             }
 
-            let strip_settled = step_rack_smoothers(
-                &mut self.racks[slot],
-                sm,
-                frames,
-                &mut scratch.gain_buf,
-                &mut scratch.scale_buf,
-                &mut scratch.pan_lr_buf,
-                &mut scratch.send_amt_buf,
-            );
             let plan = self.racks[slot];
             let mut chain_non_finite = process_rack_chain_block(
                 gates,
@@ -2899,8 +2806,8 @@ impl MixerEngine {
             let has_duck = duck_dirty[slot];
             let mut post_has_audio = false;
             let meter = &mut self.racks[slot].meter;
-            let const_gain = plan.gain;
-            let const_scale = plan.scale;
+            let const_gain = plan.gain.current;
+            let const_scale = plan.scale.current;
             let const_pan = plan.cached_pan_lr;
             for i in 0..frames {
                 let inp = if has_input {
@@ -2986,11 +2893,17 @@ impl MixerEngine {
         self.solo.advance(frames);
 
         // Process Master Rack.
+        let strip_settled = self.racks[MASTER].render_controls(
+            time,
+            sm,
+            frames,
+            &mut self.scratch,
+            &mut self.strip_history[MASTER],
+        );
         let master_chain_quiet = self.rack_chain_quiet(MASTER);
         let has_preview = !preview.is_empty();
         let has_monitor = !monitor.is_empty();
         if !master_active && master_chain_quiet && !has_preview && !has_monitor {
-            step_rack_smoothers_silent(&mut self.racks[MASTER], sm, frames);
             let chain = self.racks[MASTER].chain;
             observe_silent_chain(chain, &mut self.effects, frames, hold_frames, hold_decay);
             self.racks[MASTER]
@@ -3002,7 +2915,6 @@ impl MixerEngine {
 
         let scratch = &mut *self.scratch;
         if !self.solo.enabled(MASTER) {
-            step_rack_smoothers_silent(&mut self.racks[MASTER], sm, frames);
             let chain = self.racks[MASTER].chain;
             if master_chain_quiet {
                 observe_silent_chain(chain, &mut self.effects, frames, hold_frames, hold_decay);
@@ -3054,15 +2966,6 @@ impl MixerEngine {
             return;
         }
 
-        let strip_settled = step_rack_smoothers(
-            &mut self.racks[MASTER],
-            sm,
-            frames,
-            &mut scratch.gain_buf,
-            &mut scratch.scale_buf,
-            &mut scratch.pan_lr_buf,
-            &mut scratch.send_amt_buf,
-        );
         let master_plan = self.racks[MASTER];
         let mut master_non_finite = process_rack_chain_block(
             ChainGates::OPEN,
@@ -3078,8 +2981,8 @@ impl MixerEngine {
 
         let has_duck = duck_dirty[MASTER];
         let meter = &mut self.racks[MASTER].meter;
-        let const_gain = master_plan.gain;
-        let const_scale = master_plan.scale;
+        let const_gain = master_plan.gain.current;
+        let const_scale = master_plan.scale.current;
         let const_pan = master_plan.cached_pan_lr;
         for (i, dst) in out[..frames].iter_mut().enumerate() {
             let processed = scratch.work[i];
@@ -3166,6 +3069,7 @@ impl MixerEngine {
         };
         let mut out = [[0.0_f32; 2]; 1];
         self.process_block(
+            StripTime::default(),
             &src_block,
             active_mask,
             preview_slice,

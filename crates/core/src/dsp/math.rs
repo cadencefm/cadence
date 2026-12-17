@@ -1017,10 +1017,14 @@ pub fn sanitize_bpm(bpm: f64) -> f64 {
     sanitize_clamp_f64(bpm, MIN_TEMPO_BPM, MAX_TEMPO_BPM, DEFAULT_TEMPO_BPM)
 }
 
+/// A sixteenth note expressed in BPM × seconds. A sample clock can
+/// advance by BPM ticks per frame with this many ticks per step per Hz.
+pub const STEP_BPM_SECONDS: f64 = 60. / 4.;
+
 /// Duration in seconds of one 16th-note step (`15.0 / bpm`) for `bpm` clamped to `20..=300 BPM`.
 #[inline]
 pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
-    15.0 / sanitize_bpm(bpm)
+    STEP_BPM_SECONDS / sanitize_bpm(bpm)
 }
 
 /// One-pole exponential decay multiplier `exp(-dt / tau)` for positive `dt_secs` and `tau_secs`.

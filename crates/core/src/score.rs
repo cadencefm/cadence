@@ -364,6 +364,18 @@ impl ScoreWindow {
         self.bars.max(1)
     }
 
+    /// An arrangement that keeps ringing plays through its final interval
+    /// and holds the value immediately before the cut. A live window owns
+    /// its own transport-to-song mapping, including post-arrangement tails.
+    #[inline]
+    pub fn automation_position(&self, position: f64) -> f64 {
+        if self.live_window.is_none() && self.end_rule == EndRule::Continue {
+            position.min(automation::tail_position(self.arrangement_steps()))
+        } else {
+            position
+        }
+    }
+
     pub fn arrangement_steps(&self) -> usize {
         self.notes.step_ranges.len()
     }

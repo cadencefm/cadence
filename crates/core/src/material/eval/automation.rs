@@ -197,7 +197,17 @@ impl<'a> Curves<'a> {
         let moving = self.moving.contains(&address);
         let mut visits = 0;
         for range in &self.ranges {
-            let start = range.step.unwrap_or(0) as f64;
+            let Some(first) = range.step else {
+                let pos = crate::score::automation::tail_position(range.song.arrangement_steps());
+                let reading = range
+                    .song
+                    .reading(Some(pos.floor() as u64), range.live)
+                    .at(pos, f64::INFINITY);
+                let (value, _) = prepare(reading, &mut self.sources)?;
+                timeline.push(Block::held(range.end, pos, value));
+                continue;
+            };
+            let start = first as f64;
             let mut block = Block::new(range.end, start - range.start as f64);
             let mut at = start;
             let mut end = start + (range.end - range.start) as f64;

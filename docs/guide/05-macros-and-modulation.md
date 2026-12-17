@@ -65,9 +65,11 @@ If a written value seems to have no effect, check the higher-priority sources in
 
 Rack output gain has an additional rule. Its direct modulation scales the fader trim. A curve can fade the strip to silence while the fader still shows the level you chose. Check ducking and rack modulation as well when tracing a level change.
 
+A **Hold** can cut a send right on a beat. A **Ramp** can fade into it. Mixer gain, pan and sends follow the written curve at each audio frame, including when a Macro moves them together. A hard change during a sustained sound can click. Draw a short Ramp when you want a softer transition.
+
 ## Ride, release or keep
 
-Moving a driven control can create a temporary **live value**. Listen over the existing automation before deciding what to write. Look for the live indicator on the affected control. If **Air** reads 62% live over **Base 46%**, the written value is still 46%. Press `0` on that dial to release the ride.
+Moving a driven control can create a temporary **live value**. Listen over the existing automation before deciding what to write. Look for the live indicator on the affected control. If **Air** reads 62% live over **Base 46%**, the written value is still 46%. Press `0` on that dial to release the ride. Mixer controls ease back into the running curve at its current position.
 
 | Action Palette command | What happens |
 |---|---|

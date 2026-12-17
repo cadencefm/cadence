@@ -234,6 +234,13 @@ impl Motion {
             }
         }
     }
+    pub(crate) fn written_at(&self, pos: Position) -> Option<f32> {
+        match self.0 {
+            Shape::Fixed(_) => None,
+            Shape::Curve { .. } => Some(self.sample(pos)),
+        }
+    }
+
     pub(crate) fn is_normalized(&self) -> bool {
         match &self.0 {
             Shape::Fixed(v) => (0.0..=1.0).contains(v),
@@ -288,13 +295,23 @@ struct Run<T> {
     value: T,
 }
 
+pub(crate) fn tail_position(steps: usize) -> f64 {
+    (steps as f64).next_down().max(0.)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    Moving(f64),
+    Held(f64),
+}
+
 /// A continuous stretch of song time owned by one revision. Even a ring
 /// slot near zero can refer to a late song step. Keep the original clock
 /// for both branch crossings and contour reads.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Block<T> {
     end_slot: usize,
-    offset: f64,
+    origin: Origin,
     runs: Vec<Run<T>>,
     // A nested cycle may repeat many times before its containing section
     // ends. Each level contains disjoint intervals in chronological order.
@@ -305,8 +322,19 @@ impl<T> Block<T> {
     pub(crate) fn new(end_slot: usize, offset: f64) -> Self {
         Self {
             end_slot,
-            offset,
+            origin: Origin::Moving(offset),
             runs: Vec::new(),
+            folds: Vec::new(),
+        }
+    }
+    pub(crate) fn held(end_slot: usize, position: f64, value: T) -> Self {
+        Self {
+            end_slot,
+            origin: Origin::Held(position),
+            runs: vec![Run {
+                end: f64::INFINITY,
+                value,
+            }],
             folds: Vec::new(),
         }
     }
@@ -387,7 +415,10 @@ impl<T> Timeline<T> {
         let slot = (pos - base) as usize;
         let index = self.blocks.partition_point(|b| b.end_slot <= slot);
         let block = self.blocks.get(index)?;
-        block.at(pos + (block.offset - base))
+        block.at(match block.origin {
+            Origin::Moving(offset) => pos + (offset - base),
+            Origin::Held(at) => at,
+        })
     }
 }
 

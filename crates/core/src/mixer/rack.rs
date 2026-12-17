@@ -816,6 +816,14 @@ impl MixerAutomation {
         Self { target, steps }
     }
 
+    /// A prepared Hold or Ramp owns its exact frame. Fixed controls
+    /// (including a live override) follow the destination's edit response.
+    #[inline]
+    pub fn written_at(&self, position: f64) -> Option<f32> {
+        let (motion, pos) = self.steps.at(position)?;
+        motion.written_at(pos)
+    }
+
     #[inline]
     pub fn evaluate(&self, position: f64) -> f32 {
         self.steps.sample(position)

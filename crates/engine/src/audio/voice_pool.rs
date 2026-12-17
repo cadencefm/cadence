@@ -146,18 +146,6 @@ impl VoiceBlockOut {
     }
 }
 
-/// Clamp automation lookup position to the final arrangement step when
-/// `EndRule::Continue` sustains past the score end.
-#[inline]
-pub(super) fn automation_position(project: &ScoreWindow, abs_pos: f64) -> f64 {
-    if project.live_window.is_none() && project.end_rule == EndRule::Continue {
-        let max_step = project.arrangement_steps().saturating_sub(1) as f64;
-        abs_pos.min(max_step)
-    } else {
-        abs_pos
-    }
-}
-
 #[derive(Clone, Copy)]
 struct RackBusState {
     gain_db: f32,
@@ -1018,7 +1006,7 @@ impl VoicePool {
         let zone_id = zone.id;
         let zone_choke = zone.choke_group.unwrap_or(0);
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
-        let auto_pos = req.mod_pos.map(|p| automation_position(ctx.project, p));
+        let auto_pos = req.mod_pos.map(|p| ctx.project.automation_position(p));
 
         let (rack_bus, rack_locks) =
             resolve_trigger_rack_bus(ctx.project, req.rack_index, auto_pos, req.locks);
