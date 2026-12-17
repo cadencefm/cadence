@@ -189,7 +189,14 @@ impl Decoder {
 
 impl AssetCatalogs {
     pub(crate) fn cancel_sample_selection(&mut self) {
+        self.preset = None;
         self.decoder.cancel();
+    }
+
+    pub(crate) fn cancel_preset(&mut self) {
+        if self.preset.take().is_some() {
+            self.decoder.cancel();
+        }
     }
 
     pub(crate) fn selected_sample_entry(&self) -> Option<&SampleEntry> {
@@ -236,6 +243,7 @@ impl AssetCatalogs {
     }
 
     pub(crate) fn cancel_sample_audition(&mut self) {
+        self.cancel_preset();
         if let Selection::Decoding { intent, .. } = &mut self.decoder.selection {
             if *intent == Some(SampleIntent::Audition) {
                 *intent = None;
@@ -248,6 +256,7 @@ impl AssetCatalogs {
         io: &Arc<dyn HostIo>,
         request: SampleRequest,
     ) -> Result<bool> {
+        self.cancel_preset();
         let reload = matches!(request, SampleRequest::Reload | SampleRequest::Rescan);
         match request {
             SampleRequest::Open(preferred) => {
@@ -296,12 +305,23 @@ impl AssetCatalogs {
             return Ok(true);
         }
         let label = entry.label.clone();
+        self.request_decode(io, path, label, reload)?;
+        Ok(true)
+    }
+
+    pub(super) fn request_decode(
+        &mut self,
+        io: &Arc<dyn HostIo>,
+        path: PathBuf,
+        label: String,
+        reload: bool,
+    ) -> Result<()> {
         self.decoder.cancel();
         if reload {
             self.library.invalidate_decoded_cache();
         } else if let Some(sample) = self.library.cached_canonical(&path) {
             self.decoder.selection = Selection::Ready { path, sample };
-            return Ok(true);
+            return Ok(());
         }
         let token = self
             .decoder
@@ -315,7 +335,7 @@ impl AssetCatalogs {
             intent: None,
         };
         self.decoder.submit(io);
-        Ok(true)
+        Ok(())
     }
 
     /// An old completion must not fill the cache or trigger an action on another row.

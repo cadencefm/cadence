@@ -939,14 +939,7 @@ impl Engine {
         self.rendered_frames = self.rendered_frames.wrapping_add((n - 1) as u64);
         self.control_counter = self.control_counter.wrapping_add(n as u32) & self.control_mask;
 
-        let preview_ref = self
-            .audition
-            .as_ref()
-            .as_ref()
-            .and_then(|request| match &request.kind {
-                AuditionKind::Sample { sample, .. } => Some(sample),
-                _ => None,
-            });
+        let preview = self.audition.as_ref().as_ref().map(|request| &request.kind);
         let watch_rack = self.shared.rack_watch_id.load(Ordering::Acquire);
         let watch_zone = self.shared.rack_watch_zone_id.load(Ordering::Acquire);
         let rack_tel = if watch_rack != 0 {
@@ -973,7 +966,7 @@ impl Engine {
         }
         self.voice_pool.render_block(
             &self.samples,
-            preview_ref,
+            preview,
             n,
             audible_mask,
             &mut self.voice_block,

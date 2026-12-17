@@ -1261,14 +1261,28 @@ impl WorkflowDraft {
                 }
                 crate::commands::dialog::NEXT => self.move_choice(project, 1),
                 crate::commands::dialog::PREVIOUS => self.move_choice(project, -1),
-                KeyCode::Char('A') if self.field == DraftField::Preset => {
+                KeyCode::Char('A')
+                    if matches!(
+                        self.field,
+                        DraftField::Preset | DraftField::Sample | DraftField::KitSource
+                    ) =>
+                {
                     if let Err(error) = self.validate_field(project, self.field) {
                         self.input.error = Some(error.to_string());
                         return WorkflowOutcome::Continue;
                     }
-                    return WorkflowOutcome::AuditionPreset(
-                        self.sound().and_then(|s| s.preset.clone()),
-                    );
+                    let Some(sound) = self.sound() else {
+                        return WorkflowOutcome::Continue;
+                    };
+                    let id = match (&self.field, &sound.sampler_source, &sound.kit_source) {
+                        (DraftField::Preset, _, _) => sound.preset.clone(),
+                        (DraftField::Sample, SamplerSourceChoice::Preset(id), _)
+                        | (DraftField::KitSource, _, KitSourceChoice::Preset(id)) => {
+                            Some(id.clone())
+                        }
+                        _ => return WorkflowOutcome::Continue,
+                    };
+                    return WorkflowOutcome::AuditionPreset(id);
                 }
                 crate::commands::dialog::ACCEPT => return self.advance(project),
                 KeyCode::Backspace => self.previous(project),

@@ -531,8 +531,8 @@ impl App {
             WorkflowOutcome::AuditionPreset(preset_id) => {
                 let (name, rack) = match &preset_id {
                     Some(id) => {
-                        let preset = self.presets().selected(id)?;
-                        (preset.name.clone(), preset.patch.clone())
+                        let preset = self.selected_preset(id)?;
+                        (preset.name, preset.patch)
                     }
                     None => {
                         let template = self

@@ -1152,10 +1152,28 @@ impl AudioRuntime {
         }
     }
 
-    pub fn preview_rack(&self, patch: RackPatch, midi: u8, velocity: f32) -> Result<()> {
+    pub fn preview_rack(
+        &self,
+        patch: RackPatch,
+        mut samples: SampleBank,
+        midi: u8,
+        velocity: f32,
+    ) -> Result<()> {
         patch.validate()?;
         if !velocity.is_finite() {
             bail!("Rack preview velocity must be finite");
+        }
+        let midi = midi.min(127);
+        let velocity = velocity.clamp(0., 1.);
+        sort_sample_bank(&mut samples);
+        for (key, zone, path) in patch.preview_samples(midi, velocity) {
+            let path = path.with_context(|| format!("{} has no sample assigned", zone.name))?;
+            ensure!(
+                cadence_core::runtime::lookup_sample_in_bank(&samples, key)
+                    .is_some_and(|(_, sample)| sample.frames > 0),
+                "No prepared sample for {} · {path}",
+                zone.name
+            );
         }
         let mut compiled_zones = Vec::with_capacity(patch.zones.len());
         for zone in &patch.zones {
@@ -1164,8 +1182,9 @@ impl AudioRuntime {
         self.publish_audition(AuditionKind::Rack {
             patch,
             compiled_zones,
-            midi: midi.min(127),
-            velocity: velocity.clamp(0.0, 1.0),
+            samples,
+            midi,
+            velocity,
         });
         Ok(())
     }

@@ -282,7 +282,8 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
     assert!(rt.live_note_off_rack(rack_id, 64));
 
     // Audition preview_rack & preview_sample work cleanly while stopped!
-    rt.preview_rack(RackPatch::acid_303(), 48, 0.95).unwrap();
+    rt.preview_rack(RackPatch::acid_303(), vec![], 48, 0.95)
+        .unwrap();
     wait_until(|| rt.snapshot().peak > 0.02);
     let sample = synthetic_sample(4800, 48_000, 440.0);
     rt.preview_sample(sample);
@@ -5871,6 +5872,7 @@ fn post_cutoff_audition_request_survives_simultaneous_transport_reset() {
     let compiled_zones = vec![compile_zone_graph(&patch.zones[0]).unwrap()];
     shared.audition_slot.publish(Some(AuditionRequest {
         kind: AuditionKind::Rack {
+            samples: Vec::new(),
             patch,
             compiled_zones,
             midi: 60,

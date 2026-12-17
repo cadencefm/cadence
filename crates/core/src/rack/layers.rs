@@ -121,6 +121,31 @@ impl RackPatch {
         }
     }
 
+    /// Standalone preview voices have a separate bank. Only the layers
+    /// selected for the requested note need media, including overlapping hits.
+    pub fn preview_samples(
+        &self,
+        midi: u8,
+        velocity: f32,
+    ) -> impl Iterator<Item = (super::ModuleSampleKey, &RackZone, Option<&str>)> {
+        let layers = self.matching_zones(midi, velocity);
+        layers
+            .indices()
+            .filter_map(|index| self.zones.get(index))
+            .flat_map(|zone| {
+                zone.modules
+                    .iter()
+                    .filter_map(move |module| match &module.kind {
+                        super::ModuleKind::Sampler(sampler) if !module.bypassed => Some((
+                            super::module_sample_key(0, zone.id, module.id),
+                            zone,
+                            sampler.path.as_deref(),
+                        )),
+                        _ => None,
+                    })
+            })
+    }
+
     /// Pick an actual playable note for a preset chooser. Explicit key
     /// presses never fall back to an unrelated zone.
     pub fn preview_note(&self, midi: u8, velocity: f32) -> Option<(u8, f32)> {

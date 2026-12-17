@@ -53,6 +53,7 @@ fn verify_paths(patch: RackPatch, midi: u8, velocity: f32, expected: &[u16]) {
     };
     let request = AuditionRequest {
         kind: AuditionKind::Rack {
+            samples: Vec::new(),
             patch,
             compiled_zones: score.racks[0].compiled_zones.clone(),
             midi,
@@ -367,7 +368,7 @@ fn file_and_slice_previews_apply_the_requested_level_once() {
         };
         assert_no_heap_operations(|| {
             pool.trigger_audition(&ctx, &request, 1);
-            pool.render_block(&bank, Some(&sample), 64, 0, &mut block, None);
+            pool.render_block(&bank, Some(&request.kind), 64, 0, &mut block, None);
         });
         let expected = 0.5 * spec.level * std::f32::consts::FRAC_1_SQRT_2;
         for channel in block.preview[0] {
@@ -377,4 +378,68 @@ fn file_and_slice_previews_apply_the_requested_level_once() {
             );
         }
     }
+}
+
+#[test]
+fn preset_audition_uses_its_own_bank_for_every_matching_layer() {
+    use crate::audio::voice_pool::VoiceBlockOut;
+    use cadence_core::rack::compile_zone_graph;
+    let mut patch = RackPatch::default_sampler();
+    patch.panel_pins.clear();
+    patch.zones = vec![
+        RackZone::blank_sample(1, "Left"),
+        RackZone::blank_sample(2, "Right"),
+    ];
+    let mut samples = Vec::new();
+    for zone in &mut patch.zones {
+        let ModuleKind::Sampler(sampler) = &mut zone.modules[0].kind else {
+            unreachable!()
+        };
+        sampler.path = Some(format!("{}.wav", zone.name));
+        zone.pan = if zone.id == 1 { -1. } else { 1. };
+        let mut sample = synthetic_sample(256, 48_000, 0.);
+        Arc::get_mut(&mut sample).unwrap().left[0] = if zone.id == 1 { 0.5 } else { 0.25 };
+        samples.push((module_sample_key(0, zone.id, 1), sample));
+    }
+    let compiled_zones = patch
+        .zones
+        .iter()
+        .map(|zone| compile_zone_graph(zone).unwrap())
+        .collect();
+    let request = AuditionRequest {
+        kind: AuditionKind::Rack {
+            patch,
+            compiled_zones,
+            samples,
+            midi: 60,
+            velocity: 1.,
+        },
+        sequence: 1,
+        project_generation: 0,
+        audition_generation: 1,
+    };
+    let score = Project::empty().compile().unwrap();
+    let bank = vec![(module_sample_key(0, 1, 1), synthetic_sample(256, 48000, 0.))];
+    let ctx = ZoneTriggerCtx {
+        project: &score,
+        samples: &bank,
+        sample_rate: 48000.,
+        bpm: score.bpm,
+        rendered_frames: 0,
+        position: 0.,
+    };
+    let mut pool = VoicePool::new(ctx.sample_rate);
+    let mut block = VoiceBlockOut::new_boxed();
+    assert_no_heap_operations(|| {
+        pool.trigger_audition(&ctx, &request, 1);
+        pool.render_block(&bank, Some(&request.kind), 64, 0, &mut block, None);
+    });
+    let [left, right] = block.preview[0];
+    assert!(
+        left > 0.1 && (left - 2. * right).abs() < 1e-5,
+        "{left} {right}"
+    );
+    assert_eq!(block.source_active_mask, 0);
+    assert_no_heap_operations(|| pool.stop_audition_voices());
+    assert!(!pool.has_active_audition());
 }

@@ -16,7 +16,6 @@ use cadence_core::rack::{
 };
 use cadence_core::runtime::{lookup_sample_in_bank, RackActivityTelemetry};
 use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
-use std::sync::Arc;
 
 const _: () = assert!(MAX_ZONES <= VOICES);
 const STEAL_FADE_SLOTS: usize = 8;
@@ -682,6 +681,7 @@ impl VoicePool {
                 compiled_zones,
                 midi,
                 velocity,
+                samples: _,
             } => {
                 let layers = patch.matching_zones(*midi, *velocity);
                 for (layer_idx, z_idx) in layers.indices().enumerate() {
@@ -1412,10 +1412,10 @@ impl VoicePool {
     pub(super) fn render_frame(
         &mut self,
         samples: &SampleBank,
-        preview_ref: Option<&Arc<SampleData>>,
+        preview: Option<&AuditionKind>,
     ) -> VoiceFrameOut {
         let mut block = VoiceBlockOut::new_boxed();
-        self.render_block(samples, preview_ref, 1, u32::MAX, &mut block, None);
+        self.render_block(samples, preview, 1, u32::MAX, &mut block, None);
         let mut sources = [[0.0_f32; 2]; MAX_RACKS];
         let mut track_scope = [0.0_f32; MAX_RACKS];
         for track in 0..MAX_RACKS {
@@ -1438,7 +1438,7 @@ impl VoicePool {
     pub(super) fn render_block(
         &mut self,
         samples: &SampleBank,
-        preview_ref: Option<&Arc<SampleData>>,
+        preview: Option<&AuditionKind>,
         frames: usize,
         audible_mask: u32,
         out: &mut VoiceBlockOut,
@@ -1482,7 +1482,7 @@ impl VoicePool {
                     }
                     voice.render_block(
                         samples,
-                        preview_ref,
+                        None,
                         &mut out.preview[..n],
                         Some(&mut out.track_scope[track][..n]),
                         voice_telemetry,
@@ -1494,7 +1494,7 @@ impl VoicePool {
                     }
                     voice.render_block(
                         samples,
-                        preview_ref,
+                        None,
                         &mut out.sources[track][..n],
                         Some(&mut out.track_scope[track][..n]),
                         voice_telemetry,
@@ -1505,7 +1505,15 @@ impl VoicePool {
                     out.preview[..n].fill([0.0; 2]);
                     out.preview_active = true;
                 }
-                voice.render_block(samples, preview_ref, &mut out.preview[..n], None, None);
+                match preview {
+                    Some(AuditionKind::Sample { sample, .. }) => {
+                        voice.render_block(samples, Some(sample), &mut out.preview[..n], None, None)
+                    }
+                    Some(AuditionKind::Rack { samples: bank, .. }) => {
+                        voice.render_block(bank, None, &mut out.preview[..n], None, None)
+                    }
+                    Some(AuditionKind::Stop) | None => voice.deactivate(),
+                }
             }
             let retired_mono = if !voice.active {
                 (voice.origin != VoiceOrigin::Audition && voice.modular.is_mono()).then(|| {
