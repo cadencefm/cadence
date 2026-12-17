@@ -89,7 +89,7 @@ The mixer uses 32-bit floating-point audio internally. A fader’s unity point i
 
 **HOT** means an internal signal exceeded full scale. Follow that path to see whether a later stage reduces it. **CLIP** flags an over-range Master output or a non-finite sample. Lower the responsible level and listen again. Cadence applies no hidden soft limiter after the Master.
 
-Use **Toggle Output Monitor Scope** to inspect the stereo output. Clear peak holds with **Clear Clipped Meters**, then play the loudest section again.
+Use **Toggle Output Monitor Scope** to inspect the stereo output. The monitor has no mute or solo switch. To mute the whole mix, point at the **Master** strip in the Mixer and press `W`. Clear peak holds with **Clear Clipped Meters**, then play the loudest section again.
 
 ## Export a mix or stems
 

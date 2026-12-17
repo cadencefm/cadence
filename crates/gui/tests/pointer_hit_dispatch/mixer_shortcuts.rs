@@ -310,3 +310,83 @@ fn crossing_unhighlighted_headers_repaints_only_when_the_target_changes() {
     assert!(!header(DeckKind::Mixer));
     assert!(header(DeckKind::Arrange));
 }
+
+#[test]
+fn output_monitor_owns_no_mute_or_solo_and_leaves_the_next_gesture_on_the_score() {
+    let (mut app, mut pointer, rack) = mix();
+    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    let tile = app.layout().find_kind(DeckKind::Output).unwrap();
+    let lane = app.selected_lane().unwrap();
+    let score = app.focus_context();
+    let selected = app.selected_rack();
+    let revision = app.revision();
+    let initial = app.flags().clone();
+    for target in [
+        ChromeHit::DeckBody {
+            tile,
+            kind: DeckKind::Output,
+        },
+        ChromeHit::TileHeader(tile),
+    ] {
+        point(&mut app, &mut pointer, HitTarget::Chrome(target));
+        for key in ["w", "s"] {
+            app.press_keys([key]).unwrap();
+            assert_eq!(app.flags(), &initial);
+            assert_eq!(app.focus_context(), score);
+            assert_eq!(app.selected_rack(), selected);
+            assert_eq!(app.revision(), revision);
+            assert!(app.playing());
+        }
+    }
+    point(
+        &mut app,
+        &mut pointer,
+        HitTarget::Arrange(ArrangeHit::LaneMute { lane_id: lane }),
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(app.flags().lane_muted(lane));
+    app.press_keys(["w"]).unwrap();
+    point(
+        &mut app,
+        &mut pointer,
+        HitTarget::Mixer(MixerHit::Strip(rack)),
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(app.flags().rack_solo(rack));
+    assert_eq!(app.focus_context(), score);
+}
+
+#[test]
+fn focused_monitor_never_falls_through_to_a_previous_rack() {
+    let (mut app, mut pointer, _) = mix();
+    app.apply(Action::SetMonitor { visible: true }).unwrap();
+    let tile = app.layout().find_kind(DeckKind::Output).unwrap();
+    let (frame, dl) = render_frame(&app);
+    click_target(
+        &mut pointer,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Chrome(ChromeHit::DeckBody {
+            tile,
+            kind: DeckKind::Output,
+        }),
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Output));
+    point(
+        &mut app,
+        &mut pointer,
+        HitTarget::Chrome(ChromeHit::PlayToggle),
+    );
+    app.press_keys(["w", "s"]).unwrap();
+    assert!(app.flags().is_empty());
+    assert_eq!(app.layout().focus(), tile);
+    point(
+        &mut app,
+        &mut pointer,
+        HitTarget::Mixer(MixerHit::Strip(RackRef::Master)),
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(app.flags().rack_muted(RackRef::Master));
+    assert_eq!(app.layout().focus(), tile);
+}
