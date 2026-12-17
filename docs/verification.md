@@ -58,6 +58,7 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 | 3 | `cargo clippy --no-default-features --all-targets -- -D warnings` | Zero lint warnings in minimal headless configuration |
 | 4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Rustdoc rejects warnings such as unresolved references to Rust items. |
 | 5 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
+| 5a | `cargo test -p cadence-engine --no-default-features --lib` | Run the engine unit suite, including silent metering, without device backends. Linux CI checks this independently of the root headless build. |
 | 6 | `cargo test --workspace` | Full workspace unit, integration, protocol, and headless Metal/Vulkan GPU suites |
 | 7 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and showcase signal hygiene |
 | 8 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |

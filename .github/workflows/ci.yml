@@ -79,6 +79,8 @@ jobs:
           CADENCE_DUMP_GPU_DIR: ${{ runner.temp }}/gpu
           XDG_RUNTIME_DIR: ${{ runner.temp }}
         run: cargo test --workspace
+      - name: Engine unit tests without device features
+        run: cargo test --locked -p cadence-engine --no-default-features --lib
       - name: Audio invariants (release-fast, headless)
         run: cargo test --profile release-fast --no-default-features --test audio_invariants
       - name: Verify factory recipes and synth/sample playback

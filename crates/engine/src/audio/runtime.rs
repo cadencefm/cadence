@@ -8,9 +8,6 @@ use super::input::{build_input_stream_for_format, resolve_input_stream};
 use super::input::{process_input_slice, InputMeterState};
 use super::shared::*;
 use super::*;
-#[cfg(feature = "audio")]
-#[cfg(test)]
-use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{
     decay_factor_secs, hann_fade_out, one_pole_alpha_secs, sanitize_bpm, sanitize_clamp_f32,
     sanitize_sample, smooth_step_f64, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
@@ -2235,6 +2232,7 @@ where
 #[cfg(test)]
 mod effect_meter_tests {
     use super::*;
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack};
     use cadence_core::music::{EndRule, NoteEvent};
