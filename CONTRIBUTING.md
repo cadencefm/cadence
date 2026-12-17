@@ -4,6 +4,8 @@ Start with [the touchstone](AGENTS.md#the-touchstone). When changing an interfac
 
 Pursue production-grade quality. Describe the musical outcome and the tradeoffs you will measure before coding. Feel free to change established behavior when you can demonstrate a better result. Separate [regression testing and quality assessment](docs/verification.md#regression-testing-and-quality-assessment) in your review, including any deliberate changes to reference assets.
 
+When a change affects sound or interaction, [try the full range during playback](ARCHITECTURE.md#musical-intent). Describe what happens to the selected part, its neighbors and the next gesture when you turn back or undo.
+
 ## Core Engineering & Repository Rules
 
 - **Private `./samples/` folder:** The gitignored root `./samples/` directory is private and must never be read, copied, committed, packaged, depended on in code or tests, or shown in captures. Use `--sample-roots-only` with explicit `--sample-dir` roots for shareable sessions, and build synthetic fixtures (e.g., via `tempfile::tempdir()` and `tests/common/mod.rs`) in all tests.

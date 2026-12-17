@@ -29,13 +29,19 @@ A repeatable render can sound bad. An improved render can differ intentionally. 
 
 ### Automation timing targets
 
-Use a sustained note and a short attack. Move a pair of sends in opposite directions, first with direct curves and then with one Macro. Judge three things separately.
+Use a sustained note and a short attack. Move a pair of sends in opposite directions, first with direct curves and then with one Macro. Keep an unrelated part playing. Judge the result at the destination. Compressing a long contour can yield a useful pulse at the same ratio that turns a short gate into timbre.
 
-- **Shape.** At any queried musical position the compiled normalized value should match the source and its binding within `1e-6`. Include both sides of a Hold edge, an interior Ramp turn, rational scaling, reversal, joins, repeated cycles and the last slot of a live ring. For sources faster than the audio clock, evaluate at the requested instant. Keep this distinct from the choice of audio-rate filtering.
+**Ordinary gestures**
+
+- **Shape.** Compare the compiled target with the source and binding within `1e-6` at musical positions including both sides of a Hold edge and the peak of a Ramp. Try double time, half time, 3:2, reversal, joins, repeated cycles and a live ring wrap. Check that the preview conveys the motion and playback and export agree at the same settings.
 - **Timing.** No movement before the intended frame. The first applicable target is due on the first frame at or after the edge, independent of callback partition. Compare the first changed sample, half-height and 90% crossings, and the error on a one-step ramp. For a clean, linear send, aim for normalized tracking error below `0.001` on the moving ramp. Measure deliberate smoothing separately. Listen for clicks on manual edits and never treat intentional pitch glide as automation latency.
 - **Routing.** Equivalent direct and Macro paths should agree within `1e-6` at the same destination. Check simultaneous and inverted bindings and verify an override on one destination leaves the others alone. Out gain has two roles. Measure trim and scale separately and check their product.
 
-Measure at 44.1, 48, 96 and 192 kHz. Compare matched release builds on the same host. Record lane storage, compilation and render cost separately. Keep callback work bounded and free of heap operations. Valid nested clocks must not require storage or iteration proportional to the product of their speed factors. Revisit a design if the common untransformed case costs more than 10% extra in repeated measurements.
+**Experimentation and recovery**
+
+- Push a pulse into audible modulation. Listen for useful changes in timbre, spurious tones, clicks and sudden jumps. Check the specific response of a continuous control and a note trigger. Show dense motion honestly in previews.
+- Chain extreme transforms. Require finite, repeatable output, responsive edits and uninterrupted playback. Check the unaffected part. Turn back and undo separately, then save, reopen and render. Recover the original gesture from its source. Exact cancellation of extreme reciprocal stages is optional.
+- Measure at 44.1, 48, 96 and 192 kHz. Compare matched release builds on the same host. Record lane storage, compilation and render cost separately. Keep callback work bounded and free of heap operations. Valid nested clocks must not require storage or iteration proportional to the product of their speed factors. Revisit a design if the common untransformed case costs more than 10% extra in repeated measurements.
 
 Run `cargo run --locked --release --example automation` for a synthetic sustained note through two isolated returns. The shape rows compare compiled values against point queries and a rotated live window. Audio rows divide each rendered channel by its unmodulated reference. Times are relative to the start of the Hold or Ramp. The 125 ms Ramp should reach half level at 62.5 ms. The 3:2 Hold reports frames relative to its first interior edge. Append `-- --trace` for per-frame CSV at 48 kHz. The nested clock is probed in score space only. Inspect tracking errors and missing peaks even if both paths agree.
 

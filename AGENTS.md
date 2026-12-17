@@ -8,6 +8,8 @@
 
 **Aim for the best production-grade instrument we can build.** Define what a musician should hear, see or be able to do before choosing the implementation. Challenge the current design when a better one is possible. Apply the same standard to responsiveness, resource use and the Rust interface.
 
+**Make experimentation safe without making it tame.** Try a musically useful setting, push it to an extreme during playback, then come back. Preserve the musician’s control, source material and unrelated parts. Judge deliberate timbre separately from unintended clicks, instability and dropouts. See [musical intent](ARCHITECTURE.md#musical-intent).
+
 Report regression testing and quality assessment separately. Use byte-identical checks for deterministic outputs that must stay fixed. Judge improvements against the musical target in context. When a change sounds better, explain why, recalibrate affected sounds and regenerate their references. See [verification](docs/verification.md#regression-testing-and-quality-assessment).
 
 When starting or resuming work, trace one likely change from the caller to the owner. If getting it right depends on remembering a warning, change the interface so the mistake cannot compile or write a behavioral test that catches it.

@@ -12,7 +12,7 @@
 ## Production-grade quality
 
 - **Regression testing** — What must stay stable? Which deterministic results were byte-identical, and which changes were intentional?
-- **Quality assessment** — What target did you set before implementation? Describe the listening, visual, interaction or performance evidence, tradeoffs and any recalibration. Where could the result be better?
+- **Quality assessment** — What target did you set before implementation? Describe the listening, visual, interaction or performance evidence, tradeoffs and any recalibration. For sound or interaction changes, what happens at the extremes, to neighboring parts and when you turn back or undo?
 
 ## Follow-ups
 

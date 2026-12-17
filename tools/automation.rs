@@ -393,6 +393,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_send_recovers_after_extreme_clock_edits_by_undo_or_by_turning_back() -> Result<()> {
+        use cadence_app::{Action, App};
+        use cadence_core::material::Edit;
+        use cadence_formats::project::{parse_document_json, write_document_json};
+
+        let mut song = passage()?;
+        let mut main = drive(&mut song, Shape::Ramp, Path::Direct);
+        let session =
+            |song, flags| App::new_in_memory_with_flags(song, flags, "/virtual/pulse.json".into());
+        let mut app = session(song, isolated())?;
+        app.apply(Action::Play { playing: true })?;
+        let bank = bank(48000);
+        let hear = |app: &App| render(app.compiled_project(), &bank, 48000);
+        let original = hear(&app)?;
+        let mut stages = Vec::new();
+        for _ in 0..4 {
+            let id = app.project().max_id() + 1;
+            let node = Node::named(
+                id,
+                format!("Speed {id}"),
+                NodeBody::Apply {
+                    main,
+                    side: vec![],
+                    op: TransformOp::TimeScale { num: 16, den: 1 },
+                    bypassed: false,
+                },
+            );
+            app.apply(Action::Edit {
+                edit: Edit::InsertStage { node: node.clone() },
+            })?;
+            stages.push(node);
+            main = id;
+            let next = app.transport_next();
+            app.advance(1);
+            assert_eq!(app.transport_next(), next + 1);
+            let changed = hear(&app)?;
+            assert!(changed != original);
+            assert!(changed.iter().zip(&original).all(|(a, b)| a[1] == b[1]));
+        }
+        let mut bytes = Vec::new();
+        write_document_json(&mut bytes, app.project(), app.flags())?;
+        let (project, flags) = parse_document_json(&bytes)?;
+        let mut reopened = session(project, flags)?;
+        assert!(hear(&reopened)? == hear(&app)?);
+        for mut node in stages.into_iter().rev() {
+            app.apply(Action::Undo)?;
+            let NodeBody::Apply { op, .. } = &mut node.body else {
+                unreachable!()
+            };
+            *op = TransformOp::TimeScale { num: 1, den: 1 };
+            reopened.apply(Action::Edit {
+                edit: Edit::PutNode { node },
+            })?;
+        }
+        assert!(app.playing());
+        assert!(hear(&app)? == original);
+        assert!(hear(&reopened)? == original);
+        Ok(())
+    }
+
+    #[test]
     fn a_direct_hold_overrides_only_its_member_of_a_moving_macro() -> Result<()> {
         let mut project = passage()?;
         drive(&mut project, Shape::Ramp, Path::Macro);

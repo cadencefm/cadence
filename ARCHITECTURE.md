@@ -10,6 +10,8 @@ Keep the Score as the stable time axis. The Material Rack explains how an event 
 
 Aim for production-grade sound, interaction and engineering. Start with the strongest musical outcome you can describe and test. Treat the running editor, other instruments and previous renders as useful comparisons. Improve on them wherever the evidence supports it. [Regression testing and quality assessment](docs/verification.md#regression-testing-and-quality-assessment) answer different questions.
 
+**Make experimentation safe without making it tame.** A musician can turn a rhythmic gesture into an abrasive texture and keep playing. Judge the resulting motion at its destination. Keep preparation, memory and callback work bounded even when individually reasonable edits combine into an extreme. Preserve the authored source so returning a control to its setting or undoing the edit restores the musical result. Check this with another part sounding.
+
 Use four questions to evaluate a workflow across pointer, keyboard, controller and remote operations.
 
 1. **What am I hearing here?** Identify the exact visit, lane, placement, clock and destination, including the cause of a rest.
