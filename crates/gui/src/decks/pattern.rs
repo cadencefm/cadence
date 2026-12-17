@@ -14,6 +14,7 @@ use crate::widgets::primitives::{
 };
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::layout::{MaterialRackTab, TileId};
+use cadence_app::view::ValueTrace;
 use cadence_app::view::{
     midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
     PatternDeckView, PatternPlayhead, PlaybackUse, TransformStageView, UiModeKind, ValueUnit,
@@ -2917,7 +2918,7 @@ struct ValueCurveData<'a> {
     unit: ValueUnit,
     mode_label: &'a str,
     range: (f32, f32),
-    curve: &'a [(f64, f32)],
+    curve: &'a ValueTrace,
     points: &'a [(f64, f32)],
     cursor_value: f32,
     cursor_authored: bool,
@@ -3152,14 +3153,61 @@ fn draw_value_curve(
             );
         }
 
-        // Smooth GPU polyline + translucent area fill.
-        let pts: Vec<(f32, f32)> = curve.iter().map(|&(rx, v)| (map_x(rx), map_y(v))).collect();
-        let base_y = if lo < 0.0 && hi > 0.0 {
-            map_y(0.0)
-        } else {
-            plot.bottom() - 8.0
-        };
-        dl.polyline(&pts, 2.0, accent, theme.glow.scope, Some((base_y, 0.20)));
+        match curve {
+            ValueTrace::Path(vertices) => {
+                let pts: Vec<_> = vertices
+                    .iter()
+                    .map(|&(t, v)| (map_x(t), map_y(v)))
+                    .collect();
+                let base_y = if lo < 0. && hi > 0. {
+                    map_y(0.)
+                } else {
+                    map_y(lo)
+                };
+                dl.polyline(
+                    &pts,
+                    theme.stroke.accent,
+                    accent,
+                    theme.glow.scope,
+                    Some((base_y, 0.20)),
+                );
+            }
+            ValueTrace::Range { low, high } => {
+                let top = map_y(*high);
+                let bottom = map_y(*low);
+                dl.fill(
+                    Rect::new(
+                        inner_x0,
+                        top,
+                        inner_w,
+                        (bottom - top).max(theme.stroke.hairline),
+                    ),
+                    theme.dimmed(accent, theme.opacity.muted),
+                );
+                for y in [top, bottom] {
+                    dl.fill(
+                        Rect::new(inner_x0, y, inner_w, theme.stroke.hairline),
+                        accent,
+                    );
+                }
+                dl.text(
+                    plot,
+                    "Cycle range",
+                    theme.font.micro,
+                    true,
+                    theme.text.primary,
+                    TextAlign::Center,
+                );
+            }
+            ValueTrace::DetailLimit => dl.text(
+                plot,
+                "Curve too dense to draw",
+                theme.font.micro,
+                true,
+                theme.text.primary,
+                TextAlign::Center,
+            ),
+        }
 
         // Authored breakpoint diamonds (or subtler sampled markers on derived/seeded value curves).
         let cursor_rel = view.cursor as f64 - view.page_start as f64;
@@ -3258,14 +3306,14 @@ fn draw_value_curve(
         draw_playheads(dl, time_bounds, view, theme);
 
         // Live playhead intersection beads riding along the value curve.
-        if curve.len() >= 2 {
+        {
             let start = view.page_start as f64;
             for ph in &view.playheads {
                 let rel = ph.position - start;
                 if rel < 0.0 || rel > count {
                     continue;
                 }
-                if let Some(val) = sample_curve_linear(curve, rel) {
+                if let Some(val) = ph.value {
                     let px = map_x(rel);
                     let py = map_y(val);
                     let pcol = playhead_color(ph.kind, theme);
@@ -3289,29 +3337,6 @@ fn draw_value_curve(
             }
         }
     });
-}
-
-fn sample_curve_linear(curve: &[(f64, f32)], rel: f64) -> Option<f32> {
-    if curve.is_empty() {
-        return None;
-    }
-    if rel <= curve[0].0 {
-        return Some(curve[0].1);
-    }
-    let last = *curve.last()?;
-    if rel >= last.0 {
-        return Some(last.1);
-    }
-    let idx = curve.partition_point(|&(x, _)| x <= rel);
-    let (x0, y0) = curve[idx.saturating_sub(1)];
-    let (x1, y1) = curve[idx.min(curve.len() - 1)];
-    let dx = x1 - x0;
-    if dx.abs() < 1e-6 {
-        Some(y1)
-    } else {
-        let t = ((rel - x0) / dx) as f32;
-        Some(y0 + (y1 - y0) * t)
-    }
 }
 
 #[cfg(test)]
@@ -3419,7 +3444,7 @@ mod tests {
             unit: ValueUnit::Normalized,
             mode: cadence_core::params::ValueMode::Ramp,
             range: (0.0, 1.0),
-            curve: vec![(0.0, 0.25), (8.0, 0.75), (16.0, 0.25)],
+            curve: ValueTrace::Path(vec![(0.0, 0.25), (8.0, 0.75), (16.0, 0.25)]),
             points: vec![(0.0, 0.25), (8.0, 0.75)],
             cursor_value: 0.25,
             cursor_authored,

@@ -91,6 +91,8 @@ pub struct PlaybackMarker {
     pub lane: Option<Id>,
     pub placement: Option<Id>,
     pub modulation: Option<Id>,
+    /// The actual value on the entered side of a modulation boundary.
+    pub value: Option<f32>,
     pub effect: Option<Id>,
     pub kind: PlaybackUse,
     pub preferred: bool,
@@ -306,9 +308,15 @@ pub fn pattern_playback_live(
                     }
                     for modulation in &project.modulations {
                         if clocks.reads(modulation.node) {
-                            clocks.positions(modulation.node, time, at_step, &mut projected)?;
-                            for &clock in &projected {
+                            if let Some((clock, value)) = project.value_source_sample(
+                                modulation.node,
+                                request.node,
+                                time,
+                                at_step,
+                                live.live_values,
+                            )? {
                                 let mut point = marker(clock, period, PlaybackUse::Modulation);
+                                point.value = Some(value);
                                 point.modulation = Some(modulation.id);
                                 result.markers.push(point);
                             }
@@ -384,6 +392,7 @@ fn marker(time: f64, period: usize, kind: PlaybackUse) -> PlaybackMarker {
         lane: None,
         placement: None,
         modulation: None,
+        value: None,
         effect: None,
         kind,
         preferred: false,

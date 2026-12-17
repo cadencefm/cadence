@@ -333,10 +333,10 @@ impl<'a> Reading<'a> {
         let span = self.project.value_span_depth(
             driver.node,
             self.clock,
-            Some(step),
+            self.project.reading(Some(step), self.live),
             self.project.override_scope_at(step),
-            self.live,
             self.depth,
+            &mut |_, _| {},
         )?;
         Ok(Some(Signal::Curve(span, None)))
     }

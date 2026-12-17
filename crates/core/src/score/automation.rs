@@ -134,12 +134,6 @@ impl Contour {
             points,
         }
     }
-    fn prior(&self, phase: f64) -> usize {
-        self.points
-            .partition_point(|p| f64::from(p.step) <= phase)
-            .checked_sub(1)
-            .unwrap_or_else(|| self.points.len().saturating_sub(1))
-    }
 
     fn sample(&self, clock: Clock, pos: Position) -> f32 {
         let at = if self.mode == ValueMode::Hold {
@@ -147,10 +141,28 @@ impl Contour {
         } else {
             clock.read(pos)
         };
-        let phase = at.rem_euclid(f64::from(self.period));
-        let prior = self.prior(phase);
-        interpolate(self.period, self.mode, &self.points, prior, phase).unwrap_or(0.)
+        sample_sorted(self.period, self.mode, &self.points, at).unwrap_or(0.)
     }
+}
+
+fn prior_point(points: &[ValuePoint], phase: f64) -> usize {
+    points
+        .partition_point(|p| f64::from(p.step) <= phase)
+        .checked_sub(1)
+        .unwrap_or_else(|| points.len().saturating_sub(1))
+}
+
+pub(crate) fn sample_sorted(
+    period: u32,
+    mode: ValueMode,
+    points: &[ValuePoint],
+    at: f64,
+) -> Option<f32> {
+    if period == 0 || !at.is_finite() {
+        return None;
+    }
+    let phase = at.rem_euclid(f64::from(period));
+    interpolate(period, mode, points, prior_point(points, phase), phase)
 }
 
 /// The authoring evaluator also accepts unordered input. The prepared reader
@@ -494,7 +506,7 @@ impl Timeline<Motion> {
             return None;
         }
         let phase = (slot + origin).rem_euclid(f64::from(contour.period));
-        let prior = contour.prior(phase);
+        let prior = prior_point(&contour.points, phase);
         let piece = Segment::new(contour.period, contour.mode, &contour.points, prior)?;
         let map = |v| binding.map_or(v, |b| b.evaluate(v));
         if piece.from == piece.to {

@@ -3,7 +3,7 @@ use crate::layout::{MaterialEditScope, MaterialRackState, MaterialRackTab};
 use crate::{kind_label, App, EditScope};
 use cadence_core::material::{
     Boundary, ContextMode, EvalContext, Id, NodeBody, NodeOverrideScope, NodeType, NodeValue,
-    Project, StepResolution, TransformOp, ValueUnit,
+    Project, StepResolution, TransformOp, ValueTrace, ValueUnit,
 };
 use cadence_core::mixer::EffectKind;
 use cadence_core::music::{
@@ -335,6 +335,8 @@ pub enum SourcePreviewKind {
 pub struct PatternPlayhead {
     /// Continuous step position inside the node period (smooth at 60/120fps).
     pub position: f64,
+    /// Exact source value at this marker, independent of plot resolution.
+    pub value: Option<f32>,
     pub kind: PlaybackUse,
     pub local_exception: bool,
 }
@@ -375,7 +377,7 @@ pub enum PatternContentView {
         mode: ValueMode,
         range: (f32, f32),
         /// Curve vertices across `0..=page_steps`. Holds include both sides of each discontinuity.
-        curve: Vec<(f64, f32)>,
+        curve: ValueTrace,
         /// Authored breakpoint diamonds `(relative_step, value)` inside the visible page.
         points: Vec<(f64, f32)>,
         cursor_value: f32,
@@ -672,7 +674,17 @@ impl App {
         let length = self.length_of(Some(node.id), scope).max(1);
         let (visible_steps, effective_zoom) = Self::pattern_window(length, steps_per_bar, zoom);
         let observed_step = self.observed_transport_step(snapshot);
-        let request = self.playback_request_of(Some(node.id), scope, observed_step);
+        let mut request = self.playback_request_of(Some(node.id), scope, observed_step);
+        if snapshot.playing {
+            if let Some(req) = &mut request {
+                match &mut req.clock {
+                    PlaybackClock::Song { step } | PlaybackClock::Audition { step, .. } => {
+                        *step += f64::from(snapshot.step_fraction.clamp(0.0, 0.9999));
+                    }
+                    PlaybackClock::PastEnd => {}
+                }
+            }
+        }
         let projection = request.and_then(|req| {
             playback::pattern_playback_live(
                 project,
@@ -709,17 +721,32 @@ impl App {
 
         let markers = projection.map(|p| p.markers).unwrap_or_default();
 
-        let sub_frac = if snapshot.playing {
-            f64::from(snapshot.step_fraction.clamp(0.0, 0.9999))
-        } else {
-            0.0
-        };
+        let values = matches!(project.node_type(node.id), Ok(NodeType::Values(_)));
+        let mut value_context = project.definition_context();
+        if let Some(PlaybackClock::Song { step }) = request
+            .map(|r| r.clock)
+            .filter(|_| snapshot.playing && values)
+        {
+            let song_step = step.floor() as u64;
+            value_context.song_step = Some(song_step);
+            value_context.override_scope = project.override_scope_at(song_step);
+            value_context.live_values = self.live_projection(observed_step).live_values;
+        }
+        let value_at = |t| project.value_at_in(node.id, t, value_context);
         let playheads: Vec<PatternPlayhead> = markers
             .iter()
-            .map(|m| PatternPlayhead {
-                position: m.step as f64 + (m.fraction + sub_frac).clamp(0.0, 0.9999),
-                kind: m.kind,
-                local_exception: m.local_exception,
+            .map(|m| {
+                let position = m.position;
+                PatternPlayhead {
+                    position,
+                    value: if values {
+                        m.value.or_else(|| value_at(position).ok())
+                    } else {
+                        None
+                    },
+                    kind: m.kind,
+                    local_exception: m.local_exception,
+                }
             })
             .collect();
 
@@ -804,13 +831,15 @@ impl App {
                     cadence_core::material::eval_value_points(*period, *mode, points, step as f64)
                         .unwrap_or_default()
                 };
-                let curve = authored_curve(
-                    *mode,
-                    &visible_points,
-                    page_steps,
-                    at(page_start),
-                    at(page_start + page_steps),
-                );
+                let curve = project
+                    .value_trace(
+                        node.id,
+                        page_start,
+                        page_steps,
+                        points.len() + 1,
+                        project.definition_context(),
+                    )
+                    .unwrap_or(ValueTrace::DetailLimit);
                 let cursor_value = at(cursor);
                 let cursor_authored = points.iter().any(|p| p.step as usize == cursor);
                 PatternContentView::Values {
@@ -845,25 +874,49 @@ impl App {
                         _ => ValueUnit::Normalized,
                     };
                     let mode = project.value_mode(node.id).unwrap_or(ValueMode::Hold);
-                    let curve = sample_value_curve(project, node.id, page_start, page_steps);
-                    let mut points = Vec::with_capacity(page_steps);
+                    const MAX_INTERVALS: usize = 2048;
+                    let curve = project
+                        .value_trace(
+                            node.id,
+                            page_start,
+                            page_steps,
+                            MAX_INTERVALS,
+                            value_context,
+                        )
+                        .unwrap_or(ValueTrace::DetailLimit);
+                    let mut points = Vec::new();
                     let (mut lo, mut hi) = if unit == ValueUnit::Degrees {
                         (-7.0_f32, 7.0_f32)
                     } else {
                         (0.0_f32, 1.0_f32)
                     };
-                    for &(_, v) in &curve {
-                        if unit == ValueUnit::Degrees {
-                            lo = lo.min(v - 1.0);
-                            hi = hi.max(v + 1.0);
-                        } else {
-                            lo = lo.min(v);
-                            hi = hi.max(v);
+                    if unit == ValueUnit::Degrees {
+                        let mut include = |v: f32| {
+                            lo = lo.min(v - 1.);
+                            hi = hi.max(v + 1.);
+                        };
+                        match &curve {
+                            ValueTrace::Path(vertices) => {
+                                for &(_, v) in vertices {
+                                    include(v);
+                                }
+                            }
+                            ValueTrace::Range { low, high } => {
+                                include(*low);
+                                include(*high);
+                            }
+                            ValueTrace::DetailLimit => {}
                         }
                     }
-                    for offset in 0..page_steps {
+                    // Subtle derived markers are useful only when their columns are distinct.
+                    let markers = if page_steps <= 256 && matches!(curve, ValueTrace::Path(_)) {
+                        page_steps
+                    } else {
+                        0
+                    };
+                    for offset in 0..markers {
                         let step_index = page_start + offset;
-                        let v = project.value_at(node.id, step_index as f64).unwrap_or(0.0);
+                        let v = value_at(step_index as f64).unwrap_or(0.0);
                         if unit == ValueUnit::Degrees {
                             lo = lo.min(v - 1.0);
                             hi = hi.max(v + 1.0);
@@ -876,7 +929,7 @@ impl App {
                     if (hi - lo).abs() < 1e-4 {
                         hi = lo + 1.0;
                     }
-                    let cursor_value = project.value_at(node.id, cursor as f64).unwrap_or(0.0);
+                    let cursor_value = value_at(cursor as f64).unwrap_or(0.0);
                     PatternContentView::Values {
                         unit,
                         mode,
@@ -2436,54 +2489,6 @@ fn resolve_notes_pitch_range(
     }
 }
 
-/// A literal curve is piecewise linear or held. Exact breakpoints preserve
-/// even single-step excursions across a full song, including the loop seam.
-fn authored_curve(
-    mode: ValueMode,
-    visible: &[(f64, f32)],
-    page_steps: usize,
-    first: f32,
-    last: f32,
-) -> Vec<(f64, f32)> {
-    let mut curve = Vec::with_capacity(visible.len() + 2);
-    curve.push((0.0, first));
-    let mut previous = first;
-    for &(step, value) in visible
-        .iter()
-        .chain(std::iter::once(&(page_steps as f64, last)))
-    {
-        if step == 0.0 {
-            continue;
-        }
-        if mode == ValueMode::Hold && value != previous {
-            curve.push((step, previous));
-        }
-        curve.push((step, value));
-        previous = value;
-    }
-    curve
-}
-
-fn sample_value_curve(
-    project: &Project,
-    node_id: Id,
-    page_start: usize,
-    page_steps: usize,
-) -> Vec<(f64, f32)> {
-    // Include each integer step even when the page spans an entire phrase.
-    let subdivisions = (256 / page_steps.max(1)).clamp(1, 4);
-    let samples = (page_steps * subdivisions).max(32);
-    let mut curve = Vec::with_capacity(samples + 1);
-    for i in 0..=samples {
-        let rel = page_steps as f64 * (i as f64 / samples as f64);
-        let v = project
-            .value_at(node_id, page_start as f64 + rel)
-            .unwrap_or(0.0);
-        curve.push((rel, v));
-    }
-    curve
-}
-
 fn format_placed_bars(spans: &[(u32, u32)], bar_map: &cadence_core::material::BarMap) -> String {
     let mut bars: Vec<(u32, u32)> = spans
         .iter()
@@ -2704,6 +2709,99 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_preserves_the_pan_peak_between_steps() {
+        use cadence_core::material::Modulation;
+        use cadence_core::mixer::{MixerParamTarget, OutParam, Rack, RackRef};
+        let target = MixerParamTarget::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Pan,
+        };
+        for factor in cadence_core::material::TIME_SCALE_FACTOR {
+            let mut p = Project::empty();
+            p.racks
+                .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
+            p.nodes.push(Node::named(
+                1,
+                "Peak",
+                NodeBody::Values {
+                    period: 256,
+                    mode: ValueMode::Ramp,
+                    unit: ValueUnit::Normalized,
+                    points: vec![
+                        ValuePoint { step: 0, value: 0. },
+                        ValuePoint { step: 1, value: 1. },
+                        ValuePoint { step: 2, value: 0. },
+                    ],
+                },
+            ));
+            p.nodes.push(Node::named(
+                2,
+                "Faster",
+                NodeBody::Apply {
+                    main: 1,
+                    side: vec![],
+                    op: TransformOp::TimeScale {
+                        num: factor,
+                        den: 1,
+                    },
+                    bypassed: false,
+                },
+            ));
+            p.modulations.push(Modulation {
+                id: 1,
+                name: "Pan".into(),
+                target: target.into(),
+                node: 2,
+            });
+            let mut app = App::new_in_memory(p, "/virtual/motion.json".into()).unwrap();
+            app.apply(Action::SelectNode { node: 2 }).unwrap();
+            app.apply(Action::Play { playing: true }).unwrap();
+            let peak = 1. / f64::from(factor);
+            let snap = AudioSnapshot {
+                playing: true,
+                step_fraction: 0.125,
+                ..Default::default()
+            };
+            let frame = app.frame_view(&snap, "");
+            let view = frame
+                .decks
+                .into_iter()
+                .find_map(|d| match d.view {
+                    DeckView::Pattern(v) => Some(v),
+                    _ => None,
+                })
+                .unwrap();
+            let PatternContentView::Values {
+                curve: ValueTrace::Path(curve),
+                ..
+            } = view.content
+            else {
+                panic!("expected pan curve")
+            };
+            assert!(curve.contains(&(peak, 1.)), "speed {factor}");
+            assert_eq!(app.audio_project().resolve_mixer_param(target, peak), 1.);
+            if factor == 8 {
+                assert!(
+                    view.playheads
+                        .iter()
+                        .any(|p| p.position == peak && p.value == Some(1.)),
+                    "{:?}",
+                    view.playheads
+                );
+                let driven = app
+                    .driven_value_at(target.into(), app.live_query_time(&snap))
+                    .unwrap();
+                assert_eq!(driven.value, 1.);
+                app.apply(Action::SelectNode { node: 1 }).unwrap();
+                let source = app.frame_view(&snap, "");
+                assert!(source.decks.iter().any(|d| matches!(&d.view,
+                    DeckView::Pattern(v) if v.playheads.iter().any(|p| p.position == 1. && p.value == Some(1.))
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn derived_and_seeded_value_curves_span_full_page_steps_width() {
         let mut app = App::new_with_host_io(
             Project::empty(),
@@ -2801,8 +2899,9 @@ mod tests {
                 panic!("{name} should render PatternContentView::Values");
             };
             assert!(!cursor_authored, "{name} should not mark cursor authored");
-            let expected_samples = (pv.page_steps * 4).clamp(32, 256) + 1;
-            assert_eq!(curve.len(), expected_samples, "{name} curve sample count");
+            let ValueTrace::Path(curve) = curve else {
+                panic!("expected detailed {name}")
+            };
             assert_eq!(curve.first().map(|(x, _)| *x), Some(0.0));
             assert_eq!(curve.last().map(|(x, _)| *x), Some(pv.page_steps as f64));
             assert_eq!(points.len(), pv.page_steps, "{name} integer step markers");
@@ -2820,7 +2919,10 @@ mod tests {
         let PatternContentView::Values { curve, .. } = pv.content else {
             panic!("expected Values content");
         };
-        let &(rx, rv) = &curve[2]; // rel = 0.5 step on a 16-step page
+        let ValueTrace::Path(curve) = curve else {
+            panic!("expected detailed sweep")
+        };
+        let (rx, rv) = curve[2];
         let expected = app
             .project()
             .value_at(node_id, pv.page_start as f64 + rx)
