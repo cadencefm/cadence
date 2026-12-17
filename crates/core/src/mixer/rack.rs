@@ -816,6 +816,12 @@ impl MixerAutomation {
         Self { target, steps }
     }
 
+    /// Fill a single written step when the positions share a segment.
+    /// Returns false without writing if individual reads are needed.
+    pub fn fill_written_step(&self, positions: &[f64], out: &mut [f32]) -> bool {
+        self.steps.fill_step(positions, out).is_some()
+    }
+
     /// A prepared Hold or Ramp owns its exact frame. Fixed controls
     /// (including a live override) follow the destination's edit response.
     #[inline]

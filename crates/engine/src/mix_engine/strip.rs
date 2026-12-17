@@ -107,6 +107,21 @@ impl Control {
             out.fill(self.current);
             return;
         }
+        if self.blend == 1.
+            && self.offset == 0.
+            && self.target_offset == 0.
+            && lane.is_some_and(|l| l.fill_written_step(time.positions, out))
+        {
+            if let Some(law) = self.law {
+                for v in out.iter_mut() {
+                    *v = law.denormalize(*v);
+                }
+            }
+            if let Some(&v) = out.last() {
+                self.current = v;
+            }
+            return;
+        }
         for (i, sample) in out.iter_mut().enumerate() {
             smooth_step_f32(&mut self.offset, self.target_offset, sm);
             if let Some(written) = lane.and_then(|lane| lane.written_at(*time.positions.get(i)?)) {
