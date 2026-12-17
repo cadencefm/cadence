@@ -531,12 +531,7 @@ impl App {
             WorkflowOutcome::AuditionPreset(preset_id) => {
                 let (name, rack) = match &preset_id {
                     Some(id) => {
-                        let preset = self
-                            .presets()
-                            .entries()
-                            .iter()
-                            .find(|entry| &entry.id == id)
-                            .context("Selected preset is no longer available")?;
+                        let preset = self.presets().selected(id)?;
                         (preset.name.clone(), preset.patch.clone())
                     }
                     None => {
@@ -1143,6 +1138,52 @@ mod tests {
             var_node.body,
             NodeBody::Variation { base, ref changes } if base == orig_node && changes.is_empty()
         ));
+    }
+
+    #[test]
+    fn a_named_preset_keeps_its_identity_from_audition_through_commit() {
+        use crate::{AuditionCommand, KeyStep, RackPatch, RackTemplate};
+        use cadence_core::presets::{PresetCatalog, PresetEntry};
+        let mut patch = RackPatch::default_synth();
+        patch.gain_db = -7.5;
+        let entry = PresetEntry {
+            id: "synth".into(),
+            name: "Summer".into(),
+            category: Some("Synth".into()),
+            path: "/virtual/synth.json".into(),
+            patch: patch.clone(),
+        };
+        let mut app = App::new_in_memory(Project::empty(), "choose.json".into()).unwrap();
+        app.set_preset_catalog(PresetCatalog::from_entries(vec![], vec![entry], vec![]));
+        app.begin_workflow(WorkflowKind::Rack).unwrap();
+        app.press_keys([KeyStep::text("Lead")]).unwrap();
+        app.press_keys(["Enter", "s", "/"]).unwrap();
+        app.press_keys([KeyStep::text("Summer")]).unwrap();
+        let preview = app.press_keys(["Tab", "A"]).unwrap().pop().unwrap();
+        let Some(AuditionCommand::Rack { patch: heard, .. }) = preview.audition else {
+            panic!("{}", app.status())
+        };
+        assert_eq!(heard, patch);
+        assert!(app.project().racks.is_empty());
+        app.press_keys(["Ctrl+Enter"]).unwrap();
+        assert_eq!(app.project().racks[0].voice_patch(), Some(&heard));
+        app.apply(crate::Action::Undo).unwrap();
+        assert!(app.project().racks.is_empty());
+        assert_eq!(
+            app.resolve_rack_preset("synth").unwrap().patch,
+            RackPatch::from_template(RackTemplate::Synth)
+        );
+    }
+
+    #[test]
+    fn an_expired_preset_selection_never_falls_back_to_a_template() {
+        use crate::workflow::SoundChoice;
+        let mut app = App::new_in_memory(Project::empty(), "missing.json".into()).unwrap();
+        let choice = SoundChoice::Preset("synth".into());
+        let before = app.revision();
+        assert!(app.materialize_sound_choice(&choice, true).is_err());
+        assert_eq!(app.revision(), before);
+        assert!(app.project().racks.is_empty());
     }
 
     #[test]

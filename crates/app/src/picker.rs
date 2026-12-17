@@ -2636,14 +2636,14 @@ impl App {
                 replace_active,
                 preset_ids,
             } => {
-                let preset_id = preset_ids
+                let id = preset_ids
                     .get(chosen as usize)
-                    .cloned()
                     .context("Preset choice missing")?;
+                let preset = self.presets().selected(id)?.to_preset();
                 if replace_active {
-                    self.apply_zone_load_preset(Some(rack), &preset_id)?
+                    self.replace_zone_from_preset(rack, preset)?
                 } else {
-                    self.add_rack_zone_from_preset(rack, &preset_id)?
+                    self.add_rack_zone_from_preset(rack, preset)?
                 }
             }
             Purpose::RackConnectCable {
@@ -2920,6 +2920,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_and_replacing_zones_use_the_chosen_catalog_entry() {
+        let mut patch = RackPatch::default_synth();
+        patch.zones[0].modules[0].bypassed = true;
+        let entry = cadence_core::presets::PresetEntry {
+            id: "blank".into(),
+            name: "Bright".into(),
+            category: None,
+            path: "/virtual/blank.json".into(),
+            patch: patch.clone(),
+        };
+        let mut app = App::new_in_memory(Project::demo(), "picker.json".into()).unwrap();
+        app.set_preset_catalog(PresetCatalog::from_entries(vec![], vec![entry], vec![]));
+        let rack = app.project().racks[0].id;
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        for replace in [true, false] {
+            app.open_rack_zone_preset_picker(rack, replace).unwrap();
+            app.press_keys(["Enter"]).unwrap();
+            let zones = &app.voice_patch(rack).unwrap().zones;
+            assert_eq!(zones.len(), if replace { 1 } else { 2 });
+            assert_eq!(zones.last().unwrap().modules, patch.zones[0].modules);
+        }
+    }
 
     #[test]
     fn quick_digit_range_and_choose_hint_track_visible_count() {

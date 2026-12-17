@@ -326,7 +326,7 @@ impl App {
     ) -> Result<RackPatch> {
         let rack = match sound {
             workflow::SoundChoice::Template(tmpl) => RackPatch::from_template(*tmpl),
-            workflow::SoundChoice::Preset(spec) => self.resolve_rack_preset(spec)?.patch,
+            workflow::SoundChoice::Preset(id) => self.presets().selected(id)?.patch.clone(),
             workflow::SoundChoice::Sampler { path, .. } => {
                 let mut rack = RackPatch::default_sampler();
                 if let Some(path) = path.as_deref() {

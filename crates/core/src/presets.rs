@@ -208,6 +208,15 @@ impl PresetCatalog {
             || matches!(key.as_str(), "blank" | "empty" | "default")
     }
 
+    /// Resolve an already selected catalog ID without reinterpreting it as
+    /// a display name, alias, path or built-in template.
+    pub fn selected(&self, id: &str) -> Result<&PresetEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Selected preset '{id}' is no longer available"))
+    }
+
     /// Look up a preset across all categories by slug `id` or display `name`
     /// (case/hyphen/underscore insensitive with standard alias normalization).
     pub fn find(&self, query: &str) -> Option<&PresetEntry> {

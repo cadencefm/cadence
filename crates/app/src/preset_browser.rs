@@ -38,9 +38,15 @@ pub struct PresetBrowserView {
     pub selected_details: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PresetIdentity {
+    Catalog(String),
+    Template(RackTemplate),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PresetBrowserItem {
-    pub id: String,
+    pub id: PresetIdentity,
     pub name: String,
     pub category: String,
     pub summary: String,
@@ -125,7 +131,13 @@ impl PresetBrowserState {
                         query,
                         &format!(
                             "{} {} {} {}",
-                            item.name, item.category, item.id, item.summary
+                            item.name,
+                            item.category,
+                            match &item.id {
+                                PresetIdentity::Catalog(id) => id.as_str(),
+                                PresetIdentity::Template(template) => template.label(),
+                            },
+                            item.summary
                         ),
                     ))
         }
@@ -303,7 +315,7 @@ fn build_preset_browser_entries(
         .entries()
         .iter()
         .map(|entry| PresetBrowserItem {
-            id: entry.id.clone(),
+            id: PresetIdentity::Catalog(entry.id.clone()),
             name: entry.name.clone(),
             category: entry.category.clone().unwrap_or_else(|| "Rack".to_string()),
             summary: summarize_rack_brief(&entry.patch),
@@ -328,7 +340,7 @@ fn build_preset_browser_entries(
             .any(|e| e.name.eq_ignore_ascii_case(&bare.name))
         {
             all_entries.push(PresetBrowserItem {
-                id: template.label().to_ascii_lowercase(),
+                id: PresetIdentity::Template(template),
                 name: bare.name.clone(),
                 category: template.label().to_string(),
                 summary: summarize_rack_brief(&bare.patch),
@@ -649,5 +661,53 @@ impl App {
             scroll_offset: pb.list.scroll_offset,
             selected_details,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::presets::PresetEntry;
+
+    #[test]
+    fn reloading_keeps_the_neutral_template_selected_when_a_catalog_id_matches() {
+        let io = std::sync::Arc::new(crate::MemoryHostIo::new("/virtual"));
+        io.set_presets(PresetCatalog::from_entries(
+            vec![],
+            vec![PresetEntry {
+                id: "synth".into(),
+                name: "Summer".into(),
+                category: None,
+                path: "/virtual/synth.json".into(),
+                patch: RackPatch::from_template(RackTemplate::Modular),
+            }],
+            vec![],
+        ));
+        let mut app =
+            App::new_with_host_io(Project::demo(), "/virtual/song.json".into(), io).unwrap();
+        app.open_preset_browser().unwrap();
+        let browser = app.overlays.preset_browser_mut().unwrap();
+        let expected = PresetIdentity::Template(RackTemplate::Synth);
+        assert!(browser
+            .list
+            .entries
+            .iter()
+            .any(|entry| entry.id == PresetIdentity::Catalog("synth".into())));
+        browser.list.cursor = browser
+            .list
+            .entries
+            .iter()
+            .position(|entry| entry.id == expected)
+            .unwrap();
+        app.apply_preset_browser_preview().unwrap();
+        app.press_keys(["R"]).unwrap();
+        let selected = app
+            .overlays
+            .preset_browser()
+            .unwrap()
+            .selected_item()
+            .unwrap();
+        assert_eq!(selected.id, expected);
+        assert_eq!(selected.preset.patch, RackPatch::default_synth());
     }
 }
