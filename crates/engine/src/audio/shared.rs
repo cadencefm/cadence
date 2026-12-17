@@ -181,6 +181,7 @@ pub(super) enum AuditionKind {
     },
     Rack {
         patch: RackPatch,
+        samples: SampleBank,
         compiled_zones: Vec<CompiledZoneGraph>,
         midi: u8,
         velocity: f32,

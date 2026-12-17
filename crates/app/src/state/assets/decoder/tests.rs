@@ -207,3 +207,125 @@ fn a_query_change_rejects_the_old_sample_hit_even_if_the_file_still_matches() {
     assert!(!app.browser_accept_pending());
     assert!(app.project().racks.is_empty());
 }
+
+fn choose_sampler(app: &mut App, path: &str, template: &str) {
+    use crate::{KeyStep, WorkflowKind};
+    use cadence_core::{
+        presets::{PresetCatalog, PresetEntry},
+        rack::RackPatch,
+    };
+    let zone = cadence_core::rack::RackZone::sample_pad(1, "Hit", 60, path);
+    let mut patch = RackPatch::default_sampler();
+    patch.panel_pins.clear();
+    patch.zones = vec![zone];
+    if template == "m" {
+        patch.zones.push(cadence_core::rack::RackZone::sample_pad(
+            2, "Layer", 60, path,
+        ));
+    }
+    if template == "d" {
+        patch.zones.push(cadence_core::rack::RackZone::sample_pad(
+            2,
+            "Other",
+            84,
+            "./other.wav",
+        ));
+        patch.kit_name = "Tuned".into();
+    }
+    let entry = PresetEntry {
+        id: "pulse".into(),
+        name: "Tuned".into(),
+        category: Some(if template == "d" { "Kit" } else { "Sampler" }.into()),
+        path: app.doc.asset_base().join("pulse.json"),
+        patch,
+    };
+    app.set_preset_catalog(PresetCatalog::from_entries(vec![], vec![entry], vec![]));
+    app.begin_workflow(WorkflowKind::Rack).unwrap();
+    app.press_keys([KeyStep::text("Sound")]).unwrap();
+    app.press_keys(["Enter", template, "/"]).unwrap();
+    app.press_keys([KeyStep::text("Tuned")]).unwrap();
+    app.press_keys(["Tab", "A"]).unwrap();
+}
+
+#[test]
+fn the_rack_chooser_prepares_its_media_without_installing_a_project_rack() {
+    for template in ["s", "m", "d"] {
+        let (_folder, mut app) = fixture();
+        choose_sampler(&mut app, "./tone.wav", template);
+        assert!(app.browser_busy(), "{template}: {}", app.status());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let out = loop {
+            let out = app.poll_browser_updates().unwrap();
+            if !app.browser_busy() {
+                break out;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        };
+        let Some(crate::AuditionCommand::Rack { samples, .. }) = out.audition else {
+            panic!("{template}: {}", app.status())
+        };
+        if template == "m" {
+            assert_eq!(samples.len(), 2);
+            assert!(Arc::ptr_eq(&samples[0].1, &samples[1].1));
+        } else {
+            assert_eq!(samples.len(), 1);
+        }
+        assert_eq!(samples[0].1.frames, 80);
+        assert!(app.sample_bank().is_empty());
+        assert!(app.project().racks.is_empty());
+        assert!(!app.dirty());
+        let stop = app.press_keys(["A"]).unwrap().pop().unwrap();
+        assert!(matches!(stop.audition, Some(crate::AuditionCommand::Stop)));
+    }
+}
+
+#[test]
+fn a_missing_preset_sample_names_the_file_and_never_arms_a_voice() {
+    let (_folder, mut app) = fixture();
+    choose_sampler(&mut app, "./absent.wav", "s");
+    assert!(!app.has_pending_or_active_audition());
+    assert!(!app.browser_busy());
+    assert!(app.status().contains("absent.wav"), "{}", app.status());
+    assert!(!app.dirty());
+}
+
+#[test]
+fn leaving_the_preset_selection_retires_a_late_sample() {
+    for key in ["Esc", "A", "Enter", "reload", "stop"] {
+        let (_folder, mut app) = fixture();
+        let (tx, jobs) = mpsc::sync_channel(1);
+        let (results, rx) = mpsc::sync_channel(1);
+        app.assets.decoder.worker = Some(BrowserLoader {
+            tx,
+            rx,
+            active: Arc::new(AtomicU64::new(0)),
+        });
+        choose_sampler(&mut app, "./tone.wav", "s");
+        assert!(app.has_pending_or_active_audition());
+        let obsolete = jobs.try_recv().unwrap();
+        let sample = app.io.load_sample_file(&obsolete.path, None).unwrap();
+        match key {
+            "reload" => app.reload_presets(),
+            "stop" => {
+                app.apply(crate::Action::StopAudition).unwrap();
+            }
+            _ => {
+                app.press_keys([key]).unwrap();
+            }
+        }
+        results
+            .send(BrowserResult {
+                job: obsolete,
+                result: Ok(sample),
+            })
+            .unwrap();
+        assert!(
+            app.poll_browser_updates().unwrap().audition.is_none(),
+            "{key}"
+        );
+        assert!(!app.browser_busy());
+        assert!(!app.has_pending_or_active_audition());
+        assert!(!app.dirty());
+    }
+}

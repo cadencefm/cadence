@@ -715,7 +715,7 @@ impl App {
                         }
                         FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
-                                let preset = self.presets().selected(preset_id)?.to_preset();
+                                let preset = self.selected_preset(preset_id)?;
                                 return self.load_file_hub_preset(preset);
                             }
                             return self.import_file_hub_asset(&entry.path, false);

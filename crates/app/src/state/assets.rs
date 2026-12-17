@@ -1,6 +1,8 @@
 //! Catalog discovery, decoded sample readiness and waveform projections.
 mod decoder;
 mod library;
+mod preset;
+pub(crate) use preset::PresetNote;
 mod waveforms;
 pub(crate) use decoder::{SampleIntent, SampleRequest};
 
@@ -76,6 +78,7 @@ pub struct AssetCatalogs {
     waveforms: Waveforms,
     issues: Vec<SampleIssue>,
     decoder: decoder::Decoder,
+    preset: Option<preset::PendingPreset>,
 }
 
 impl AssetCatalogs {
@@ -108,6 +111,7 @@ impl AssetCatalogs {
             waveforms: Waveforms::default(),
             issues: Vec::new(),
             decoder: Default::default(),
+            preset: None,
         }
     }
 
@@ -115,8 +119,9 @@ impl AssetCatalogs {
         &self.filter_grooves
     }
 
-    fn install_presets(&mut self, presets: PresetCatalog) {
-        self.presets = Presets::Explicit(presets);
+    fn install_presets(&mut self, presets: Presets) {
+        self.cancel_preset();
+        self.presets = presets;
     }
 
     fn install_grooves(&mut self, catalog: FilterGrooveCatalog) -> Arc<[CompiledFilterPattern]> {
@@ -145,7 +150,7 @@ impl AssetCatalogs {
             (Settings, Presets::Explicit(_)) => return None,
             (Project, Presets::Explicit(_)) | (Grooves, _) => {}
             (Project | Settings, Presets::Discovered(_)) | (Rescan, _) => {
-                self.presets = Presets::discover(io, project, config);
+                self.install_presets(Presets::discover(io, project, config));
             }
         }
         Some(io.load_filter_grooves(&self.presets.groove_roots(asset_base)))
@@ -269,7 +274,7 @@ impl App {
 
     /// Install the host's explicit instrument preset catalog.
     pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
-        self.assets.install_presets(presets);
+        self.assets.install_presets(Presets::Explicit(presets));
     }
 
     /// Publish one compiled bank to the document and the live mixer together.

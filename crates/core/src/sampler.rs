@@ -26,7 +26,7 @@ pub const MAX_SAMPLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DECODED_SAMPLES: usize = 128 * 1024 * 1024 / std::mem::size_of::<f32>();
 const MAX_LIBRARY_ENTRIES: usize = 25_000;
 const MAX_LIBRARY_SCAN_ITEMS: usize = 100_000;
-const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RIFF_CUE_POINTS: usize = 4_096;
 
 /// One slice / cue marker inside an audio sample (frame offset + optional RIFF `labl` name).
@@ -1850,7 +1850,7 @@ fn parse_exact_note_token(raw: &str) -> Option<u8> {
     crate::music::parse_scientific_pitch(tok, true)
 }
 
-fn sample_cache_bytes(sample: &SampleData) -> usize {
+pub fn sample_cache_bytes(sample: &SampleData) -> usize {
     sample
         .left
         .len()

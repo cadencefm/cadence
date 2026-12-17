@@ -164,7 +164,41 @@ impl App {
     }
 
     pub(crate) fn load_preset_from_io(&self, path: &Path) -> Result<RackPreset> {
-        load_preset_via_io(self.io.as_ref(), path)
+        self.preset_in_project(load_preset_via_io(self.io.as_ref(), path)?, path)
+    }
+
+    pub(crate) fn selected_preset(&self, id: &str) -> Result<RackPreset> {
+        let entry = self.presets().selected(id)?;
+        self.preset_in_project(entry.to_preset(), &entry.path)
+    }
+
+    /// Explicit relative paths are anchored at the file that authored
+    /// them. Portable library labels stay intact.
+    pub(crate) fn preset_in_project(
+        &self,
+        mut preset: RackPreset,
+        path: &Path,
+    ) -> Result<RackPreset> {
+        let mut parent = None;
+        for (_, _, module) in preset.patch.sampler_modules_mut() {
+            let Some(locator) = module.path.as_deref() else {
+                continue;
+            };
+            if !locator.starts_with("./") && !locator.starts_with("../") {
+                continue;
+            }
+            let base = match &parent {
+                Some(dir) => dir,
+                None => parent.insert(absolute_parent_with_io(self.io.as_ref(), path)?),
+            };
+            let source = crate::host_io::canonical_location(self.io.as_ref(), &base.join(locator));
+            module.path = Some(
+                document::relative_path(self.doc.asset_base(), &source).with_context(|| {
+                    format!("Cannot address preset sample {locator} from the project")
+                })?,
+            );
+        }
+        Ok(preset)
     }
 
     /// Resolve a preset specification (bare template token, file path, or `PresetCatalog` entry)
@@ -187,7 +221,7 @@ impl App {
         }
 
         if let Some(entry) = self.presets().find(trimmed) {
-            return Ok(entry.to_preset());
+            return self.preset_in_project(entry.to_preset(), &entry.path);
         }
         bail!(
             "Unknown Rack preset '{}' (available: {}; templates: synth, sampler, kit, modular, or a .json path)",
@@ -326,7 +360,7 @@ impl App {
     ) -> Result<RackPatch> {
         let rack = match sound {
             workflow::SoundChoice::Template(tmpl) => RackPatch::from_template(*tmpl),
-            workflow::SoundChoice::Preset(id) => self.presets().selected(id)?.patch.clone(),
+            workflow::SoundChoice::Preset(id) => self.selected_preset(id)?.patch,
             workflow::SoundChoice::Sampler { path, .. } => {
                 let mut rack = RackPatch::default_sampler();
                 if let Some(path) = path.as_deref() {

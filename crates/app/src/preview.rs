@@ -247,19 +247,65 @@ impl App {
             .session
             .preview_audition()
             .is_some_and(|p| p.target == target)
+            || self.assets.pending_preset() == Some(&target)
         {
             return Ok(self.stop_preview_audition());
         }
+        let mut out = self.stop_preview_audition_silent();
+        let owner = self.overlay_stamp().context("Sound Rack chooser closed")?;
+        let note = state::PresetNote {
+            target,
+            label,
+            patch,
+            midi,
+            velocity,
+        };
+        match self.assets.begin_preset(owner, note, self.io.as_ref()) {
+            Ok(()) => out.merge(self.poll_rack_preview()?),
+            Err(error) => self.show_preset_error(error),
+        }
+        Ok(out)
+    }
+
+    fn show_preset_error(&mut self, error: anyhow::Error) {
+        self.assets.cancel_sample_selection();
+        let message = format!("Cannot preview preset · {error:#}");
+        if let Some(draft) = self.overlays.workflow_mut() {
+            draft.set_error(message.clone());
+        }
+        self.feedback.show(message);
+    }
+
+    pub(crate) fn poll_rack_preview(&mut self) -> Result<Outcome> {
+        let owner = self.overlay_stamp();
+        let (note, samples) = match self.assets.poll_preset(owner, &self.io) {
+            Ok(Some(ready)) => ready,
+            Ok(None) => return Ok(Outcome::default()),
+            Err(error) => {
+                self.show_preset_error(error);
+                return Ok(Outcome::default());
+            }
+        };
         let mut out = if self.session.performance().audition.is_some() {
             self.stop_audition()?
         } else {
             Outcome::default()
         };
-        self.stop_pending_browser_audition();
-        let status = format!("Audition {label}");
-        self.install_preview_state(target, format!("AUDITION · {label}"), status);
+        let state::PresetNote {
+            label,
+            target,
+            patch,
+            midi,
+            velocity,
+        } = note;
+        self.install_preview_state(
+            target,
+            format!("AUDITION · {label}"),
+            format!("Audition {label}"),
+        );
         out.audition = Some(AuditionCommand::Rack {
             patch,
+            samples,
             midi,
             velocity,
         });
@@ -307,6 +353,7 @@ impl App {
             );
             out.audition = Some(AuditionCommand::Rack {
                 patch: self.session.preview_patch(),
+                samples: Vec::new(),
                 midi,
                 velocity,
             });

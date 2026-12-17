@@ -2639,7 +2639,7 @@ impl App {
                 let id = preset_ids
                     .get(chosen as usize)
                     .context("Preset choice missing")?;
-                let preset = self.presets().selected(id)?.to_preset();
+                let preset = self.selected_preset(id)?;
                 if replace_active {
                     self.replace_zone_from_preset(rack, preset)?
                 } else {

@@ -506,9 +506,10 @@ fn sync_audio_runtime(
             }
             cadence_app::AuditionCommand::Rack {
                 patch,
+                samples,
                 midi,
                 velocity,
-            } => match engine.preview_rack(patch.clone(), *midi, *velocity) {
+            } => match engine.preview_rack(patch.clone(), samples.clone(), *midi, *velocity) {
                 Ok(()) => {
                     app.note_audition_generation(engine.audition_generation());
                 }

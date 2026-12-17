@@ -64,6 +64,10 @@ With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to r
 
 A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
 
+## Preview a preset before creating a rack
+
+In the new Sound Rack sheet, highlight a preset and press `Shift+A` outside the search field. This works for synth, sampler and kit presets. Press it again to stop. The chooser prepares the samples needed by the preview note in the background. If a file is missing, the sheet identifies it. Changing the selection or closing the sheet cancels pending playback. The song keeps using its own sounds.
+
 ## Make your own 909 kit
 
 Try shortening a kick until there is space for the bass between beats. The factory source lets you shape a single instrument and hear it two ways. The synth kit runs your patch on every hit. The sampler kit plays a recording of the same patch.

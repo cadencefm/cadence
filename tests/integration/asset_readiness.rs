@@ -572,3 +572,75 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
             .join("\n")
     );
 }
+
+#[test]
+fn a_standalone_kit_plays_its_sample_through_the_chooser_and_silent_host() {
+    use cadence_core::{
+        presets::{PresetCatalog, PresetEntry},
+        rack::{RackPatch, RackZone},
+    };
+    use cadence_engine::audio::AudioRuntime;
+    use std::time::{Duration, Instant};
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let path = root.join("song.json");
+    let kit_dir = root.join("kit");
+    fs::create_dir(&kit_dir).unwrap();
+    tone(&kit_dir.join("hit.wav"));
+    common::write_sine_wav(&root.join("hit.wav"), 1, 8000, 800, 220., 0.);
+    let mut app = common::app_with_os_io(
+        Project::empty(),
+        path.clone(),
+        SampleLibrary::from_roots_only(&[], Some(&path)),
+    );
+    let mut patch = RackPatch::default_sampler();
+    patch.panel_pins.clear();
+    patch.zones = vec![
+        RackZone::sample_pad(1, "Kick", 36, "./hit.wav"),
+        RackZone::sample_pad(2, "Snare", 38, "./other.wav"),
+    ];
+    app.set_preset_catalog(PresetCatalog::from_entries(
+        vec![],
+        vec![PresetEntry {
+            id: "tuned".into(),
+            name: "Tuned".into(),
+            category: Some("Kit".into()),
+            path: kit_dir.join("tuned.json"),
+            patch,
+        }],
+        vec![],
+    ));
+    let mut rt =
+        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+            .unwrap();
+    let play = app.apply(Action::Play { playing: true }).unwrap();
+    cadence::host::apply_outcome(&mut app, Some(&mut rt), &play).unwrap();
+    for key in [
+        "Ctrl+n", "i", "Enter", "d", "/", "t", "u", "n", "e", "d", "Tab", "A",
+    ] {
+        let out = app.press_keys([key]).unwrap().pop().unwrap();
+        cadence::host::apply_outcome(&mut app, Some(&mut rt), &out).unwrap();
+    }
+    let start = Instant::now();
+    loop {
+        let out = app.poll_browser_updates().unwrap();
+        cadence::host::apply_outcome(&mut app, Some(&mut rt), &out).unwrap();
+        let snap = rt.snapshot();
+        if snap.peak > 0.01 && snap.playing {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "{}", app.status());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(app.project().racks.is_empty());
+    assert!(app.sample_bank().is_empty());
+    assert!(!app.dirty());
+    assert_eq!(app.revision(), 0);
+    let out = app.press_keys(["Ctrl+Enter"]).unwrap().pop().unwrap();
+    cadence::host::apply_outcome(&mut app, Some(&mut rt), &out).unwrap();
+    let key = module_sample_key(app.project().racks[0].id, 1, 1);
+    assert_eq!(
+        app.rack_sample(key).unwrap().resolved_path,
+        kit_dir.join("hit.wav")
+    );
+}

@@ -308,20 +308,21 @@ fn describe_rack_details(patch: &RackPatch) -> Vec<String> {
     lines
 }
 
-fn build_preset_browser_entries(
-    presets: &cadence_core::presets::PresetCatalog,
-) -> Vec<PresetBrowserItem> {
-    let mut all_entries: Vec<PresetBrowserItem> = presets
+fn build_preset_browser_entries(app: &App) -> Result<Vec<PresetBrowserItem>> {
+    let mut all_entries: Vec<PresetBrowserItem> = app
+        .presets()
         .entries()
         .iter()
-        .map(|entry| PresetBrowserItem {
-            id: PresetIdentity::Catalog(entry.id.clone()),
-            name: entry.name.clone(),
-            category: entry.category.clone().unwrap_or_else(|| "Rack".to_string()),
-            summary: summarize_rack_brief(&entry.patch),
-            preset: entry.to_preset(),
+        .map(|entry| {
+            Ok(PresetBrowserItem {
+                id: PresetIdentity::Catalog(entry.id.clone()),
+                name: entry.name.clone(),
+                category: entry.category.clone().unwrap_or_else(|| "Rack".to_string()),
+                summary: summarize_rack_brief(&entry.patch),
+                preset: app.preset_in_project(entry.to_preset(), &entry.path)?,
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     all_entries.sort_by(|a, b| {
         a.category
             .to_ascii_lowercase()
@@ -348,7 +349,7 @@ fn build_preset_browser_entries(
             });
         }
     }
-    all_entries
+    Ok(all_entries)
 }
 
 impl App {
@@ -376,7 +377,7 @@ impl App {
             },
         );
 
-        let all_entries = build_preset_browser_entries(self.presets());
+        let all_entries = build_preset_browser_entries(self)?;
 
         let initial_cursor = all_entries
             .iter()
@@ -589,7 +590,7 @@ impl App {
                     .preset_browser()
                     .and_then(|pb| pb.selected_item().map(|i| i.id.clone()));
                 let count = self.reload_presets_with_status();
-                let entries = build_preset_browser_entries(self.presets());
+                let entries = build_preset_browser_entries(self)?;
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.list.entries = entries;
                     if let Some(prev_id) = prev_selected_id {

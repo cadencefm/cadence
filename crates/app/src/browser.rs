@@ -151,7 +151,8 @@ impl App {
         self.overlays.browser().is_some()
     }
     pub fn browser_busy(&self) -> bool {
-        self.is_sample_browser() && self.assets.sample_loading()
+        self.assets.pending_preset().is_some()
+            || (self.is_sample_browser() && self.assets.sample_loading())
     }
     pub fn browser_accept_pending(&self) -> bool {
         self.is_sample_browser()
@@ -355,6 +356,9 @@ impl App {
 
     /// Drain only completions belonging to the same document and browser.
     pub fn poll_browser_updates(&mut self) -> Result<Outcome> {
+        if self.assets.pending_preset().is_some() {
+            return self.poll_rack_preview();
+        }
         let Some(browser) = self.overlays.browser() else {
             self.assets.cancel_sample_selection();
             return Ok(Outcome::default());

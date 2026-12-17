@@ -271,6 +271,7 @@ pub enum AuditionCommand {
     Sample(cadence_core::sampler::SamplePreview),
     Rack {
         patch: RackPatch,
+        samples: SampleBank,
         midi: u8,
         velocity: f32,
     },
@@ -843,6 +844,7 @@ impl App {
     }
     pub fn has_pending_or_active_audition(&self) -> bool {
         self.is_any_auditioning()
+            || self.assets.pending_preset().is_some()
             || (self.is_sample_browser()
                 && self.assets.pending_sample_action() == Some(state::SampleIntent::Audition))
     }
