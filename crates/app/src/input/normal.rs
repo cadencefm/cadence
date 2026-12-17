@@ -360,6 +360,18 @@ impl App {
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
 
             // ── Hover-First Left-Hand Studio Verbs ──
+            // Output is a monitor. Only the Master strip owns a mute switch.
+            NormalVerb::MuteOrBypass | NormalVerb::SoloTarget
+                if self
+                    .hovered_context()
+                    .and_then(|hit| hit.deck)
+                    .or_else(|| self.focused_deck_kind())
+                    == Some(DeckKind::Output) =>
+            {
+                self.feedback
+                    .show("Output monitor · point at a Mixer strip or Score lane".into());
+                Some(Ok(Outcome::default()))
+            }
             NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
             NormalVerb::SoloTarget => self.execute_hover_solo(),
             NormalVerb::ExactValueEntry => self.execute_hover_exact_value(),
