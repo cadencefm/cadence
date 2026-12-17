@@ -1182,11 +1182,11 @@ impl AudioRuntime {
             .min(MAX_VOICE_RACKS))
             .find(|&i| self.shared.input_track_id(i) == Some(id))
     }
-    pub fn audition_rack(&self, id: u64, midi: u8, velocity: f32) -> bool {
+    pub fn audition_rack(&self, id: u64, target: RackAudition, midi: u8, velocity: f32) -> bool {
         self.voice_rack_slot(id).is_some()
             && self
                 .shared
-                .push_note(KeyAction::Cue, id, midi, velocity, None)
+                .push_note(KeyAction::Cue(target), id, midi, velocity, None)
     }
     pub fn live_note_on_rack(
         &self,

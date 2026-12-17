@@ -386,6 +386,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
     let mut dst = Outcome {
         changed: false,
         audition: Some(cadence_app::AuditionCommand::RackNote {
+            target: cadence_core::rack::RackAudition::Note,
             rack_id: 1,
             midi: 60,
             velocity: 0.85,
@@ -2127,4 +2128,62 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
     assert!(rc_resp["pointer"]["radial_target"]
         .as_str()
         .is_some_and(|t| !t.is_empty()));
+}
+
+#[test]
+fn focused_audition_plays_the_named_zone_during_transport() {
+    use cadence_core::rack::RackAudition;
+    let mut patch = RackPatch::default_synth();
+    let mut right = patch.zones[0].clone();
+    right.id = u16::MAX;
+    right.pan = 1.;
+    right.name = "Right".into();
+    right.low_vel = 0.93;
+    right.muted = true;
+    patch.zones[0].pan = -1.;
+    patch.zones[0].solo = true;
+    patch.zones.push(right);
+    let mut project = Project::empty();
+    project.racks.push(Rack::voice(1, "Split", patch));
+    let mut app = App::new_in_memory(project, "zone.json".into()).unwrap();
+    app.open_rack(RackRef::Rack(1)).unwrap();
+    app.step_zone_cursor(1);
+    let mut runtime =
+        AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+            .unwrap();
+    let play = app.apply(Action::Play { playing: true }).unwrap();
+    cadence::host::apply_outcome(&mut app, Some(&mut runtime), &play).unwrap();
+    let revision = app.revision();
+    let out = app.press_keys(["a"]).unwrap().pop().unwrap();
+    let Some(cadence_app::AuditionCommand::RackNote {
+        target: RackAudition::Zone(id),
+        velocity,
+        ..
+    }) = out.audition.as_ref()
+    else {
+        panic!("expected a zone audition")
+    };
+    assert_eq!(id.get(), u16::MAX);
+    assert!(*velocity >= 0.93);
+    assert!(app.status().contains("Right"));
+    cadence::host::apply_outcome(&mut app, Some(&mut runtime), &out).unwrap();
+    let start = Instant::now();
+    loop {
+        let snapshot = runtime.snapshot();
+        if snapshot.peak_right > 0.005 {
+            assert!(
+                snapshot.peak_left < snapshot.peak_right * 0.01,
+                "wrong layer"
+            );
+            assert!(snapshot.playing);
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "selected layer was silent"
+        );
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert_eq!(app.revision(), revision);
+    assert!(!app.dirty());
 }

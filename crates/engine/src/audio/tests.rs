@@ -1107,7 +1107,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     );
 
     // Triggering HatHPF (MIDI 42) while rack.cutoff_hz = 300 Hz keeps internal HPF cutoff >= 7000 Hz.
-    assert!(shared.push_note(KeyAction::Cue, 10, 42, 1., None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 10, 42, 1., None));
     engine.poll_controls();
     for _ in 0..32 {
         engine.next_frame();
@@ -2569,11 +2569,11 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     // 1. Live event mailbox overflow increments `event_overflows` cleanly without blocking.
     for i in 0..MAILBOXES {
         assert!(
-            shared.push_note(KeyAction::Cue, rack_id, 60, 0.5, None),
+            shared.push_note(KeyAction::Cue(RackAudition::Note), rack_id, 60, 0.5, None),
             "slot {i} must accept before mailbox fills"
         );
     }
-    assert!(!shared.push_note(KeyAction::Cue, rack_id, 60, 0.5, None));
+    assert!(!shared.push_note(KeyAction::Cue(RackAudition::Note), rack_id, 60, 0.5, None));
     assert_eq!(shared.output.event_overflows.load(Ordering::Relaxed), 1);
 
     // 2. When mailboxes are saturated, `live_note_off_rack` triggers `release_all_requested`
@@ -5400,7 +5400,7 @@ fn muted_rack_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity() {
 
     // Enqueue audition on muted rack: `audition_active` must be true immediately
     // via `audition_pending` (zero async false-inactive race) and generation increments.
-    assert!(rt.audition_rack(27, 60, 0.9));
+    assert!(rt.audition_rack(27, RackAudition::Note, 60, 0.9));
     let expected_gen = rt.audition_generation();
     assert_eq!(expected_gen, 1);
     let immediate = rt.snapshot();
@@ -5469,7 +5469,7 @@ fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_sto
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
 
-    assert!(shared.push_note(KeyAction::Cue, 1, 60, 0.9, None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 1, 60, 0.9, None));
     engine.poll_controls();
     assert!(shared.audition_active());
     assert!(!shared.audition_pending());
@@ -5524,7 +5524,7 @@ fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_sto
     );
 
     // Re-trigger audition and verify explicit AuditionKind::Stop clears audition_active immediately.
-    assert!(shared.push_note(KeyAction::Cue, 1, 60, 0.9, None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 1, 60, 0.9, None));
     engine.poll_controls();
     assert!(shared.audition_active());
     let _ = render_ms(&mut engine, 100);
@@ -5585,10 +5585,10 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
     );
 
     // 2. Direct Engine check: 3 simultaneous non-sustained live notes spawn 3 active voices,
-    //    preserve an active audition voice, and apply full velocity (not 0.85x).
+    //    preserve an active audition voice, and apply full velocity.
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
-    assert!(shared.push_note(KeyAction::Cue, 1, 48, 1., None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 1, 48, 1., None));
     engine.poll_controls();
     assert!(shared.audition_active());
 
@@ -5632,7 +5632,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
 
     // Start an audition so master waveform, dry track_waveform, and audition_active are all populated.
     let vel = 0.92;
-    assert!(shared.push_note(KeyAction::Cue, 1, 60, vel, None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 1, 60, vel, None));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,
@@ -5702,7 +5702,7 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     assert!(engine.voices().iter().all(|v| !v.active));
 
     // Explicit fresh audition while tripped clears overload_tripped and produces audible audio!
-    assert!(shared.push_note(KeyAction::Cue, 1, 60, vel, None));
+    assert!(shared.push_note(KeyAction::Cue(RackAudition::Note), 1, 60, vel, None));
     render_output_slice_with_elapsed(
         &mut engine,
         &mut watchdog,

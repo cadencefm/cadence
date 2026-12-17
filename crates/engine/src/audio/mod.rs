@@ -32,6 +32,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::load_project_samples;
 use cadence_core::mixer::{RackRef, RackRole, MAX_RACK_SLOTS, MAX_VOICE_RACKS};
 use cadence_core::music::EndRule;
+use cadence_core::rack::RackAudition;
 use cadence_core::runtime::{AudioSnapshot, RackMeter, SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;

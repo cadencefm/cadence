@@ -733,12 +733,12 @@ impl Engine {
             velocity,
         };
         match action {
-            KeyAction::Cue => {
+            KeyAction::Cue(target) => {
                 self.audition_serial = self.audition_serial.wrapping_add(1);
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
                 self.voice_pool
-                    .trigger_rack_audition(&ctx, track_idx, midi, velocity, seed);
+                    .trigger_rack_audition(&ctx, track_idx, target, midi, velocity, seed);
                 self.shared
                     .output
                     .audition_active

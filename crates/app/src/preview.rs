@@ -12,7 +12,7 @@ use cadence_core::timeline::Segment;
 pub(crate) enum PreviewAuditionTarget {
     RackVoiceNote {
         rack_id: Id,
-        zone_id: Option<u16>,
+        scope: RackAudition,
         preset_id: Option<String>,
         midi: u8,
     },
@@ -132,19 +132,45 @@ impl App {
         self.feedback.preview(status_banner);
     }
 
-    /// Toggle an off-timeline Voice Rack note preview (used by Sound Rack, Zones, Preset Browser).
-    pub(crate) fn toggle_rack_voice_preview(
-        &mut self,
-        rack_id: Id,
-        zone_id: Option<u16>,
-        preset_id: Option<String>,
-        midi: u8,
-        velocity: f32,
-        label: String,
-    ) -> Result<Outcome> {
+    /// Explicit Sound Rack and preset-browser audition inspects one zone.
+    /// A musical keyboard note uses the patch's regular layer selection.
+    pub(crate) fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
+        let rack = self.voice_rack(rack_id).context("Voice Rack missing")?;
+        let voice = rack.voice_patch().context("Voice patch missing")?;
+        let Some(zone) = voice.zones.get(self.active_zone_index(rack_id, voice)) else {
+            self.feedback
+                .show(format!("{} has no zones to audition", rack.name));
+            return Ok(Outcome::default());
+        };
+        let layered = voice.zones.len() > 1;
+        let preferred = match self.assets.zone_samples(rack_id, zone) {
+            state::ZoneSamples::Optional if !layered => self.project().root_midi.clamp(36, 72),
+            state::ZoneSamples::Optional | state::ZoneSamples::Ready => zone.root_midi,
+            state::ZoneSamples::Missing => {
+                self.feedback.show(format!(
+                    "{} has no loaded sample · choose a file in the Sample Browser",
+                    zone.name
+                ));
+                return Ok(Outcome::default());
+            }
+        };
+        let (midi, velocity) = zone.audition_note(preferred, if layered { 0.85 } else { 0.88 });
+        let name = if layered {
+            format!("zone {}", zone.name)
+        } else {
+            rack.name.clone()
+        };
+        let label = format!("{name} ({})", cadence_core::music::note_name(midi));
+        let scope =
+            RackAudition::Zone(std::num::NonZeroU16::new(zone.id).context("Invalid zone ID")?);
+        let preset_id = self
+            .overlays
+            .preset_browser()
+            .and_then(|pb| pb.selected_item())
+            .map(|item| item.id.clone());
         let target = PreviewAuditionTarget::RackVoiceNote {
             rack_id,
-            zone_id,
+            scope,
             preset_id,
             midi,
         };
@@ -165,6 +191,7 @@ impl App {
         self.install_preview_state(target, format!("AUDITION · {label}"), status);
         out.audition = Some(AuditionCommand::RackNote {
             rack_id,
+            target: scope,
             midi,
             velocity,
         });
@@ -256,7 +283,7 @@ impl App {
             self.install_preview_state(
                 PreviewAuditionTarget::RackVoiceNote {
                     rack_id: id,
-                    zone_id: None,
+                    scope: RackAudition::Note,
                     preset_id: None,
                     midi,
                 },
@@ -268,6 +295,7 @@ impl App {
             );
             out.audition = Some(AuditionCommand::RackNote {
                 rack_id: id,
+                target: RackAudition::Note,
                 midi,
                 velocity,
             });
