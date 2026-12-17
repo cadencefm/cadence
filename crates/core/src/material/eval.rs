@@ -96,6 +96,8 @@ pub fn eval_value_points(
 }
 
 pub(super) mod automation;
+mod trace;
+pub use trace::ValueTrace;
 
 /// The point evaluator and lane compiler follow the same branch. A structural
 /// choice limits its validity to the next change of the selecting clock.
@@ -237,7 +239,8 @@ impl Leaf<'_> {
                 } else {
                     self.clock.time()
                 };
-                eval_value_points(*period, *mode, points, t).context("Value node is empty")
+                crate::score::automation::sample_sorted(*period, *mode, points, t)
+                    .context("Value node is empty")
             }
             NodeBody::SeededValues {
                 unit,
@@ -1831,6 +1834,12 @@ impl Project {
         self.value_inner(id, time)
     }
 
+    /// Evaluate a point with the same driven transform settings as the visible contour.
+    pub fn value_at_in(&self, id: Id, time: f64, ctx: EvalContext<'_>) -> Result<f32> {
+        ensure!(time.is_finite(), "Value-query time must be finite");
+        self.value_inner_in(id, time, ctx.song_step, ctx.override_scope, ctx.live_values)
+    }
+
     pub(crate) fn value_inner(&self, id: Id, time: f64) -> Result<f32> {
         self.value_inner_depth(id, time, None, None, &[], 0)
     }
@@ -1858,12 +1867,38 @@ impl Project {
         self.value_span_depth(
             id,
             ValueClock::point(time),
-            song_step,
+            self.reading(song_step, live_values),
             scope,
-            live_values,
             depth,
+            &mut |_, _| {},
         )
         .and_then(|leaf| leaf.value())
+    }
+
+    /// Project a modulation reader through the same choices that resolve its
+    /// sound. At a descending join only the source being entered has a marker.
+    pub(crate) fn value_source_sample(
+        &self,
+        root: Id,
+        source: Id,
+        time: f64,
+        step: Option<u64>,
+        live: &[(ParamRef, f32)],
+    ) -> Result<Option<(f64, f32)>> {
+        let mut position = None;
+        let leaf = self.value_span_depth(
+            root,
+            ValueClock::point(time),
+            self.reading(step, live),
+            step.and_then(|s| self.override_scope_at(s)),
+            0,
+            &mut |id, clock| {
+                if id == source {
+                    position = Some(clock.time());
+                }
+            },
+        )?;
+        position.map(|t| Ok((t, leaf.value()?))).transpose()
     }
 
     /// Resolve the entered source and the interval it owns. The caller
@@ -1872,13 +1907,14 @@ impl Project {
         &self,
         id: Id,
         clock: ValueClock,
-        song_step: Option<u64>,
+        reading: automation::Reading<'_>,
         scope: Option<NodeOverrideScope>,
-        live_values: &[(ParamRef, f32)],
         depth: usize,
+        visit: &mut impl FnMut(Id, ValueClock),
     ) -> Result<Leaf<'_>> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
         let (id, _) = self.resolve_node_override(scope, id);
+        visit(id, clock);
         let node = self.node(id).context("Value source is missing")?;
         match &node.body {
             NodeBody::Values { .. } | NodeBody::SeededValues { .. } => Ok(Leaf {
@@ -1892,37 +1928,29 @@ impl Project {
                 side,
             } => {
                 if *bypassed && op.can_bypass() {
-                    return self.value_span_depth(
-                        *main,
-                        clock,
-                        song_step,
-                        scope,
-                        live_values,
-                        depth + 1,
-                    );
+                    return self.value_span_depth(*main, clock, reading, scope, depth + 1, visit);
                 }
                 match op {
                     TransformOp::Shift { steps } => {
-                        let effective_steps = self
-                            .reading(song_step, live_values)
+                        let effective_steps = reading
                             .node(id, NodeParam::ShiftSteps, *steps as f32, depth + 1)?
                             .round();
                         self.value_span_depth(
                             *main,
                             clock.shift(-f64::from(effective_steps)),
-                            song_step,
+                            reading,
                             scope,
-                            live_values,
                             depth + 1,
+                            visit,
                         )
                     }
                     TransformOp::TimeScale { num, den } => self.value_span_depth(
                         *main,
                         clock.scale(*num, *den)?,
-                        song_step,
+                        reading,
                         scope,
-                        live_values,
                         depth + 1,
+                        visit,
                     ),
                     TransformOp::Reverse => {
                         let period = self.node_period_in(*main, scope)?;
@@ -1930,10 +1958,10 @@ impl Project {
                         self.value_span_depth(
                             *main,
                             clock.reverse(period, is_ramp)?,
-                            song_step,
+                            reading,
                             scope,
-                            live_values,
                             depth + 1,
+                            visit,
                         )
                     }
                     TransformOp::Every { interval } => {
@@ -1948,14 +1976,7 @@ impl Project {
                             alt,
                             clock.entry().floor() as i64,
                         )?;
-                        self.value_span_depth(
-                            target,
-                            clock,
-                            song_step,
-                            scope,
-                            live_values,
-                            depth + 1,
-                        )
+                        self.value_span_depth(target, clock, reading, scope, depth + 1, visit)
                     }
                     TransformOp::Concat => {
                         // A descending interval belongs to the child to the left of
@@ -1967,10 +1988,10 @@ impl Project {
                         self.value_span_depth(
                             chosen,
                             clock.shift((rem - entry).round()),
-                            song_step,
+                            reading,
                             scope,
-                            live_values,
                             depth + 1,
+                            visit,
                         )
                     }
                     _ => bail!("Expected a value node"),

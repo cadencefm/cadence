@@ -21,7 +21,7 @@ pub(crate) mod validate;
 mod tests;
 
 use compile::ScoreBuilder;
-pub use eval::{eval_value_points, ConductorAnchor, EvalContext, Inheritance};
+pub use eval::{eval_value_points, ConductorAnchor, EvalContext, Inheritance, ValueTrace};
 pub use types::MAX_DERIVED_OFFSET;
 
 pub use crate::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};

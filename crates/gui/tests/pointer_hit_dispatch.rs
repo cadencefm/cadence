@@ -764,7 +764,12 @@ fn full_length_value_curve_keeps_short_pulses_and_pinch_position() {
     let view = find_pattern_view(&frame);
     assert_eq!((view.page_start, view.page_steps), (0, 1024));
     assert_eq!(view.zoom_label(), "1.56%");
-    let PatternContentView::Values { curve, points, .. } = &view.content else {
+    let PatternContentView::Values {
+        curve: cadence_core::material::ValueTrace::Path(curve),
+        points,
+        ..
+    } = &view.content
+    else {
         panic!("expected Values")
     };
     assert_eq!(points.len(), 4);

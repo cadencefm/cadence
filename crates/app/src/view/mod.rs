@@ -70,7 +70,7 @@ pub use cadence_core::dsp::{
 };
 pub use cadence_core::follow::FollowMode;
 pub use cadence_core::macros::MAX_PROJECT_MACROS;
-pub use cadence_core::material::{PhaseMode, ValueUnit};
+pub use cadence_core::material::{PhaseMode, ValueTrace, ValueUnit};
 pub use cadence_core::mixer::{
     DelayMode, DriveMode, EffectParam, OutParam, RackModKindTag, RackModTarget, RackRef, RackRole,
 };

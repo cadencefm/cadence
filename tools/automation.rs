@@ -499,6 +499,69 @@ mod tests {
     }
 
     #[test]
+    fn sustained_voice_gain_and_insert_mix_respond_on_the_written_edge() -> Result<()> {
+        use cadence_core::mixer::{EffectDevice, EffectParam};
+        use cadence_core::params::RackParam;
+        for rate in FRAMES_PER_SECOND {
+            let bank = bank(rate);
+            for (target, low, high) in [
+                (
+                    ParamRef::Rack {
+                        rack: 1,
+                        param: RackParam::Gain,
+                    },
+                    RackParam::Gain.normalize(-12.),
+                    RackParam::Gain.normalize(0.),
+                ),
+                (
+                    ParamRef::Effect {
+                        device: 12,
+                        param: EffectParam::Mix,
+                    },
+                    0.,
+                    1.,
+                ),
+            ] {
+                let mut project = passage()?;
+                if matches!(target, ParamRef::Effect { .. }) {
+                    project.racks[0].chain.push(EffectDevice::drive(12));
+                }
+                let id = route(&mut project, Shape::Hold, target, false);
+                let mut listen = |lo, hi| -> Result<Vec<[f32; 2]>> {
+                    let node = project.nodes.iter_mut().find(|n| n.id == id).unwrap();
+                    let NodeBody::Values { points, .. } = &mut node.body else {
+                        unreachable!()
+                    };
+                    for point in points {
+                        point.value = if point.step == 4 { hi } else { lo };
+                    }
+                    render(&project.compile_with_flags(&isolated())?, &bank, rate)
+                };
+                let quiet = listen(low, low)?;
+                let loud = listen(high, high)?;
+                let actual = listen(low, high)?;
+                // Compare to stationary renders on both plateaus. The destination
+                // can smooth a change but must start reacting at its written time.
+                let end = rate as usize;
+                let edge = end / 2;
+                let back = end * 3 / 4;
+                let window = end / 20;
+                let first = actual.iter().zip(&quiet).position(|(x, y)| x != y);
+                assert_eq!(first, Some(edge), "{target:?} at {rate} Hz");
+                let delta = peak_error(&loud[edge..back], &quiet[edge..back]);
+                assert!(delta > 0.001);
+                let error = |reference: &[[f32; 2]], until: usize| {
+                    let range = until - window..until;
+                    peak_error(&actual[range.clone()], &reference[range])
+                };
+                assert!(error(&loud, back) < delta * 0.001);
+                assert!(error(&quiet, end) < delta * 0.001);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn written_sends_follow_each_frame_on_both_routes_at_all_rates() -> Result<()> {
         for rate in FRAMES_PER_SECOND {
             let bank = bank(rate);

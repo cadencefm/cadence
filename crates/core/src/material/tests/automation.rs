@@ -260,6 +260,21 @@ fn a_macro_cannot_recursively_drive_its_own_source_clock() {
     assert!(error.to_string().contains("depth"), "{error}");
 }
 
+fn bead(p: &Project, node: Id, step: f64) -> Option<f32> {
+    use crate::playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope};
+    let req = PlaybackRequest {
+        node,
+        clock: PlaybackClock::Song { step },
+        scope: PlaybackScope::Definition,
+        preferred_placement: None,
+    };
+    pattern_playback(p, &LiveFlags::default(), req)
+        .unwrap()
+        .markers
+        .first()
+        .and_then(|m| m.value)
+}
+
 #[test]
 fn reverse_enters_the_new_child_at_the_boundary_in_both_directions() {
     let mut p = passage();
@@ -284,6 +299,8 @@ fn reverse_enters_the_new_child_at_the_boundary_in_both_directions() {
     let both = wrap(&mut p, TransformOp::Concat, 1, vec![2]);
     let reversed = wrap(&mut p, TransformOp::Reverse, both, vec![]);
     p.modulations[0].node = reversed;
+    assert!(bead(&p, 2, 0.9).is_some() && bead(&p, 1, 0.9).is_none());
+    assert!(bead(&p, 1, 1.).is_some() && bead(&p, 2, 1.).is_none());
     let check = |p: &Project, positions: &[(f64, f32)]| {
         let score = p.compile().unwrap();
         for &(pos, expected) in positions {
@@ -320,6 +337,9 @@ fn reverse_enters_the_new_child_at_the_boundary_in_both_directions() {
             (3., 1.),
         ],
     );
+    for node in [1, both, reversed] {
+        assert_eq!(bead(&p, node, 1.), Some(0.6));
+    }
     // Reversing a stepped child preserves the offset inside the entered cell.
     let inner = wrap(&mut p, TransformOp::Reverse, 1, vec![]);
     if let NodeBody::Apply { main, .. } =
@@ -663,6 +683,18 @@ fn macro_driven_shift_moves_the_contour_only_when_the_rounded_offset_changes() {
         close(lane.evaluate(pos), value);
         close(p.modulation_at(cutoff, pos, &[]).unwrap(), value);
     }
+    for node in [1, shift] {
+        assert_eq!(bead(&p, node, 4.25), Some(0.75));
+    }
+    let ctx = EvalContext {
+        song_step: Some(4),
+        ..p.definition_context()
+    };
+    assert_eq!(p.value_at_in(shift, 0.25, ctx).unwrap(), 0.75);
+    assert_eq!(
+        p.value_trace(shift, 0, 2, 2, ctx).unwrap(),
+        ValueTrace::Path(vec![(0., 1.), (1., 0.), (2., 1.)])
+    );
     // The ramp crosses the rounding threshold twice per sixteen steps.
     assert_eq!(
         lane.steps.iter().count(),
@@ -720,4 +752,83 @@ fn every_speed_ratio_enters_the_same_join_in_a_rotated_ring() {
             }
         }
     }
+}
+
+#[test]
+fn held_edges_and_ramp_joins_have_distinct_limits_in_the_trace() {
+    let mut p = passage();
+    drive(&mut p, PAN.into(), ValueMode::Hold);
+    p.nodes[0].body = cycle(ValueMode::Hold, 0., 1.);
+    let scaled = wrap(&mut p, TransformOp::TimeScale { num: 3, den: 2 }, 1, vec![]);
+    let edge = 2. / 3.;
+    assert_eq!(
+        p.value_trace(scaled, 0, 1, 4, p.definition_context())
+            .unwrap(),
+        ValueTrace::Path(vec![(0., 0.), (edge, 0.), (edge, 1.), (1., 1.)])
+    );
+    p.nodes[0].body = cycle(ValueMode::Ramp, 0., 1.);
+    p.nodes.push(Node::named(3, "Quiet", held(0.25)));
+    let join = wrap(&mut p, TransformOp::Concat, 1, vec![3]);
+    let reverse = wrap(&mut p, TransformOp::Reverse, join, vec![]);
+    for id in [join, reverse] {
+        let ValueTrace::Path(path) = p.value_trace(id, 1, 4, 32, p.definition_context()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(path
+            .windows(2)
+            .any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1));
+        for w in path.windows(2) {
+            if w[0].0 < w[1].0 {
+                let t = (w[0].0 + w[1].0) * 0.5;
+                close((w[0].1 + w[1].1) * 0.5, p.value_at(id, t + 1.).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn dense_repetition_shows_the_actual_extrema_without_unrolling_cycles() {
+    let mut p = passage();
+    drive(&mut p, PAN.into(), ValueMode::Ramp);
+    p.nodes[0].body = cycle(ValueMode::Ramp, 0.1, 0.85);
+    let mut id = 1;
+    for _ in 0..4 {
+        id = wrap(
+            &mut p,
+            TransformOp::TimeScale { num: 16, den: 1 },
+            id,
+            vec![],
+        );
+    }
+    assert_eq!(
+        p.value_trace(id, 0, 1, 32, p.definition_context()).unwrap(),
+        ValueTrace::Range {
+            low: 0.1,
+            high: 0.85
+        }
+    );
+    // At the same speed a long contour still has individual, audible turns.
+    if let NodeBody::Values { period, points, .. } = &mut p.nodes[0].body {
+        *period = 8192;
+        points[1].step = 4096;
+    }
+    let ValueTrace::Path(path) = p.value_trace(id, 0, 1, 32, p.definition_context()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(path.len(), 17);
+    assert_eq!(path[1], (1. / 16., 0.85));
+    p.nodes[0].body = cycle(ValueMode::Ramp, 0.1, 0.85);
+    let slow = wrap(
+        &mut p,
+        TransformOp::TimeScale { num: 1, den: 16 },
+        1,
+        vec![],
+    );
+    assert_eq!(
+        p.value_trace(slow, 0, 17, 1, p.definition_context())
+            .unwrap(),
+        ValueTrace::DetailLimit
+    );
 }
