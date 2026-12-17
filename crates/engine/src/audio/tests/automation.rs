@@ -194,3 +194,54 @@ fn a_live_key_at_a_due_step_hears_the_new_attack() {
         .unwrap();
     assert!(level > 0.9, "live attack level {level}");
 }
+
+#[test]
+fn a_double_time_gate_opens_between_steps_in_every_callback_partition() {
+    let hit = NoteEvent::midi(0, 60).with_gate(NoteGate::new(4.).unwrap());
+    let mut p = rack_project(16, vec![hit], RackPatch::default_synth());
+    p.bpm = cadence_core::domain::Bpm::new(120.).unwrap();
+    p.nodes.push(Node::named(
+        2,
+        "Gate",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 2,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint { step: 0, value: 0. },
+                ValuePoint { step: 1, value: 1. },
+            ],
+        },
+    ));
+    p.nodes.push(Node::named(
+        3,
+        "Double",
+        NodeBody::Apply {
+            main: 2,
+            side: vec![],
+            op: TransformOp::TimeScale { num: 2, den: 1 },
+            bypassed: false,
+        },
+    ));
+    p.modulations.push(Modulation {
+        id: 1,
+        target: ParamRef::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Gain,
+        },
+        node: 3,
+        name: "Chop".into(),
+    });
+    let score = p.compile().unwrap();
+    let step = (score.step_seconds() * f64::from(RATE)).round() as usize;
+    let (reference, _) = play(&score, step, 64);
+    assert!(reference[..step / 2].iter().flatten().all(|&v| v == 0.));
+    assert!(reference[step / 2..]
+        .iter()
+        .flatten()
+        .any(|v| v.abs() > 0.001));
+    for chunk in [1, 31, 257] {
+        let (audio, _) = play(&score, step, chunk);
+        assert!(audio == reference, "block size {chunk}");
+    }
+}

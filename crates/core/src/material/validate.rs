@@ -612,7 +612,6 @@ impl Project {
         )?;
 
         // Validate every Node body and static signature (DAG acyclicity, depth, types, periods).
-        let max_value_period = crate::material::MAX_SONG_STEPS as u32;
         for node in &self.nodes {
             match &node.body {
                 NodeBody::Notes {
@@ -636,48 +635,8 @@ impl Project {
                     !steps.is_empty() && steps.len() <= MAX_LITERAL_STEPS,
                     "Rhythm must have 1..={MAX_LITERAL_STEPS} steps"
                 ),
-                NodeBody::Values {
-                    unit,
-                    period,
-                    mode,
-                    points,
-                } => {
-                    ensure!(
-                        (1..=max_value_period).contains(period),
-                        "Value period must be 1..={max_value_period}"
-                    );
-                    ensure!(
-                        !points.is_empty() && points.len() <= *period as usize,
-                        "Values require bounded nonempty points"
-                    );
-                    ensure!(
-                        *mode == ValueMode::Hold || *unit == ValueUnit::Normalized,
-                        "Degree values are held; normalized values may Hold or Ramp"
-                    );
-                    let mut previous = None;
-                    for point in points {
-                        ensure!(
-                            point.step < *period && previous.is_none_or(|v| point.step > v),
-                            "Value points must be sorted, unique and inside their period"
-                        );
-                        valid_value(*unit, point.value)?;
-                        previous = Some(point.step);
-                    }
-                }
-                NodeBody::SeededValues {
-                    unit,
-                    period,
-                    min,
-                    max,
-                    ..
-                } => {
-                    ensure!(
-                        (1..=max_value_period).contains(period),
-                        "Seed period must be 1..={max_value_period}"
-                    );
-                    valid_value(*unit, *min)?;
-                    valid_value(*unit, *max)?;
-                    ensure!(min <= max, "Seeded minimum exceeds maximum");
+                NodeBody::Values { .. } | NodeBody::SeededValues { .. } => {
+                    validate_value_source(&node.body)?
                 }
                 NodeBody::Euclidean { pulses, steps, .. } => {
                     ensure!(
@@ -1248,6 +1207,68 @@ fn unique<'a>(items: impl Iterator<Item = (Id, &'a str)>, kind: &str) -> Result<
         valid_name(name)?;
         ensure!(ids.insert(id), "Duplicate {kind} ID {id}");
         ensure!(names.insert(name), "Duplicate {kind} name {name}");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_points(
+    period: u32,
+    mode: ValueMode,
+    unit: ValueUnit,
+    points: &[super::ValuePoint],
+) -> Result<()> {
+    let max_value_period = super::MAX_SONG_STEPS as u32;
+    ensure!(
+        (1..=max_value_period).contains(&period),
+        "Value period must be 1..={max_value_period}"
+    );
+    ensure!(
+        !points.is_empty() && points.len() <= period as usize,
+        "Values require bounded nonempty points"
+    );
+    ensure!(
+        mode == ValueMode::Hold || unit == ValueUnit::Normalized,
+        "Degree values are held; normalized values may Hold or Ramp"
+    );
+    let mut previous = None;
+    for point in points {
+        ensure!(
+            point.step < period && previous.is_none_or(|v| point.step > v),
+            "Value points must be sorted, unique and inside their period"
+        );
+        valid_value(unit, point.value)?;
+        previous = Some(point.step);
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_value_source(body: &NodeBody) -> Result<()> {
+    let max_value_period = crate::material::MAX_SONG_STEPS as u32;
+    match body {
+        NodeBody::Values {
+            unit,
+            period,
+            mode,
+            points,
+        } => {
+            validate_points(*period, *mode, *unit, points)?;
+        }
+        NodeBody::SeededValues {
+            unit,
+            period,
+            min,
+            max,
+            ..
+        } => {
+            ensure!(
+                (1..=max_value_period).contains(period),
+                "Seed period must be 1..={max_value_period}"
+            );
+            valid_value(*unit, *min)?;
+            valid_value(*unit, *max)?;
+            ensure!(min <= max, "Seeded minimum exceeds maximum");
+        }
+        _ => anyhow::bail!("Expected a value source"),
     }
     Ok(())
 }

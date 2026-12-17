@@ -14,7 +14,7 @@ use crate::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamContext, ParamRef, ParamSpec,
     ValueMode, VoiceSlotParam,
 };
-use crate::score::AutomationStep;
+use crate::score::automation::{interpolate, Clock, Contour, Period};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -92,90 +92,173 @@ pub fn eval_value_points(
         .iter()
         .rposition(|p| f64::from(p.step) <= at)
         .unwrap_or(points.len() - 1);
-    if mode != ValueMode::Ramp || points.len() == 1 {
-        return Some(points[prior].value);
-    }
-    let next = (prior + 1) % points.len();
-    let a = points[prior];
-    let b = points[next];
-    let span_steps = if next > prior {
-        i64::from(b.step) - i64::from(a.step)
-    } else {
-        i64::from(period) - i64::from(a.step) + i64::from(b.step)
-    };
-    let span = span_steps.max(1) as f64;
-    let elapsed = (at - f64::from(a.step)).rem_euclid(period_f);
-    Some(a.value + (b.value - a.value) * (elapsed / span).clamp(0.0, 1.0) as f32)
+    interpolate(period, mode, points, prior, at)
 }
 
-mod automation;
+pub(super) mod automation;
 
-/// The source coordinate and its direction of travel. Point queries and
-/// interval compilation must choose the same child at a reversed join.
+/// The point evaluator and lane compiler follow the same branch. A structural
+/// choice limits its validity to the next change of the selecting clock.
 #[derive(Clone, Copy)]
 struct ValueClock {
-    time: f64,
-    rate: f64,
-    read_end: bool,
+    pos: f64,
+    affine: Clock,
+    until: f64,
+    repeat: Option<(Period, f64)>,
 }
 
 impl ValueClock {
-    fn interval(time: f64) -> Self {
+    fn point(pos: f64) -> Self {
         Self {
-            time,
-            rate: 1.0,
-            read_end: true,
+            pos,
+            affine: Clock::UNIT,
+            until: f64::INFINITY,
+            repeat: None,
         }
     }
-
-    fn point(time: f64) -> Self {
-        Self {
-            read_end: false,
-            ..Self::interval(time)
-        }
+    fn time(self) -> f64 {
+        self.affine.at(self.pos)
     }
-
-    /// Discrete sources own the cell being entered. Continuous curves
-    /// still sample the exact boundary coordinate.
     fn entry(self) -> f64 {
-        if self.rate < 0.0 && self.time.fract() == 0.0 {
-            self.time - 1.0
-        } else {
-            self.time
-        }
+        self.affine.entry(self.pos)
     }
-
-    fn shift(self, steps: f64) -> Self {
+    fn shift(self, delta: f64) -> Self {
         Self {
-            time: self.time + steps,
+            affine: self.affine.shift(delta),
             ..self
         }
     }
-
-    fn scale(self, num: u16, den: u16) -> Self {
-        Self {
-            time: timescale_time_f64(self.time, num, den),
-            rate: timescale_time_f64(self.rate, num, den),
+    fn scale(self, num: u16, den: u16) -> Result<Self> {
+        Ok(Self {
+            affine: self
+                .affine
+                .scale(num, den)
+                .context("Value clock exceeds depth budget")?,
             ..self
-        }
+        })
     }
-
-    fn reverse(self, period: u64, ramp: bool) -> Self {
-        if ramp {
+    /// Concat, Every and discrete reverse choose at integral input boundaries.
+    fn cell(mut self, period: impl FnOnce() -> Result<u64>) -> Result<Self> {
+        if self.repeat.is_none() && self.until.is_finite() {
+            let period = self.affine.period(period()?);
+            let turn = period.turn(self.pos);
+            if turn > self.pos && turn < self.until {
+                self.repeat = Some((period, self.until));
+            }
+        }
+        let edge = self.entry().floor() + if self.affine.descending() { 0. } else { 1. };
+        let next = self.affine.crossing(edge);
+        if next > self.pos {
+            self.until = self.until.min(next);
+        }
+        Ok(self)
+    }
+    fn reverse(self, period: u64, ramp: bool) -> Result<Self> {
+        Ok(if ramp {
+            // The child is periodic. Reflecting the unwrapped clock avoids
+            // introducing a new discontinuity at each cycle boundary.
             Self {
-                time: reverse_time_f64(self.time, period, true),
-                rate: -self.rate,
+                affine: self.affine.reverse(period as f64 - 1.),
                 ..self
             }
         } else {
-            // A discrete reverse moves the whole cell, retaining both the
-            // offset within it and the direction of its incoming clock.
             let entry = self.entry();
-            self.shift(reverse_time_f64(entry, period, false) - entry)
-        }
+            self.cell(|| Ok(period))?
+                .shift((reverse_time_f64(entry, period, false) - entry).round())
+        })
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Leaf<'a> {
+    body: &'a NodeBody,
+    clock: ValueClock,
+}
+
+fn seeded(seed: u64, min: f32, max: f32, index: u64) -> f32 {
+    let v = crate::evaluate::splitmix64(
+        seed.wrapping_add(index.wrapping_mul(crate::evaluate::GOLDEN_RATIO_64)),
+    );
+    min + (max - min) * ((v >> 40) as f32 / 16_777_215.0)
+}
+
+impl Leaf<'_> {
+    fn contour(self) -> Result<Contour> {
+        ensure!(
+            matches!(
+                self.body,
+                NodeBody::Values {
+                    unit: ValueUnit::Normalized,
+                    ..
+                } | NodeBody::SeededValues {
+                    unit: ValueUnit::Normalized,
+                    ..
+                }
+            ),
+            "Sound automation requires normalized values"
+        );
+        super::validate::validate_value_source(self.body)?;
+        Ok(match self.body {
+            NodeBody::Values {
+                mode,
+                points,
+                period,
+                ..
+            } => Contour::new(*period, *mode, points.clone().into_boxed_slice()),
+            NodeBody::SeededValues {
+                seed,
+                period,
+                min,
+                max,
+                ..
+            } => Contour::new(
+                *period,
+                ValueMode::Hold,
+                (0..*period)
+                    .map(|step| ValuePoint {
+                        step,
+                        value: seeded(*seed, *min, *max, u64::from(step)),
+                    })
+                    .collect(),
+            ),
+            _ => bail!("Expected a value source"),
+        })
+    }
+    fn value(self) -> Result<f32> {
+        match self.body {
+            NodeBody::Values {
+                period,
+                mode,
+                points,
+                ..
+            } => {
+                let t = if *mode == ValueMode::Hold {
+                    self.clock.entry()
+                } else {
+                    self.clock.time()
+                };
+                eval_value_points(*period, *mode, points, t).context("Value node is empty")
+            }
+            NodeBody::SeededValues {
+                unit,
+                period,
+                seed,
+                min,
+                max,
+            } => {
+                ensure!(*period > 0, "Seed period is zero");
+                let index = self.clock.entry().floor().rem_euclid(f64::from(*period)) as u64;
+                let value = seeded(*seed, *min, *max, index);
+                Ok(if *unit == ValueUnit::Degrees {
+                    value.round()
+                } else {
+                    value
+                })
+            }
+            _ => bail!("Expected a value source"),
+        }
+    }
+}
 impl Project {
     pub fn node_type(&self, id: Id) -> Result<NodeType> {
         self.node_type_in(id, None)
@@ -304,7 +387,7 @@ impl Project {
     }
 
     pub fn value_mode_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<ValueMode> {
-        self.value_mode_depth(id, scope, 0)
+        self.value_mode_depth(id, scope, 0, &mut HashMap::new())
     }
 
     fn value_mode_depth(
@@ -312,46 +395,39 @@ impl Project {
         id: Id,
         scope: Option<NodeOverrideScope>,
         depth: usize,
+        memo: &mut HashMap<Id, ValueMode>,
     ) -> Result<ValueMode> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
         let (id, _) = self.resolve_node_override(scope, id);
+        if let Some(mode) = memo.get(&id) {
+            return Ok(*mode);
+        }
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
-        match &node.body {
-            NodeBody::Values { mode, .. } => Ok(*mode),
-            NodeBody::SeededValues { .. } => Ok(ValueMode::Hold),
+        let mode = match &node.body {
+            NodeBody::Values { mode, .. } => *mode,
             NodeBody::Apply {
                 op,
-                bypassed,
                 main,
                 side,
+                bypassed,
             } => {
-                if *bypassed && op.can_bypass() {
-                    return self.value_mode_depth(*main, scope, depth + 1);
-                }
-                match op {
-                    TransformOp::Shift { .. }
-                    | TransformOp::Reverse
-                    | TransformOp::TimeScale { .. } => {
-                        self.value_mode_depth(*main, scope, depth + 1)
-                    }
-                    TransformOp::Every { .. } | TransformOp::Concat => {
-                        if self.value_mode_depth(*main, scope, depth + 1)? == ValueMode::Ramp {
-                            return Ok(ValueMode::Ramp);
+                let mut mode = self.value_mode_depth(*main, scope, depth + 1, memo)?;
+                if !bypassed && matches!(op, TransformOp::Every { .. } | TransformOp::Concat) {
+                    for &other in side {
+                        if mode == ValueMode::Ramp {
+                            break;
                         }
-                        for &s in side {
-                            if self.value_mode_depth(s, scope, depth + 1)? == ValueMode::Ramp {
-                                return Ok(ValueMode::Ramp);
-                            }
-                        }
-                        Ok(ValueMode::Hold)
+                        mode = self.value_mode_depth(other, scope, depth + 1, memo)?;
                     }
-                    _ => Ok(ValueMode::Hold),
                 }
+                mode
             }
-            _ => Ok(ValueMode::Hold),
-        }
+            _ => ValueMode::Hold,
+        };
+        memo.insert(id, mode);
+        Ok(mode)
     }
 
     /// The section instance that covers `song_step`, with its section. Instances do not
@@ -653,7 +729,7 @@ impl Project {
     ) -> crate::score::FrameControls {
         use crate::rack::ModuleParam;
         let step = time.max(0.0).floor() as u64;
-        let frac = (time - step as f64).clamp(0.0, 1.0) as f32;
+        let pos = time.max(0.0);
         [
             ModuleParam::SampleStart,
             ModuleParam::SampleEnd,
@@ -670,9 +746,10 @@ impl Project {
             };
             let value = self
                 .reading(Some(step), live)
+                .at(pos, f64::INFINITY)
                 .marker(address)
-                .unwrap_or_default()
-                .sample(frac);
+                .and_then(|marker| marker.sample_value())
+                .unwrap_or_default();
             (param, value)
         })
         .collect()
@@ -1786,11 +1863,11 @@ impl Project {
             live_values,
             depth,
         )
-        .map(AutomationStep::start)
+        .and_then(|leaf| leaf.value())
     }
 
-    /// Follow the same branch and transform both clocks together, even when
-    /// the next step switches Concat children or Every alternatives.
+    /// Resolve the entered source and the interval it owns. The caller
+    /// can sample it once or prepare a whole run without revisiting the graph.
     fn value_span_depth(
         &self,
         id: Id,
@@ -1799,48 +1876,15 @@ impl Project {
         scope: Option<NodeOverrideScope>,
         live_values: &[(ParamRef, f32)],
         depth: usize,
-    ) -> Result<AutomationStep> {
+    ) -> Result<Leaf<'_>> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
         let (id, _) = self.resolve_node_override(scope, id);
         let node = self.node(id).context("Value source is missing")?;
         match &node.body {
-            NodeBody::Values {
-                period,
-                mode,
-                points,
-                ..
-            } => {
-                let at = |time| {
-                    eval_value_points(*period, *mode, points, time).context("Value node is empty")
-                };
-                match mode {
-                    ValueMode::Hold => Ok(AutomationStep::hold(at(clock.entry())?)),
-                    ValueMode::Ramp if clock.read_end => Ok(AutomationStep::ramp(
-                        at(clock.time)?,
-                        at(clock.time + clock.rate)?,
-                    )),
-                    ValueMode::Ramp => Ok(AutomationStep::hold(at(clock.time)?)),
-                }
-            }
-            NodeBody::SeededValues {
-                unit,
-                period,
-                seed,
-                min,
-                max,
-            } => {
-                ensure!(*period > 0, "Seed period is zero");
-                let index = clock.entry().floor().rem_euclid(f64::from(*period)) as u64;
-                let v = crate::evaluate::splitmix64(
-                    seed.wrapping_add(index.wrapping_mul(crate::evaluate::GOLDEN_RATIO_64)),
-                );
-                let value = *min + (*max - *min) * ((v >> 40) as f32 / 16_777_215.0);
-                Ok(AutomationStep::hold(if *unit == ValueUnit::Degrees {
-                    value.round()
-                } else {
-                    value
-                }))
-            }
+            NodeBody::Values { .. } | NodeBody::SeededValues { .. } => Ok(Leaf {
+                body: &node.body,
+                clock,
+            }),
             NodeBody::Apply {
                 op,
                 bypassed,
@@ -1874,7 +1918,7 @@ impl Project {
                     }
                     TransformOp::TimeScale { num, den } => self.value_span_depth(
                         *main,
-                        clock.scale(*num, *den),
+                        clock.scale(*num, *den)?,
                         song_step,
                         scope,
                         live_values,
@@ -1885,7 +1929,7 @@ impl Project {
                         let is_ramp = self.value_mode_in(*main, scope)? == ValueMode::Ramp;
                         self.value_span_depth(
                             *main,
-                            clock.reverse(period, is_ramp),
+                            clock.reverse(period, is_ramp)?,
                             song_step,
                             scope,
                             live_values,
@@ -1896,6 +1940,7 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
+                        let clock = clock.cell(|| self.node_period_in(id, scope))?;
                         let target = self.resolve_every_target_in(
                             scope,
                             *interval,
@@ -1915,12 +1960,13 @@ impl Project {
                     TransformOp::Concat => {
                         // A descending interval belongs to the child to the left of
                         // the join. Preserve its direction through the cycle seam.
+                        let clock = clock.cell(|| self.node_period_in(id, scope))?;
                         let entry = clock.entry();
                         let (chosen, rem) =
                             self.resolve_concat_time_in(scope, *main, side, entry)?;
                         self.value_span_depth(
                             chosen,
-                            clock.shift(rem - entry),
+                            clock.shift((rem - entry).round()),
                             song_step,
                             scope,
                             live_values,

@@ -198,87 +198,34 @@ impl FromIterator<(ModuleParam, FrameValue)> for FrameControls {
     }
 }
 
-/// The value at a step and the limit approached from within **that same**
-/// step. Neither endpoint depends on the next step's selected source.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AutomationStep {
-    start: f32,
-    end: f32,
-}
+pub(crate) mod automation;
+use automation::{Motion, Timeline};
 
-impl AutomationStep {
-    pub const fn hold(value: f32) -> Self {
-        Self::ramp(value, value)
-    }
-
-    pub const fn ramp(start: f32, end: f32) -> Self {
-        Self { start, end }
-    }
-
-    pub(crate) fn map(self, f: impl Fn(f32) -> f32) -> Self {
-        Self::ramp(f(self.start), f(self.end))
-    }
-
-    pub(crate) fn start(self) -> f32 {
-        self.start
-    }
-
-    pub(crate) fn is_normalized(self) -> bool {
-        (0.0..=1.0).contains(&self.start) && (0.0..=1.0).contains(&self.end)
-    }
-
-    #[inline]
-    pub(crate) fn sample(self, fraction: f32) -> f32 {
-        self.start + (self.end - self.start) * fraction
-    }
-}
-
-/// Dense score lanes share one clock, including across a rotated live ring.
-#[inline]
-pub(crate) fn automation_at<T: Copy>(steps: &[T], pos: f64) -> Option<(T, f32)> {
-    if steps.is_empty() {
-        return None;
-    }
-    let wrapped = if pos.is_finite() {
-        pos.rem_euclid(steps.len() as f64)
-    } else {
-        0.0
-    };
-    let index = (wrapped as usize) % steps.len();
-    Some((steps[index], wrapped.fract() as f32))
-}
-
-pub(crate) type FrameStep = FrameValue<AutomationStep>;
-
-impl FrameStep {
-    pub(crate) fn sample(self, fraction: f32) -> FrameValue {
-        match self {
-            Self::Written => FrameValue::Written,
-            Self::Native(frame) => FrameValue::Native(frame),
-            Self::Normalized(curve) => FrameValue::Normalized(curve.sample(fraction)),
-        }
-    }
-}
+pub(crate) type FrameStep = FrameValue<Motion>;
 
 /// One modulation lane targeting a Voice Rack parameter.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ModLane<T = AutomationStep> {
+pub struct ModLane<T = Motion> {
     pub rack_idx: u8,
     pub target: InstrumentParam,
-    pub(crate) steps: Box<[T]>,
+    pub(crate) steps: Timeline<T>,
 }
 
 impl ModLane {
     #[inline]
     pub fn evaluate(&self, pos: f64) -> f32 {
-        automation_at(&self.steps, pos).map_or(0.0, |(step, f)| step.sample(f))
+        self.steps.sample(pos)
     }
 }
 
 impl ModLane<FrameStep> {
     #[inline]
     pub fn trigger_value(&self, pos: f64) -> FrameValue {
-        automation_at(&self.steps, pos).map_or(FrameValue::Written, |(step, f)| step.sample(f))
+        match self.steps.at(pos) {
+            Some((FrameStep::Normalized(curve), t)) => FrameValue::Normalized(curve.sample(t)),
+            Some((FrameStep::Native(frame), _)) => FrameValue::Native(*frame),
+            _ => FrameValue::Written,
+        }
     }
 
     pub(crate) fn sampler(&self) -> Option<(u8, u16, u16)> {
@@ -960,14 +907,12 @@ mod tests {
             target: InstrumentParam::Rack {
                 param: crate::rack::RackParam::Cutoff,
             },
-            steps: vec![AutomationStep::ramp(0.25, 0.75); score.arrangement_steps()]
-                .into_boxed_slice(),
+            steps: Timeline::constant(score.arrangement_steps(), Motion::fixed(0.25)),
         };
         assert!(lane.evaluate(f64::NAN).is_finite());
         let mut bad_lane = score.clone();
         bad_lane.mod_lanes.push(ModLane {
-            steps: vec![AutomationStep::ramp(0.5, f32::NAN); score.arrangement_steps()]
-                .into_boxed_slice(),
+            steps: Timeline::constant(score.arrangement_steps(), Motion::fixed(f32::NAN)),
             ..lane.clone()
         });
         assert!(bad_lane.validate().is_err());

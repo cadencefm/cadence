@@ -37,9 +37,7 @@ pub(crate) fn automate(
     at: u32,
     end: f32,
 ) {
-    use cadence_core::material::eval_value_points;
     use cadence_core::mixer::MixerAutomation;
-    use cadence_core::score::AutomationStep;
     let period = score.arrangement_steps() as u32;
     let points = [
         ValuePoint {
@@ -51,17 +49,10 @@ pub(crate) fn automate(
             value: end,
         },
     ];
-    let value = |step| eval_value_points(period, mode, &points, f64::from(step)).unwrap();
-    let steps = (0..period)
-        .map(|step| match mode {
-            ValueMode::Ramp => AutomationStep::ramp(value(step), value(step + 1)),
-            ValueMode::Hold => AutomationStep::hold(value(step)),
-        })
-        .collect();
     score
         .mixer
         .automations
-        .push(MixerAutomation::new(target.into(), steps));
+        .push(MixerAutomation::periodic(target.into(), period, mode, points.into()).unwrap());
 }
 
 /// Complete synthetic kitchen-sink fixture ready for engine/mixer/render tests.
