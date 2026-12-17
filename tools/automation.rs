@@ -497,4 +497,43 @@ mod tests {
         assert!((1. - left).abs() < 0.001 && right.abs() < 0.001);
         Ok(())
     }
+
+    #[test]
+    fn written_sends_follow_each_frame_on_both_routes_at_all_rates() -> Result<()> {
+        for rate in FRAMES_PER_SECOND {
+            let bank = bank(rate);
+            let reference = render(&passage()?.compile_with_flags(&isolated())?, &bank, rate)?;
+            for shape in [
+                Shape::Ramp,
+                Shape::DoubleRamp,
+                Shape::DoubleHold,
+                Shape::ThreeHalves,
+            ] {
+                for path in [Path::Direct, Path::Macro] {
+                    let mut p = passage()?;
+                    drive(&mut p, shape, path);
+                    let frames =
+                        measured(&p.compile_with_flags(&isolated())?, &bank, rate, &reference)?;
+                    for (i, [a, b]) in frames.into_iter().enumerate() {
+                        let x = i as u64;
+                        let sr = u64::from(rate);
+                        let expected = match shape {
+                            Shape::Ramp => {
+                                (1.5 - (8. * x as f64 / sr as f64 - 5.5).abs()).clamp(0., 1.) as f32
+                            }
+                            Shape::DoubleRamp => {
+                                1. - ((16 * x) % (2 * sr)).abs_diff(sr) as f32 / rate as f32
+                            }
+                            Shape::DoubleHold => ((16 * x / sr) % 2) as f32,
+                            Shape::ThreeHalves => ((12 * x / sr) % 2) as f32,
+                            _ => unreachable!(),
+                        };
+                        assert!((a-expected).abs()<1e-6 && (b-(1.-expected)).abs()<1e-6,
+                            "{shape:?} {path:?} at {rate} Hz, frame {i}: expected {expected}, heard {a} / {b}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }

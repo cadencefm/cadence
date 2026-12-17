@@ -340,3 +340,83 @@ fn mixer_padding_does_not_advance_duck_recovery() {
         }
     }
 }
+
+#[test]
+fn written_strip_motion_arrives_with_the_signal_through_parallel_and_serial_lookahead() {
+    use cadence_core::mixer::MixerParamTarget;
+    for rate in [44_100, 48_000, 96_000, 192_000] {
+        let frames = rate as usize;
+        let mut bank = impulses(rate, &[]);
+        for (i, x) in Arc::get_mut(&mut bank[0].1)
+            .unwrap()
+            .left
+            .iter_mut()
+            .enumerate()
+        {
+            *x = if i % 64 < 32 { 0.25 } else { -0.25 };
+        }
+        let mut p = passage(0);
+        p.racks[0].out.sends.push(RackSend {
+            target: 2,
+            amount: 0.4,
+        });
+        p.racks.push(Rack::return_rack(2, "Room"));
+        let mut other = Rack::voice(3, "Parallel", RackPatch::default_synth());
+        other.out.sends.push(RackSend {
+            target: 2,
+            amount: 0.1,
+        });
+        p.racks.push(other);
+        let render = |song: &Project| {
+            let mut score = song.compile().unwrap();
+            for (rack, param, mode) in [
+                (RackRef::Rack(1), OutParam::Gain, ValueMode::Hold),
+                (RackRef::Rack(1), OutParam::Pan, ValueMode::Ramp),
+                (RackRef::Rack(2), OutParam::Pan, ValueMode::Ramp),
+                (RackRef::Master, OutParam::Gain, ValueMode::Ramp),
+            ] {
+                crate::test_fixtures::automate(
+                    &mut score,
+                    MixerParamTarget::Out { rack, param },
+                    mode,
+                    0.15,
+                    4,
+                    0.8,
+                );
+            }
+            crate::test_fixtures::automate(
+                &mut score,
+                MixerParamTarget::Send {
+                    rack: RackRef::Rack(1),
+                    target: 2,
+                },
+                ValueMode::Ramp,
+                0.,
+                7,
+                1.,
+            );
+            render_schedule_f32(&[(0, &score)], 0, 8, bank.clone(), rate)
+                .unwrap()
+                .1
+        };
+        let dry = render(&p);
+        assert_eq!(dry.len(), frames);
+        assert!(
+            dry.last().unwrap()[0].abs() > 0.001,
+            "{rate} Hz, first {:?}, last {:?}",
+            dry[0],
+            dry.last()
+        );
+        p.racks[0].chain.push(bypassed(41));
+        p.racks[1].chain.push(bypassed(42));
+        p.racks[2].chain.extend([bypassed(43), bypassed(44)]);
+        p.master.chain.push(bypassed(45));
+        let wet = render(&p);
+        assert_eq!(dry.len(), wet.len());
+        assert_eq!(
+            dry.iter().zip(wet).position(|(a, b)| *a != b),
+            None,
+            "{rate} Hz"
+        );
+    }
+}

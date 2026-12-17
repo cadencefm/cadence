@@ -666,12 +666,10 @@ impl Project {
                 let song = segment.song;
                 let song_len = song.arrangement_steps() as u64;
                 let mod_step = match segment.timeline {
-                    Some(tl) => tl
-                        .song_step(step, song_len)
-                        .unwrap_or_else(|| song_len.saturating_sub(1)),
-                    None => step,
+                    Some(tl) => tl.song_step(step, song_len),
+                    None => Some(step),
                 };
-                (song, Some(mod_step), segment.live_values)
+                (song, mod_step, segment.live_values)
             })?;
         }
         out.finish(notes)

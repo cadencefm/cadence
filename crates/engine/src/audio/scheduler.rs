@@ -37,15 +37,37 @@ pub(super) enum StepAction {
     Trigger(u64),
 }
 
+/// A short decimal tempo can be represented by an integer number of
+/// ticks per frame. Only scale the grid when it round-trips exactly.
+/// More precise values keep their full original floating-point tempo.
+fn tempo_ticks(bpm: f64, base: f64) -> (f64, f64) {
+    let mut scale = 1.;
+    for _ in 0..=6 {
+        let numerator = (bpm * scale).round();
+        if numerator / scale == bpm {
+            return (numerator, base * scale);
+        }
+        scale *= 10.;
+    }
+    (bpm, base)
+}
+
 /// Real-time step-clock and fixed-capacity sub-step delay queue.
 ///
 /// The sub-event queue is heap-boxed once in [`StepScheduler::new`] to keep
 /// debug stack frames compact and all scheduling/firing strictly zero-alloc.
 pub(super) struct StepScheduler {
     frame: u64,
-    /// Fractional progress within the current 16th-note step (`[0.0, 1.0)` while
-    /// advancing; `>= 1.0` triggers the next step on the next playing frame).
-    step_phase: f64,
+    // Count integer frames from a tempo anchor. Keeping the product in BPM
+    // ticks avoids accumulating a rounded fractional step on every sample.
+    anchor_frame: u64,
+    anchor_ticks: f64,
+    step_start_frame: u64,
+    step_start_ticks: f64,
+    bpm: f64,
+    base_ticks: f64,
+    frame_ticks: f64,
+    step_ticks: f64,
     last_abs_step: u64,
     pending_sub: Box<[Option<PendingSubEvent>]>,
     pending_count: usize,
@@ -53,14 +75,22 @@ pub(super) struct StepScheduler {
 }
 
 impl StepScheduler {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(sample_rate: f64) -> Self {
+        let step_ticks = cadence_core::dsp::STEP_BPM_SECONDS * sample_rate;
         let pending_sub = (0..SUB_EVENT_QUEUE)
             .map(|_| None)
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
             frame: 0,
-            step_phase: 1.0,
+            anchor_frame: 0,
+            anchor_ticks: 0.,
+            step_start_frame: 0,
+            step_start_ticks: -step_ticks,
+            bpm: 1.,
+            base_ticks: step_ticks,
+            frame_ticks: 1.,
+            step_ticks,
             last_abs_step: 0,
             pending_sub,
             pending_count: 0,
@@ -113,15 +143,16 @@ impl StepScheduler {
     /// Reset frame clock, step phase, and pending sub-events to `start_step`.
     pub(super) fn reset(&mut self, start_step: u64) {
         self.frame = 0;
-        self.step_phase = 1.0;
-        self.last_abs_step = start_step;
-        self.clear_pending();
+        self.seek(start_step);
     }
 
     /// Seek step position and discard queued sub-events without resetting frame count.
     pub(super) fn seek(&mut self, step: u64) {
         self.last_abs_step = step;
-        self.step_phase = 1.0;
+        self.anchor_frame = self.frame;
+        self.anchor_ticks = 0.;
+        self.step_start_ticks = -self.step_ticks;
+        self.step_start_frame = self.frame;
         self.clear_pending();
     }
 
@@ -133,30 +164,35 @@ impl StepScheduler {
     /// Return `(last_abs_step, frac)` for control-rate automation and snapshot reporting.
     #[inline]
     pub(super) fn step_position(&self, playing: bool) -> (u64, f64) {
-        let frac = if playing && self.step_phase < 1.0 {
-            self.step_phase.clamp(0.0, 0.9999)
+        let frac = if playing && !self.is_step_due() {
+            ((self.ticks() - self.step_start_ticks) / self.step_ticks).max(0.)
         } else {
-            0.0
+            0.
         };
         (self.last_abs_step, frac)
     }
 
     #[inline]
-    pub(super) fn is_step_due(&self) -> bool {
-        self.step_phase + 1e-9 >= 1.0
+    fn ticks(&self) -> f64 {
+        self.anchor_ticks + (self.frame - self.anchor_frame) as f64 * self.frame_ticks
     }
 
     #[inline]
+    pub(super) fn is_step_due(&self) -> bool {
+        const STEP_TOLERANCE: f64 = 1e-9;
+        self.ticks() + STEP_TOLERANCE * self.step_ticks >= self.step_start_ticks + self.step_ticks
+    }
+
     pub(super) fn consume_step_phase(&mut self) {
-        self.step_phase = (self.step_phase - 1.0).max(0.0);
+        // Keep the tempo anchor across steps. Multiplying the total
+        // frame count once avoids accumulating a rounded remainder.
+        self.step_start_ticks += self.step_ticks;
+        self.step_start_frame = self.frame;
     }
 
     #[cfg(test)]
-    #[inline]
-    pub(super) fn advance_frame(&mut self, step_seconds: f64, sample_rate: f64) {
-        let step_frames = (step_seconds * sample_rate).max(1.0);
+    pub(super) fn advance_frame(&mut self) {
         self.frame += 1;
-        self.step_phase += 1.0 / step_frames;
     }
 
     /// Maximum event-free frames (`1..=max_frames`) before the earliest pending sub-step event.
@@ -170,24 +206,34 @@ impl StepScheduler {
             .clamp(1, max_frames as u64) as usize
     }
 
-    /// Advance the step clock frame-by-frame up to `max_frames`, stopping immediately
-    /// on the frame that reaches `is_step_due()` so step boundaries keep exact ULP parity
-    /// with frame-by-frame stepping and zero added latency.
+    /// Write the musical position of each rendered frame before advancing.
+    /// The caller supplies an event-free interval. Whole frames have exact
+    /// increments even if a callback cuts a ramp into single samples.
     #[inline]
-    pub(super) fn advance_until_step_due(
-        &mut self,
-        max_frames: usize,
-        step_seconds: f64,
-        sample_rate: f64,
-    ) -> usize {
-        let step_frames = (step_seconds * sample_rate).max(1.0);
-        let inv = 1.0 / step_frames;
-        let mut n = 0usize;
-        while n < max_frames {
+    pub(super) fn advance_until_step_due(&mut self, positions: &mut [f64], bpm: f64) -> usize {
+        if self.bpm != bpm {
+            let elapsed = (self.ticks() - self.step_start_ticks).max(0.);
+            let (frame_ticks, step_ticks) = tempo_ticks(bpm, self.base_ticks);
+            // Carry time past a tempo boundary in frames. A mid-step
+            // edit instead keeps the current fraction of the step.
+            self.anchor_ticks = if self.step_start_frame == self.frame {
+                elapsed / self.frame_ticks * frame_ticks
+            } else {
+                elapsed / self.step_ticks * step_ticks
+            };
+            self.frame_ticks = frame_ticks;
+            self.step_ticks = step_ticks;
+            self.anchor_frame = self.frame;
+            self.step_start_ticks = 0.;
+            self.bpm = bpm;
+        }
+        let start = self.last_abs_step as f64 * self.step_ticks - self.step_start_ticks;
+        let mut n = 0;
+        for pos in positions {
+            *pos = (start + self.ticks()) / self.step_ticks;
             self.frame += 1;
-            self.step_phase += inv;
             n += 1;
-            if self.step_phase + 1e-9 >= 1.0 {
+            if self.is_step_due() {
                 break;
             }
         }

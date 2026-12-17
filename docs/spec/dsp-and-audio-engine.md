@@ -137,6 +137,14 @@ For the [factory kit](protocols.md#factory-kit-generation), a WAV captures one s
 
 ---
 
+### 4.3 Timing of Mixer controls
+
+An authored Hold or Ramp drives each strip’s gain trim, multiplicative scale, balance and sends on the sample clock. Evaluate a Macro’s binding before the destination law. A written edge owns the first frame at or after its position. Preserve the full last interval of a continuing arrangement, then hold its limit. Tempo changes carry the fractional frame across the boundary.
+
+Hand edits, fixed controls and generator offsets retain smoothing. Release a ride by fading from its last applied value to the moving curve. Silent and muted racks advance the same controls. Align gain and scale with the chain output, pan with the routed audio, and each send with its own return tap. Retain the decisions for delayed frames through the end of an export.
+
+This contract concerns Mixer strips. Inserts, voice controls and intentional portamento have their own response. See [automation timing targets](../verification.md#automation-timing-targets).
+
 ## 5. Real-Time Execution & Safety Contract (`cadence-engine`)
 
 | Invariant | Contract & Enforcement |

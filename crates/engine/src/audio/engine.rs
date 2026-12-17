@@ -5,11 +5,11 @@ mod offline;
 use super::input::InputMonitorDrain;
 use super::scheduler::{StepAction, StepScheduler};
 use super::shared::*;
-use super::voice_pool::{automation_position, LiveNote, VoiceBlockOut, VoicePool, ZoneTriggerCtx};
+use super::voice_pool::{LiveNote, VoiceBlockOut, VoicePool, ZoneTriggerCtx};
 #[cfg(test)]
 use super::voices::Voice;
 use super::*;
-use crate::mix_engine::MixerEngine;
+use crate::mix_engine::{MixerEngine, StripTime};
 use cadence_core::dsp::{
     control_stride_mask, one_pole_decay_ms, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
     TAIL_SILENCE_FLOOR_F32,
@@ -22,7 +22,7 @@ use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
-/// Target continuous control / automation evaluation cadence (`750 Hz`:
+/// Target generator, effect and sustained voice control cadence (`750 Hz`:
 /// `64` frames @ 44.1/48 kHz, `128` @ 96 kHz, `256` @ 192 kHz).
 const CONTROL_TARGET_HZ: f64 = 750.0;
 /// Target live mixer meter seqlock publication cadence (`187.5 Hz`:
@@ -142,7 +142,7 @@ impl Engine {
             active_bpm: initial_bpm,
             voice_pool: VoicePool::new(sr),
             voice_block: VoiceBlockOut::new_boxed(),
-            scheduler: StepScheduler::new(),
+            scheduler: StepScheduler::new(sr),
             control_counter: 0,
             control_mask: control_stride_mask(sr, CONTROL_TARGET_HZ),
             mixer,
@@ -720,7 +720,7 @@ impl Engine {
                 .clamp(1.0, u32::MAX as f64) as u32;
             self.mixer.trigger_rack_modulators(
                 &self.project,
-                automation_position(&self.project, self.transport_position()),
+                self.project.automation_position(self.transport_position()),
                 Some(track_idx),
                 event.source_lane,
                 gate_frames,
@@ -777,7 +777,7 @@ impl Engine {
             .step_position
             .store(pack_step_position(last_abs_step, frac), Ordering::Release);
         let abs_pos = last_abs_step as f64 + frac;
-        let auto_pos = automation_position(&self.project, abs_pos);
+        let auto_pos = self.project.automation_position(abs_pos);
         self.voice_pool
             .update_continuous_controls(&self.project, auto_pos, self.active_bpm);
         self.mixer
@@ -926,13 +926,11 @@ impl Engine {
             .len()
             .min(AUDIO_SUB_BLOCK_FRAMES)
             .min(frames_until_control);
+        let mut positions = [0.; AUDIO_SUB_BLOCK_FRAMES];
         let n = if playing {
             limit = limit.min(self.scheduler.frames_until_sub_event(limit));
-            self.scheduler.advance_until_step_due(
-                limit,
-                step_seconds_for_bpm(self.active_bpm),
-                self.sample_rate,
-            )
+            self.scheduler
+                .advance_until_step_due(&mut positions[..limit], self.active_bpm)
         } else {
             limit
         };
@@ -987,7 +985,16 @@ impl Engine {
         };
         let mon_slice: &[[f32; 2]] = if monitor_active { &mon_buf[..n] } else { &[] };
         // Unclipped 32-bit float Master output (clamping happens only at final DAC / WAV boundaries).
+        let clock = if playing && !self.project.mixer.automations.is_empty() {
+            for pos in &mut positions[..n] {
+                *pos = self.project.automation_position(*pos);
+            }
+            StripTime::new(&self.project, &positions[..n])
+        } else {
+            StripTime::default()
+        };
         self.mixer.process_block(
+            clock,
             &self.voice_block.sources,
             self.voice_block.source_active_mask,
             preview_slice,
@@ -1136,7 +1143,7 @@ fn score_trigger<'a>(
             .clamp(1.0, u32::MAX as f64) as u32;
         mixer.trigger_rack_modulators(
             ctx.project,
-            automation_position(ctx.project, mod_pos),
+            ctx.project.automation_position(mod_pos),
             Some(usize::from(event.rack_idx)),
             event.lane_id,
             gate_frames,

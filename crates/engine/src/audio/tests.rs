@@ -1200,7 +1200,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         "schedule[0].0 > start_step must still render all requested steps"
     );
 
-    // 4. EndRule::Continue clamps automation at len - 1 instead of wrapping to 0.
+    // A final Hold rings past the cut without wrapping to the first point.
     let mut tail_rack = RackPatch::default_synth();
     {
         let env = amp_env_mut(&mut tail_rack);
@@ -1218,7 +1218,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
             rack: RackRef::Rack(1),
             param: OutParam::Gain,
         },
-        ValueMode::Ramp,
+        ValueMode::Hold,
         0.0,
         15,
         1.0,
@@ -2611,7 +2611,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     let dense = rack_project(16, hits, RackPatch::default_synth())
         .compile()
         .unwrap();
-    let mut scheduler = StepScheduler::new();
+    let mut scheduler = StepScheduler::new(48_000.);
     let overflows = AtomicU64::new(0);
     scheduler.schedule_step(
         &dense,
@@ -2700,7 +2700,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     p.lanes.push(bass);
     let score = p.compile().unwrap();
 
-    let mut scheduler = StepScheduler::new();
+    let mut scheduler = StepScheduler::new(sr);
     assert_eq!(scheduler.pending_count(), 0);
     assert_eq!(scheduler.earliest_fire_frame(), u64::MAX);
 
@@ -2744,7 +2744,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
             assert_eq!(scheduler.pending_count(), 0);
             assert_eq!(scheduler.earliest_fire_frame(), u64::MAX);
         }
-        scheduler.advance_frame(score.step_seconds(), sr);
+        scheduler.advance_frame();
     }
 
     assert_eq!(

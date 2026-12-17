@@ -134,6 +134,13 @@ impl Contour {
             points,
         }
     }
+    fn prior(&self, phase: f64) -> usize {
+        self.points
+            .partition_point(|p| f64::from(p.step) <= phase)
+            .checked_sub(1)
+            .unwrap_or_else(|| self.points.len().saturating_sub(1))
+    }
+
     fn sample(&self, clock: Clock, pos: Position) -> f32 {
         let at = if self.mode == ValueMode::Hold {
             clock.enter(pos)
@@ -141,12 +148,7 @@ impl Contour {
             clock.read(pos)
         };
         let phase = at.rem_euclid(f64::from(self.period));
-        let next = self
-            .points
-            .partition_point(|point| f64::from(point.step) <= phase);
-        let prior = next
-            .checked_sub(1)
-            .unwrap_or_else(|| self.points.len().saturating_sub(1));
+        let prior = self.prior(phase);
         interpolate(self.period, self.mode, &self.points, prior, phase).unwrap_or(0.)
     }
 }
@@ -160,16 +162,50 @@ pub(crate) fn interpolate(
     prior: usize,
     at: f64,
 ) -> Option<f32> {
-    let a = points.get(prior)?;
-    if mode != ValueMode::Ramp || points.len() == 1 {
-        return Some(a.value);
+    Some(Segment::new(period, mode, points, prior)?.at(at))
+}
+
+/// A single authored segment, including one crossing the cycle seam.
+/// Point and block reads use identical arithmetic at every sample.
+struct Segment {
+    period: f64,
+    start: f64,
+    span: f64,
+    from: f32,
+    to: f32,
+}
+impl Segment {
+    fn new(period: u32, mode: ValueMode, points: &[ValuePoint], prior: usize) -> Option<Self> {
+        let a = points.get(prior)?;
+        let next = (prior + 1) % points.len();
+        let b = points.get(next)?;
+        let span =
+            i64::from(b.step) - i64::from(a.step) + if next == 0 { i64::from(period) } else { 0 };
+        Some(Self {
+            period: f64::from(period),
+            start: f64::from(a.step),
+            span: span.max(1) as f64,
+            from: a.value,
+            to: if mode == ValueMode::Ramp {
+                b.value
+            } else {
+                a.value
+            },
+        })
     }
-    let next = (prior + 1) % points.len();
-    let b = points.get(next)?;
-    let span =
-        i64::from(b.step) - i64::from(a.step) + if next == 0 { i64::from(period) } else { 0 };
-    let elapsed = (at - f64::from(a.step)).rem_euclid(f64::from(period));
-    Some(a.value + (b.value - a.value) * (elapsed / span.max(1) as f64).clamp(0., 1.) as f32)
+    #[inline]
+    fn at(&self, phase: f64) -> f32 {
+        if self.from == self.to {
+            return self.from;
+        }
+        let dt = phase - self.start;
+        let elapsed = if dt < 0. {
+            dt.rem_euclid(self.period)
+        } else {
+            dt
+        };
+        self.from + (self.to - self.from) * (elapsed / self.span).clamp(0., 1.) as f32
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +270,13 @@ impl Motion {
             }
         }
     }
+    pub(crate) fn written_at(&self, pos: Position) -> Option<f32> {
+        match self.0 {
+            Shape::Fixed(_) => None,
+            Shape::Curve { .. } => Some(self.sample(pos)),
+        }
+    }
+
     pub(crate) fn is_normalized(&self) -> bool {
         match &self.0 {
             Shape::Fixed(v) => (0.0..=1.0).contains(v),
@@ -288,13 +331,23 @@ struct Run<T> {
     value: T,
 }
 
+pub(crate) fn tail_position(steps: usize) -> f64 {
+    (steps as f64).next_down().max(0.)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    Moving(f64),
+    Held(f64),
+}
+
 /// A continuous stretch of song time owned by one revision. Even a ring
 /// slot near zero can refer to a late song step. Keep the original clock
 /// for both branch crossings and contour reads.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Block<T> {
     end_slot: usize,
-    offset: f64,
+    origin: Origin,
     runs: Vec<Run<T>>,
     // A nested cycle may repeat many times before its containing section
     // ends. Each level contains disjoint intervals in chronological order.
@@ -305,8 +358,19 @@ impl<T> Block<T> {
     pub(crate) fn new(end_slot: usize, offset: f64) -> Self {
         Self {
             end_slot,
-            offset,
+            origin: Origin::Moving(offset),
             runs: Vec::new(),
+            folds: Vec::new(),
+        }
+    }
+    pub(crate) fn held(end_slot: usize, position: f64, value: T) -> Self {
+        Self {
+            end_slot,
+            origin: Origin::Held(position),
+            runs: vec![Run {
+                end: f64::INFINITY,
+                value,
+            }],
             folds: Vec::new(),
         }
     }
@@ -387,12 +451,136 @@ impl<T> Timeline<T> {
         let slot = (pos - base) as usize;
         let index = self.blocks.partition_point(|b| b.end_slot <= slot);
         let block = self.blocks.get(index)?;
-        block.at(pos + (block.offset - base))
+        block.at(match block.origin {
+            Origin::Moving(offset) => pos + (offset - base),
+            Origin::Held(at) => at,
+        })
     }
 }
 
 impl Timeline<Motion> {
+    // For a single untransformed contour, all positions inside a step
+    // share the same two authored knots. Compute each phase independently.
+    pub(crate) fn fill_step(&self, positions: &[f64], out: &mut [f32]) -> Option<()> {
+        let [block] = self.blocks.as_slice() else {
+            return None;
+        };
+        let [run] = block.runs.as_slice() else {
+            return None;
+        };
+        let Origin::Moving(origin) = block.origin else {
+            return None;
+        };
+        let Shape::Curve {
+            contour,
+            clock,
+            binding,
+        } = &run.value.0
+        else {
+            return None;
+        };
+        if *clock != Clock::UNIT || !block.folds.is_empty() || out.len() != positions.len() {
+            return None;
+        }
+        let first = *positions.first()?;
+        let step = first.floor();
+        if first < 0. || !positions.iter().all(|&p| p >= step && p < step + 1.) {
+            return None;
+        }
+        let slot = step.rem_euclid(self.length as f64);
+        // Advancing into a later song range can round a position across
+        // an edge. Keep the scalar reader's exact order of operations there.
+        if origin > step - slot {
+            return None;
+        }
+        let phase = (slot + origin).rem_euclid(f64::from(contour.period));
+        let prior = contour.prior(phase);
+        let piece = Segment::new(contour.period, contour.mode, &contour.points, prior)?;
+        let map = |v| binding.map_or(v, |b| b.evaluate(v));
+        if piece.from == piece.to {
+            out.fill(map(piece.from));
+        } else {
+            let offset = step - phase;
+            for (v, t) in out.iter_mut().zip(positions) {
+                *v = map(piece.at(t - offset));
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn sample(&self, pos: f64) -> f32 {
         self.at(pos).map_or(0., |(motion, t)| motion.sample(t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::{MixerParamTarget, RackRef};
+
+    #[test]
+    fn a_render_block_reads_the_same_authored_points_as_individual_frames() {
+        let inverted = MacroBinding::new(
+            MixerParamTarget::Send {
+                rack: RackRef::Rack(1),
+                target: 2,
+            }
+            .into(),
+            0.8,
+            0.1,
+        );
+        for mode in [ValueMode::Hold, ValueMode::Ramp] {
+            let contour = Arc::new(Contour::new(
+                7,
+                mode,
+                Box::new([
+                    ValuePoint {
+                        step: 1,
+                        value: 0.25,
+                    },
+                    ValuePoint {
+                        step: 3,
+                        value: 0.8,
+                    },
+                    ValuePoint {
+                        step: 6,
+                        value: 0.1,
+                    },
+                ]),
+            ));
+            for binding in [None, Some(inverted)] {
+                let lane = Timeline::constant(
+                    16,
+                    Motion::curve(Arc::clone(&contour), Clock::UNIT, binding),
+                );
+                for step in 0..48 {
+                    let positions: [f64; 64] =
+                        std::array::from_fn(|i| f64::from(step) + i as f64 / 64.);
+                    let mut values = [0.; 64];
+                    lane.fill_step(&positions, &mut values).unwrap();
+                    for (t, value) in positions.into_iter().zip(values) {
+                        assert_eq!(value, lane.sample(t));
+                    }
+                }
+                let mut output = [-1.; 2];
+                assert!(lane.fill_step(&[2.99, 3.], &mut output).is_none());
+                assert_eq!(output, [-1.; 2]);
+                let mut live = Timeline::new(16);
+                let mut block = Block::new(16, 16.);
+                block.push(
+                    32.,
+                    Motion::curve(Arc::clone(&contour), Clock::UNIT, binding),
+                );
+                live.push(block);
+                // A local position just below one maps to song position 17,
+                // exactly on a breakpoint.
+                let edge = 1_f64.next_down();
+                assert_eq!(live.sample(edge), live.sample(1.));
+                assert!(live.fill_step(&[0.9, edge], &mut output).is_none());
+                let positions = [16. + 1. / 3., 16. + 2. / 3.];
+                live.fill_step(&positions, &mut output).unwrap();
+                assert_eq!(output, positions.map(|t| live.sample(t)));
+            }
+        }
     }
 }

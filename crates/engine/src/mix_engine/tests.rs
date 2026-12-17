@@ -258,7 +258,14 @@ fn rapid_solo_changes_follow_their_audio_through_lookahead() {
         assert_no_heap_operations(|| {
             mix.adopt(score, false);
             mix.update_controls(score, 0.0, 0.0, score.bpm);
-            mix.process_block(&sources, 0b11, &[], &[], &mut block[..frames]);
+            mix.process_block(
+                StripTime::default(),
+                &sources,
+                0b11,
+                &[],
+                &[],
+                &mut block[..frames],
+            );
         });
         expected.extend(std::iter::repeat_n(signal, frames));
         output.extend_from_slice(&block[..frames]);
@@ -1359,7 +1366,7 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
             let _ = mix.process(&sources, [0.0; 2], [0.0; 2]);
         }
         assert_eq!(
-            mix.racks[slot1].pan, 0.0,
+            mix.racks[slot1].pan.current, 0.0,
             "sr={sr}: rack pan stalled in subnormals"
         );
         assert_eq!(
@@ -1368,7 +1375,7 @@ fn mixer_smoothers_settle_exactly_without_subnormal_stalls_and_cache_pan_weights
             "sr={sr}: cached pan weights did not reset to unity"
         );
         assert_eq!(
-            mix.racks[slot1].sends[0].amount, 0.0,
+            mix.racks[slot1].sends[0].amount.current, 0.0,
             "sr={sr}: send amount stalled in subnormals"
         );
     }
@@ -1849,7 +1856,7 @@ fn muted_rack_preserves_input_metering_drains_chain_and_wakes_cleanly() {
     let mut src_block = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
     src_block[0].fill([0.6, -0.4]);
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
-    mix.process_block(&src_block, 1, &[], &[], &mut out);
+    mix.process_block(StripTime::default(), &src_block, 1, &[], &[], &mut out);
     assert!(
         out.iter().all(|&f| f == [0.0, 0.0]),
         "muted rack must output silence"
@@ -1870,7 +1877,7 @@ fn muted_rack_preserves_input_metering_drains_chain_and_wakes_cleanly() {
     mix.adopt(&score, false);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
     for _ in 0..8 {
-        mix.process_block(&src_block, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &src_block, 1, &[], &[], &mut out);
     }
 
     score
@@ -1883,7 +1890,7 @@ fn muted_rack_preserves_input_metering_drains_chain_and_wakes_cleanly() {
     // Drain ~4s while muted (more than enough for 0.4s reverb + 0.5-fb delay).
     let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
     for _ in 0..((RATE as usize * 4) / AUDIO_SUB_BLOCK_FRAMES) {
-        mix.process_block(&src_block, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &src_block, 1, &[], &[], &mut out);
         assert!(out.iter().all(|&f| f == [0.0, 0.0]));
     }
 
@@ -1895,7 +1902,7 @@ fn muted_rack_preserves_input_metering_drains_chain_and_wakes_cleanly() {
         .unwrap();
     mix.adopt(&score, false);
     mix.update_controls(&score, 0.0, 0.0, score.bpm);
-    mix.process_block(&silent, 0, &[], &[], &mut out);
+    mix.process_block(StripTime::default(), &silent, 0, &[], &[], &mut out);
     let max_stale = out
         .iter()
         .fold(0.0_f32, |acc, &[l, r]| acc.max(l.abs()).max(r.abs()));
@@ -1957,13 +1964,13 @@ fn silent_rack_sleeping_preserves_delay_reverb_limiter_tails_and_gr_stats() {
     let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
 
-    mix.process_block(&burst, 1, &[], &[], &mut out);
+    mix.process_block(StripTime::default(), &burst, 1, &[], &[], &mut out);
 
     // Confirm delayed echoes & reverb tail remain audible well past the 62.5 ms first echo.
     let mut echo_peak = 0.0_f32;
     let total_silent_blocks = (RATE as usize * 5) / AUDIO_SUB_BLOCK_FRAMES;
     for blk in 0..total_silent_blocks {
-        mix.process_block(&silent, 0, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &silent, 0, &[], &[], &mut out);
         if (40..120).contains(&blk) {
             for &[l, r] in &out {
                 echo_peak = echo_peak.max(l.abs()).max(r.abs());
@@ -2037,7 +2044,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     let silent = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
     let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
     for _ in 0..4 {
-        mix.process_block(&burst, 0b11, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &burst, 0b11, &[], &[], &mut out);
     }
 
     // Supply a freshly prepared replacement ONLY for Reverb (902) with `boundary = false`
@@ -2083,7 +2090,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
     // continues emitting its scheduled echoes cleanly.
     let mut echo_peak = 0.0_f32;
     for _ in 0..64 {
-        mix.process_block(&silent, 0, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &silent, 0, &[], &[], &mut out);
         for &[l, r] in &out {
             echo_peak = echo_peak.max(l.abs()).max(r.abs());
         }
@@ -2200,7 +2207,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
                 let s = ((base + i) as f32 * freq).sin() * 0.5;
                 *dst = [s, s];
             }
-            mix.process_block(&blk, 1, &[], &[], &mut out);
+            mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
         }
     });
     let m_mono = meter(&mix, RackRef::Rack(1));
@@ -2222,7 +2229,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
             let s = ((base + i) as f32 * freq).sin();
             *dst = [s * 0.8, s * 0.2];
         }
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     }
     let m_asym = meter(&mix, RackRef::Rack(1));
     let lr_ratio = m_asym.output_rms[0] / m_asym.output_rms[1].max(1e-6);
@@ -2239,7 +2246,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
             let phase = (base + i) as f32 * freq;
             *dst = [phase.sin() * 0.5, phase.cos() * 0.5];
         }
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     }
     let m_quad = meter(&mix, RackRef::Rack(1));
     assert!(
@@ -2255,7 +2262,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
             let s = ((base + i) as f32 * freq).sin() * 0.5;
             *dst = [s, -s];
         }
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     }
     let m_anti = meter(&mix, RackRef::Rack(1));
     assert!(
@@ -2266,7 +2273,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
 
     // 5. Prolonged silence settles RMS and correlation cleanly to exact 0.0.
     for _ in 0..((RATE as usize * 8) / AUDIO_SUB_BLOCK_FRAMES) {
-        mix.process_block(&silent, 0, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &silent, 0, &[], &[], &mut out);
     }
     let m_silent = meter(&mix, RackRef::Rack(1));
     assert_eq!(m_silent.output_rms, [0.0, 0.0]);
@@ -2282,7 +2289,7 @@ fn rack_meters_track_stereo_correlation_and_independent_lr_rms() {
             let s = ((base + i) as f32 * freq).sin();
             *dst = [s * 0.6, -s * 0.3];
         }
-        mix_render.process_block(&blk, 1, &[], &[], &mut out);
+        mix_render.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     }
     let (rm, _) = mix_render
         .render_rack_meters()
@@ -2316,7 +2323,7 @@ fn extreme_finite_samples_never_latch_rms_or_stereo_correlation_to_inf_or_nan() 
     // Finite sample > sqrt(f32::MAX) (~1.84e19) overflows `l * l` in f32 to +Inf,
     // which must never poison `out_sq` or `stereo_correlation`.
     blk[0].fill([1.0e25_f32, -1.0e25_f32]);
-    mix.process_block(&blk, 1, &[], &[], &mut out);
+    mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
 
     for m in mix
         .meters()
@@ -2337,7 +2344,7 @@ fn extreme_finite_samples_never_latch_rms_or_stereo_correlation_to_inf_or_nan() 
     // Subsequent silence + normal audio decays cleanly without any latched +Inf/NaN.
     blk[0].fill([0.0, 0.0]);
     for _ in 0..8000 {
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     }
     let settled = meter(&mix, RackRef::Rack(1));
     assert_eq!(settled.output_rms, [0.0, 0.0]);
@@ -2425,7 +2432,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
     assert_no_heap_operations(|| {
         mix.trigger_rack_modulators(&score, 0.0, Some(0), Some(99), 1024);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
     });
     mix.reset();
 
@@ -2453,7 +2460,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
     for b in 0..q_blocks {
         fill_tone(&mut blk, &mut sample_idx);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
         if b + 6 >= q_blocks {
             for [l, r] in out {
                 right_peak_lr[0] += f64::from(l * l);
@@ -2478,7 +2485,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
     for b in 0..half_blocks {
         fill_tone(&mut blk, &mut sample_idx);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
         if b < 6 {
             for [l, r] in out {
                 bright_energy += f64::from(l * l + r * r);
@@ -2510,7 +2517,7 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
     for b in 0..settle_blocks {
         fill_tone(&mut blk, &mut sample_idx);
         mix.update_controls(&score, 0.0, 0.0, score.bpm);
-        mix.process_block(&blk, 1, &[], &[], &mut out);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out);
         if b + 6 >= settle_blocks {
             for [l, r] in out {
                 center_lr[0] += f64::from(l * l);
@@ -2560,10 +2567,10 @@ fn square_lfo_pan_is_independent_of_callback_partition() {
             if t % 64 == 0 {
                 mix.update_controls(&score, 0., 0., 120.);
             }
-            mix.process_block(&blk, 1, &[], &[], &mut out[..frames]);
+            mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out[..frames]);
         }
         mix.update_controls(&score, 0., 0., 120.);
-        mix.process_block(&blk, 1, &[], &[], &mut out[..32]);
+        mix.process_block(StripTime::default(), &blk, 1, &[], &[], &mut out[..32]);
         out[31]
     };
     let expected = render(AUDIO_SUB_BLOCK_FRAMES);
@@ -2589,7 +2596,7 @@ fn bus_and_return_scopes_follow_post_fader_pan_and_gain() {
     mixer.update_controls(&score, 0.0, 0.0, score.bpm);
     let input = [[[0.5; 2]; AUDIO_SUB_BLOCK_FRAMES]; 2];
     let mut output = [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES];
-    mixer.process_block(&input, 1, &[], &[], &mut output);
+    mixer.process_block(StripTime::default(), &input, 1, &[], &[], &mut output);
     let (active, scopes) = mixer.post_fader_scopes();
     assert_eq!(active, 0b1100);
     for &sample in &scopes[2] {
@@ -2651,5 +2658,172 @@ fn rack_meter_reports_retriggered_phase_and_lane_gated_envelope_without_allocati
         let tail = meter(&mix, rack);
         close(tail.modulator_output(42).unwrap(), -1.);
         close(tail.modulator_output(7).unwrap(), 0.);
+    });
+}
+
+#[test]
+fn strip_motion_preserves_trim_balance_and_an_independent_level_curve() {
+    use cadence_core::dsp::pan_stereo_balance;
+    use cadence_core::material::{
+        MacroBinding, MacroControl, Modulation, Node, NodeBody, ValuePoint, ValueUnit,
+    };
+    use cadence_core::params::ParamRef;
+    let mut p = Project::empty();
+    p.master.out.gain = 1.;
+    p.racks
+        .push(Rack::voice(1, "Source", RackPatch::default_synth()));
+    let rack = RackRef::Rack(1);
+    let gain = ParamRef::Out {
+        rack,
+        param: OutParam::Gain,
+    };
+    let pan = ParamRef::Out {
+        rack,
+        param: OutParam::Pan,
+    };
+    let mut mac = MacroControl::new(0, "Open");
+    mac.bindings
+        .push(MacroBinding::new(gain, 0., OutParam::Gain.normalize(1.)));
+    mac.bindings.push(MacroBinding::new(pan, 1., 0.));
+    p.macros.push(mac);
+    for (id, target, mode) in [
+        (1, gain, ValueMode::Hold),
+        (2, ParamRef::Macro { index: 0 }, ValueMode::Ramp),
+    ] {
+        p.nodes.push(Node::named(
+            id,
+            format!("Shape {id}"),
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 2,
+                mode,
+                points: vec![
+                    ValuePoint { step: 0, value: 0. },
+                    ValuePoint { step: 1, value: 1. },
+                ],
+            },
+        ));
+        p.modulations.push(Modulation {
+            id,
+            target,
+            node: id,
+            name: format!("Motion {id}"),
+        });
+    }
+    let score = p.compile().unwrap();
+    let mut mix = MixerEngine::new(&score, RATE);
+    let src = [[[0.5; 2]; AUDIO_SUB_BLOCK_FRAMES]];
+    let mut output = [[0.; 2]; AUDIO_SUB_BLOCK_FRAMES];
+    mix.update_controls(&score, 1., 1., score.bpm);
+    mix.snap_smoothers();
+    for block in 0..90 {
+        let times: [f64; AUDIO_SUB_BLOCK_FRAMES] =
+            std::array::from_fn(|i| 1. + (block * AUDIO_SUB_BLOCK_FRAMES + i) as f64 / 6000.);
+        mix.update_controls(&score, times[0], times[0], score.bpm);
+        assert_no_heap_operations(|| {
+            mix.process_block(
+                StripTime::new(&score, &times),
+                &src,
+                1,
+                &[],
+                &[],
+                &mut output,
+            )
+        });
+        for (i, frame) in output.iter().enumerate() {
+            let x = (2. - times[i]) as f32;
+            let expected = 0.5 * OutParam::Gain.denormalize(x * OutParam::Gain.normalize(1.));
+            let balance = pan_stereo_balance(OutParam::Pan.denormalize(1. - x));
+            for ch in 0..2 {
+                assert!(
+                    (frame[ch] - expected * balance[ch]).abs() < 1e-6,
+                    "at {} {frame:?}",
+                    times[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_return_keeps_its_own_send_level_when_the_rack_order_changes() {
+    let mut p = Project::empty();
+    let mut lead = Rack::voice(1, "Lead", RackPatch::default_synth());
+    lead.out.sends = vec![
+        RackSend {
+            target: 2,
+            amount: 0.8,
+        },
+        RackSend {
+            target: 3,
+            amount: 0.1,
+        },
+    ];
+    p.racks = vec![
+        lead,
+        Rack::return_rack(2, "Space"),
+        Rack::return_rack(3, "Echo"),
+    ];
+    let mut mix = MixerEngine::new(&p.compile().unwrap(), RATE);
+    p.racks.swap(1, 2);
+    p.racks[0].out.sends[0].amount = 0.;
+    let next = p.compile().unwrap();
+    mix.adopt(&next, false);
+    let sends = &mix.racks[0].sends;
+    assert_eq!(sends[0].amount.current, 0.8);
+    assert_eq!(sends[1].amount.current, 0.1);
+    assert_eq!(sends[0].amount.target, 0.);
+}
+
+#[test]
+fn delayed_audio_and_send_controls_stay_with_their_racks_when_slots_move() {
+    let mut p = Project::empty();
+    p.master.out.gain = 1.;
+    let mut lead = Rack::voice(2, "Lead", RackPatch::default_synth());
+    lead.out.gain = 1.;
+    lead.out.sends = vec![
+        RackSend {
+            target: 3,
+            amount: 0.,
+        },
+        RackSend {
+            target: 4,
+            amount: 0.5,
+        },
+    ];
+    let mut limiter = EffectDevice::limiter(7);
+    limiter.bypassed = true;
+    lead.chain.push(limiter);
+    let mut room = Rack::return_rack(4, "Room");
+    room.out.gain = 1.;
+    p.racks = vec![
+        Rack::voice(1, "Idle", RackPatch::default_synth()),
+        lead,
+        Rack::return_rack(3, "Spare"),
+        room,
+    ];
+    let score = p.compile().unwrap();
+    let mut mix = MixerEngine::new(&score, RATE);
+    mix.update_controls(&score, 0., 0., score.bpm);
+    let mut sources = [[0.; 2]; MAX_RACKS];
+    sources[1] = [0.25; 2];
+    let steady = settle(&mut mix, sources);
+    close(steady[0], 0.375);
+    p.racks.remove(2);
+    p.racks.remove(0);
+    p.racks[0].out.sends.remove(0);
+    let next = p.compile().unwrap();
+    sources.swap(0, 1);
+    assert_no_heap_operations(|| {
+        for (new, original) in [(&next, false), (&score, true)] {
+            if original {
+                sources.swap(0, 1);
+            }
+            mix.adopt(new, false);
+            mix.update_controls(new, 0., 0., new.bpm);
+            for _ in 0..2 * limiter_lookahead_frames(f64::from(RATE)) {
+                assert_eq!(mix.process(&sources, [0.; 2], [0.; 2]), steady);
+            }
+        }
     });
 }

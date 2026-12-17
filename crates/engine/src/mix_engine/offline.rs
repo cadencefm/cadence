@@ -112,7 +112,14 @@ impl MixerEngine {
         let mut left = latency;
         while left != 0 {
             let frames = left.min(block.len());
-            self.process_block_inner(&[], 0, &[], &[], &mut block[..frames], frames);
+            self.process_block_inner(
+                super::StripTime::default(),
+                &[],
+                0,
+                &[],
+                &[],
+                &mut block[..frames],
+            );
             emit(&block[..frames])?;
             left -= frames;
         }
@@ -129,6 +136,9 @@ impl MixerEngine {
             line.reset();
         }
         self.pdc_active_frames.fill(0);
+        for history in &mut self.strip_history {
+            history.reset();
+        }
         Ok(())
     }
 }

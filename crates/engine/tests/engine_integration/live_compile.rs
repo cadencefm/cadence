@@ -397,7 +397,7 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
         );
     }
 
-    // Past a continuing end, continuous modulation holds the song's final step.
+    // Past a continuing end, continuous modulation holds the final interval’s left limit.
     let mut cont = project.clone();
     cont.end = EndRule::Continue;
     let song_len = cont.arrangement_steps() as u64;
@@ -420,7 +420,9 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
     let target = cadence_core::mixer::CompiledMixerTarget::OutGainScale {
         rack: cadence_core::mixer::RackRef::Rack(4),
     };
-    let at_end = compiled.resolve_mixer_param(target, (song_len - 1) as f64);
+    let cut = (song_len as f64).next_down();
+    let at_end = cont.compile().unwrap().resolve_mixer_param(target, cut);
+    assert!((at_end - compiled.resolve_mixer_param(target, cut)).abs() < 1e-6);
     let past_end = compiled.resolve_mixer_param(target, (song_len + 32) as f64);
     assert!((at_end - past_end).abs() < 1e-6);
 }
