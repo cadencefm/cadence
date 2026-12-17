@@ -2531,7 +2531,7 @@ fn placement_scope_row_and_typed_section_actions_work_end_to_end() {
     app.apply(Action::SetBars { bars: 12 }).unwrap();
     app.apply(Action::PlacedLane {
         name: "Lead".into(),
-        sound: PlacedSound::New(SoundChoice::Preset("init".into())),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 4,
         events: vec![NoteEvent::degree(0, 0), NoteEvent::degree(2, 2)],
         start_step: 0,

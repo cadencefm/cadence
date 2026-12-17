@@ -13,7 +13,7 @@ pub(crate) enum PreviewAuditionTarget {
     RackVoiceNote {
         rack_id: Id,
         scope: RackAudition,
-        preset_id: Option<String>,
+        preset_id: Option<crate::preset_browser::PresetIdentity>,
         midi: u8,
     },
     SampleSlice {

@@ -638,16 +638,18 @@ impl App {
 
     fn preview_file_hub_entry(&self, entry: &FileHubEntry) -> String {
         if let Some(id) = entry.preset_id.as_deref() {
-            if let Some(p) = self.presets().find(id) {
-                let cat = p.category.as_deref().unwrap_or(&p.id);
-                return format!(
-                    "Rack Preset ({}z) · \"{}\" [{}] · {}",
-                    p.patch.zones.len(),
-                    p.name,
-                    cat,
-                    p.path.display()
-                );
-            }
+            let p = match self.presets().selected(id) {
+                Ok(p) => p,
+                Err(error) => return error.to_string(),
+            };
+            let cat = p.category.as_deref().unwrap_or(&p.id);
+            return format!(
+                "Rack Preset ({}z) · \"{}\" [{}] · {}",
+                p.patch.zones.len(),
+                p.name,
+                cat,
+                p.path.display()
+            );
         }
         peek_file_preview(self.io.as_ref(), &entry.path, entry.kind)
     }
@@ -713,10 +715,8 @@ impl App {
                         }
                         FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
-                                if let Some(catalog_entry) = self.presets().find(preset_id) {
-                                    let preset = catalog_entry.to_preset();
-                                    return self.load_file_hub_preset(preset);
-                                }
+                                let preset = self.presets().selected(preset_id)?.to_preset();
+                                return self.load_file_hub_preset(preset);
                             }
                             return self.import_file_hub_asset(&entry.path, false);
                         }

@@ -124,6 +124,7 @@ pub enum ReturnChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundChoice {
     Template(RackTemplate),
+    /// Exact ID of a catalog entry selected by the musician.
     Preset(String),
     Sampler {
         path: Option<String>,

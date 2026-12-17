@@ -6,7 +6,7 @@
 {"id": "motif", "action": {"op": "create_node", "name": "Motif", "body": {"type": "notes", "length_steps": 5, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}, {"step": 1, "degree": 5, "velocity": 0.8, "gate": 0.75}, {"step": 2, "degree": 3, "velocity": 0.8, "gate": 0.75}, {"step": 3, "degree": 7, "velocity": 0.8, "gate": 0.75}, {"step": 4, "degree": 8, "velocity": 0.8, "gate": 0.75}]}}}
 {"id": "harmony", "action": {"op": "create_node", "name": "Harmony", "body": {"type": "values", "unit": "degrees", "period": 64, "mode": "hold", "points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}}}
 {"id": "moving", "action": {"op": "create_node", "name": "Moving", "body": {"type": "apply", "op": {"op": "follow"}, "main": 1, "side": [2]}}}
-{"id": "lead-rack", "action": {"op": "create_rack", "name": "Lead", "role": "voice", "sound": {"preset": "pulse_lead"}}}
+{"id": "lead-rack", "action": {"op": "create_rack", "name": "Lead", "role": "voice", "sound": {"preset": "pulse-lead"}}}
 {"id": "lead-vco-a-unison", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 1, "param": "unison_voices"}, "value": 3.0}}
 {"id": "lead-vco-a-detune", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 1, "param": "unison_detune"}, "value": 9.0}}
 {"id": "lead-vco-a-width", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 1, "param": "unison_width"}, "value": 0.75}}
@@ -23,12 +23,12 @@
 {"id": "lead-local-ending", "action": {"op": "set_exception", "placement": 7, "step": 63, "events": [{"step": 63, "degree": 8, "velocity": 0.85, "gate": 1.5}]}}
 {"id": "offbeats", "action": {"op": "create_node", "name": "Offbeats", "body": {"type": "rhythm", "steps": [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false]}}}
 {"id": "low", "action": {"op": "create_node", "name": "Low", "body": {"type": "apply", "op": {"op": "notes_from_values", "degree_offset": -14, "velocity": 0.85, "gate": 1.25}, "main": 2, "side": [8]}}}
-{"id": "bass-rack", "action": {"op": "create_rack", "name": "Bass", "role": "voice", "sound": {"preset": "sub_bass"}}}
+{"id": "bass-rack", "action": {"op": "create_rack", "name": "Bass", "role": "voice", "sound": {"preset": "sub-bass"}}}
 {"id": "bass-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "rack": 10, "zone": 1, "module": 3, "param": "drive"}, "value": 0.24}}
 {"id": "bass-lane", "action": {"op": "create_lane", "name": "Bass", "rack": 10}}
 {"id": "bass-place", "action": {"op": "place_node", "lane": 11, "node": 9, "start_step": 0, "length_steps": 128, "phase": "song"}}
 {"id": "pulse-lane", "action": {"op": "placed_lane", "name": "Pulse", "sound": {"preset": "kick"}, "length_steps": 4, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
-{"id": "spark-lane", "action": {"op": "placed_lane", "name": "Spark", "sound": {"preset": "closed_hat"}, "length_steps": 4, "events": [{"step": 2, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
+{"id": "spark-lane", "action": {"op": "placed_lane", "name": "Spark", "sound": {"preset": "closed-hat"}, "length_steps": 4, "events": [{"step": 2, "degree": 1, "velocity": 0.8, "gate": 0.75}]}}
 {"id": "music-bus", "action": {"op": "create_rack", "name": "Music", "role": "bus"}}
 {"id": "route-lead", "action": {"op": "set_rack_output", "rack": 4, "output": {"kind": "rack", "id": 21}}}
 {"id": "route-bass", "action": {"op": "set_rack_output", "rack": 10, "output": {"kind": "rack", "id": 21}}}

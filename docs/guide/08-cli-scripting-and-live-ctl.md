@@ -94,6 +94,8 @@ Check each response’s `ok` and the process exit status. A failed request does 
 
 For a continuing JSON Lines session, use `cadence --empty --sample-roots-only --stdio`. This starts its own engine without a window. Add `--silent` to avoid opening a device. To control an existing window, use [the control socket](#connect-to-the-running-editor).
 
+For a new rack, `"sound": {"preset": "reese"}` selects an exact catalog ID. Use `"sound": {"template": "synth"}` for a neutral template. A missing preset ID fails the command, even if a template has that name.
+
 ### Exercise the editor’s commands
 
 A `--key-script` file contains JSON Lines steps, up to 4 MiB in total. Within one step, Cadence runs `action`, then `actions` in order, then `keys`, `advance` and `expect`. Use one array element per stroke. Use `{"text":"Lift"}` for literal text inside an entry field. Expectations compare exact JSON values. A plain key such as `mode` reads the controller summary. A JSON Pointer such as `/bpm` reads the project itself.

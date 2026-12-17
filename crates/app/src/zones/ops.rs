@@ -308,9 +308,8 @@ impl App {
     pub(crate) fn add_rack_zone_from_preset(
         &mut self,
         rack_id: Id,
-        preset_spec: &str,
+        preset: RackPreset,
     ) -> Result<Outcome> {
-        let preset = self.resolve_rack_preset(preset_spec)?;
         let preset_name = preset.name.clone();
         ensure!(
             preset.patch.zones.len() == 1,
@@ -450,6 +449,14 @@ impl App {
             "blank" | "empty" => RackPreset::bare_default(RackTemplate::Sampler),
             _ => self.resolve_rack_preset(preset_spec)?,
         };
+        self.replace_zone_from_preset(id, preset)
+    }
+
+    pub(crate) fn replace_zone_from_preset(
+        &mut self,
+        id: Id,
+        preset: RackPreset,
+    ) -> Result<Outcome> {
         let preset_name = preset.name.clone();
         ensure!(
             preset.patch.zones.len() == 1,

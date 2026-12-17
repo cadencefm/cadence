@@ -5,6 +5,7 @@ use cadence_core::{
     live::Change,
     material::{Launchable, PhaseMode, Project, VoiceSlots},
     music::{EndRule, NoteEvent},
+    rack::RackTemplate,
     runtime::TransportIntent,
 };
 
@@ -17,7 +18,7 @@ fn app() -> App {
         .collect();
     app.apply(Action::PlacedLane {
         name: "Lead".into(),
-        sound: PlacedSound::New(SoundChoice::Preset("init".into())),
+        sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 5,
         events,
         start_step: 0,
