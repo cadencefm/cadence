@@ -547,7 +547,11 @@ impl VoicePool {
             let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
                 continue;
             };
-            if voice.active && voice.track_id == track_id && layers.chokes(voice.choke_group) {
+            if voice.active
+                && voice.origin != VoiceOrigin::Audition
+                && voice.track_id == track_id
+                && layers.chokes(voice.choke_group)
+            {
                 voice.choke(sample_rate);
             }
         }
@@ -561,25 +565,27 @@ impl VoicePool {
         zone_id: u16,
         legato_enabled: bool,
     ) -> Option<(usize, bool)> {
+        let eligible = |v: &Voice| {
+            v.active
+                && v.origin != VoiceOrigin::Audition
+                && v.track_id == track_id
+                && v.zone_id == zone_id
+        };
         let mono_slot = self.active_voices[..self.active_voice_count]
             .iter()
             .copied()
             .map(usize::from)
             .find(|&idx| {
-                self.voices.get(idx).is_some_and(|v| {
-                    v.active && v.track_id == track_id && v.zone_id == zone_id && !v.is_releasing()
-                })
+                self.voices
+                    .get(idx)
+                    .is_some_and(|v| eligible(v) && !v.is_releasing())
             })
             .or_else(|| {
                 self.active_voices[..self.active_voice_count]
                     .iter()
                     .copied()
                     .map(usize::from)
-                    .find(|&idx| {
-                        self.voices.get(idx).is_some_and(|v| {
-                            v.active && v.track_id == track_id && v.zone_id == zone_id
-                        })
-                    })
+                    .find(|&idx| self.voices.get(idx).is_some_and(eligible))
             })?;
 
         for &idx_u16 in &self.active_voices[..self.active_voice_count] {
@@ -587,11 +593,7 @@ impl VoicePool {
             let Some(voice) = self.voices.get_mut(index) else {
                 continue;
             };
-            if index != mono_slot
-                && voice.active
-                && voice.track_id == track_id
-                && voice.zone_id == zone_id
-            {
+            if index != mono_slot && eligible(voice) {
                 voice.force_release();
             }
         }
@@ -651,7 +653,8 @@ impl VoicePool {
                 let root = sample.meta.root_midi.min(127);
                 let start = VoiceStart {
                     midi: root,
-                    velocity: 0.82,
+                    // A file or region has an explicit level and no note dynamics.
+                    velocity: 1.0,
                     gate_frames: None,
                     seed: seed_base,
                     clock_seconds,
@@ -733,6 +736,7 @@ impl VoicePool {
         &mut self,
         ctx: &ZoneTriggerCtx<'_>,
         rack_index: usize,
+        target: RackAudition,
         midi: u8,
         velocity: f32,
         seed: u32,
@@ -744,12 +748,8 @@ impl VoicePool {
         let Some(voice_patch) = sr.voice() else {
             return;
         };
-        let track_id = sr.rack.id;
-        let raw_vel = sanitize_sample(velocity).clamp(0.0, 1.0);
-        let aud_vel = (raw_vel * 0.85).clamp(0.0, 1.0);
-
-        let layers = voice_patch.matching_zones(midi, raw_vel);
-        self.choke_active(track_id, layers, ctx.sample_rate);
+        // Auditions replace other auditions without choking the performance.
+        let layers = voice_patch.audition_zones(target, midi, velocity);
         for (layer_idx, zone_idx) in layers.indices().enumerate() {
             let gate_seconds = voice_patch
                 .zones
@@ -764,7 +764,7 @@ impl VoicePool {
                     origin: VoiceOrigin::Audition,
                     live_key: None,
                     midi,
-                    velocity: aud_vel,
+                    velocity,
                     gate_seconds,
                     seed: mix_seed(seed, layer_idx as u32),
                     mod_pos: None,
@@ -1034,19 +1034,14 @@ impl VoicePool {
                 .round()
                 .clamp(1.0, u32::MAX as f64) as u32
         });
-        let is_mono_zone = zone_state.voice.voice_mode == VoiceMode::Mono;
+        let is_mono_zone =
+            req.origin != VoiceOrigin::Audition && zone_state.voice.voice_mode == VoiceMode::Mono;
         let glide_from_pitch = (is_mono_zone && zone_state.voice.glide_ms > 0.0)
             .then(|| self.last_mono_pitch(track_id, zone_id))
             .flatten();
         let start = VoiceStart {
             midi: req.midi,
-            // The held-key trim affects excitation only. Key and velocity
-            // selection always use the incoming velocity, including legato.
-            velocity: if req.live_key.is_some() {
-                raw_vel * 0.90
-            } else {
-                raw_vel
-            },
+            velocity: raw_vel,
             gate_frames,
             seed: req.seed,
             clock_seconds,
@@ -1513,7 +1508,7 @@ impl VoicePool {
                 voice.render_block(samples, preview_ref, &mut out.preview[..n], None, None);
             }
             let retired_mono = if !voice.active {
-                (voice.track != PREVIEW_TRACK && voice.modular.is_mono()).then(|| {
+                (voice.origin != VoiceOrigin::Audition && voice.modular.is_mono()).then(|| {
                     (
                         voice.track_id,
                         voice.zone_id,

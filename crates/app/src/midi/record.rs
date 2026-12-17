@@ -258,7 +258,11 @@ impl App {
 
     /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
     /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
-    pub(super) fn record_midi_note(&mut self, midi: u8, velocity: u8) -> Result<(Outcome, String)> {
+    pub(super) fn record_midi_note(
+        &mut self,
+        midi: u8,
+        vel: Velocity,
+    ) -> Result<(Outcome, String)> {
         let is_recordable_notes =
             |body: &NodeBody| matches!(body, NodeBody::Notes { .. } | NodeBody::Variation { .. });
 
@@ -308,8 +312,6 @@ impl App {
             _ => bail!("Node is not editable notes or variation"),
         };
         let node_len = self.node_period(node_id).max(1);
-
-        let vel = Velocity::new(Velocity::from_midi_u7(velocity).as_f32().max(0.05))?;
 
         let (step_idx, step_events, label, recorded_step) = if !self.session.performance().playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
@@ -386,7 +388,7 @@ impl App {
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),
             line2: label.clone(),
-            value_bar: Some(velocity),
+            value_bar: Some(vel.to_midi_u7()),
         });
         Ok((out, label))
     }

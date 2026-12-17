@@ -197,28 +197,39 @@ pub(super) struct AuditionRequest {
 /// The rack ID and optional lane travel in their own atomics. Keep the
 /// incoming f32 intact so a note on a velocity boundary cannot change layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
 pub(super) enum KeyAction {
-    Cue = 1,
-    Press = 2,
-    Release = 3,
-    Hit = 7,
+    Cue(RackAudition),
+    Press,
+    Release,
+    Hit,
 }
+
+const _: () = assert!(KeyAction::ZONE_SHIFT + u16::BITS <= EVENT_HAS_BINDING.trailing_zeros());
 
 impl KeyAction {
     const KEY_SHIFT: u32 = 3;
     const VELOCITY_SHIFT: u32 = Self::KEY_SHIFT + 7;
+    const ZONE_SHIFT: u32 = Self::VELOCITY_SHIFT + u32::BITS;
 
     fn pack(self, midi: u8, velocity: f32) -> u64 {
-        self as u64
-            | (u64::from(midi) << Self::KEY_SHIFT)
+        let tag = match self {
+            Self::Cue(RackAudition::Note) => 1,
+            Self::Cue(RackAudition::Zone(id)) => 1 | (u64::from(id.get()) << Self::ZONE_SHIFT),
+            Self::Press => 2,
+            Self::Release => 3,
+            Self::Hit => 7,
+        };
+        tag | (u64::from(midi) << Self::KEY_SHIFT)
             | (u64::from(velocity.to_bits()) << Self::VELOCITY_SHIFT)
     }
 
     pub(super) fn unpack(word: u64) -> Option<(Self, u8, f32)> {
         let tag = word & 0b111;
         let action = match tag {
-            1 => Self::Cue,
+            1 => Self::Cue(
+                std::num::NonZeroU16::new((word >> Self::ZONE_SHIFT) as u16)
+                    .map_or(RackAudition::Note, RackAudition::Zone),
+            ),
             2 => Self::Press,
             3 => Self::Release,
             7 => Self::Hit,
@@ -1369,7 +1380,7 @@ impl Shared {
             action.pack(midi, velocity.clamp(0.0, 1.0)),
             track_id,
             lane,
-            action == KeyAction::Cue,
+            matches!(action, KeyAction::Cue(_)),
         )
     }
 

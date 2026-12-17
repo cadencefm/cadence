@@ -11,7 +11,7 @@ use cadence_core::mixer::{
 use cadence_core::presets::{PresetCatalog, RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{
     module_sample_key, InPort, ModuleKind, ModuleKindTag, ModuleParam, PanelPin, PatchCable,
-    RackModule, RackParam, RackPatch, RackTemplate, RackZone, ZoneParam,
+    RackAudition, RackModule, RackParam, RackPatch, RackTemplate, RackZone, ZoneParam,
 };
 use cadence_core::runtime::{SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
@@ -264,6 +264,7 @@ pub enum AuditionCommand {
     Stop,
     RackNote {
         rack_id: Id,
+        target: RackAudition,
         midi: u8,
         velocity: f32,
     },

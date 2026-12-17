@@ -58,7 +58,7 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 
 - **Drums.** Give the kick, snare and hats separate fixed keys. Assign open and closed hats to the same choke group so a new hit cuts off its predecessor.
 - **Velocity switching.** Give two zones the same key range and separate velocity windows. Test both sides of the split.
-- **Layering.** Overlap key and velocity ranges to sound up to 32 zones on a note. Each matching layer uses a voice. The incoming velocity selects layers before any audition or keyboard level adjustment. Solo each zone to balance it, then check the combined output.
+- **Layering.** Overlap key and velocity ranges to sound up to 32 zones on a note. Each matching layer uses a voice. Play a note to hear the matching layers together. Press `A` in the Sound Rack to inspect just the focused zone, even if it is muted or another zone is soloed. Audition uses a note and velocity inside that zone’s ranges. Your mute and solo settings stay intact.
 
 With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
 
@@ -108,7 +108,7 @@ Keep the folder if you want to build on the sound. Copy the source and the gener
 
 ## Load and slice a sample
 
-Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. Check the destination in the browser. When a zone holds several samplers, select the module you want first. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.
+Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`. Check the destination in the browser. When a zone holds several samplers, select the module you want first. Use `/` for a filename filter and the arrows to move. **Audition** plays the chosen file with the same sampler level as a slice preview. Full files and slices use the sampler’s output stage and end fade. **Load** applies it to the indicated target. If the waveform is still loading, wait for the pending selection to finish before changing rows.
 
 Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 

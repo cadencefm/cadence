@@ -393,45 +393,6 @@ impl App {
             .show("Save Rack Preset · choose a destination".into());
     }
 
-    /// Audition a musical note or focused zone on `rack_id`.
-    /// Shared SPOT used by Sound Rack deck (`A` / Edit `A`) and Preset Browser (`A`).
-    pub(crate) fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
-        let Some((rack, voice)) = self
-            .rack(rack_id)
-            .and_then(|rack| Some((rack, rack.voice_patch()?)))
-        else {
-            return Ok(Outcome::default());
-        };
-        let zone = match voice.zones.as_slice() {
-            [zone] => zone,
-            [] => {
-                self.feedback
-                    .show(format!("{} has no zones to audition", rack.name));
-                return Ok(Outcome::default());
-            }
-            [_, _, ..] => return self.audition_focused_zone(rack_id),
-        };
-        let zone_id = zone.id;
-        let midi = match self.assets.zone_samples(rack_id, zone) {
-            state::ZoneSamples::Optional => self.doc.project().root_midi.clamp(36, 72),
-            state::ZoneSamples::Ready => zone.root_midi,
-            state::ZoneSamples::Missing => {
-                self.feedback.show(format!(
-                    "{} has no loaded sample · choose a file in the Sample Browser",
-                    rack.name
-                ));
-                return Ok(Outcome::default());
-            }
-        };
-        let preset_id = self
-            .overlays
-            .preset_browser()
-            .and_then(|pb| pb.selected_item())
-            .map(|item| item.id.clone());
-        let label = format!("{} ({})", rack.name, note_name(midi));
-        self.toggle_rack_voice_preview(rack_id, Some(zone_id), preset_id, midi, 0.88, label)
-    }
-
     /// Apply the currently highlighted preset non-destructively to the live audio engine,
     /// always branching from the untouched `original_project` snapshot so zone/module
     /// pruning during preview never leaks across previews or mutates the real document.

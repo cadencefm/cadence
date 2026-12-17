@@ -359,10 +359,11 @@ impl App {
                 let rack = self
                     .jam_rack()
                     .context("MIDI note: select a lane or Voice Rack to play")?;
+                let velocity = cadence_core::domain::Velocity::from_midi_u7(velocity);
                 let attack = RackNoteOn {
                     rack_id: rack,
                     midi: note,
-                    velocity: cadence_core::domain::Velocity::from_midi_u7(velocity).as_f32(),
+                    velocity: velocity.as_f32(),
                     sustain: true,
                     lane_id: self
                         .selected_lane()

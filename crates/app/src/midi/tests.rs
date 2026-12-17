@@ -158,6 +158,40 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
 }
 
 #[test]
+fn a_soft_midi_attack_keeps_its_velocity_in_the_recording() {
+    for playing in [false, true] {
+        let mut app = App::new_in_memory(Project::demo(), "pianissimo.json".into()).unwrap();
+        let id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .unwrap()
+            .id;
+        app.select_node(id).unwrap();
+        app.set_cursor(0);
+        app.toggle_midi_record();
+        app.apply(Action::Play { playing }).unwrap();
+        let out = app
+            .handle_midi(MidiMessage::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 1,
+            })
+            .unwrap();
+        let [LiveNoteEvent::On(attack)] = out.live_notes.as_slice() else {
+            panic!("expected a held attack")
+        };
+        let NodeBody::Notes { events, .. } = &app.node(id).unwrap().body else {
+            panic!("expected Notes")
+        };
+        let recorded = events.iter().find(|e| e.step == 0).unwrap();
+        assert_eq!(attack.velocity, 1.0 / 127.0);
+        assert_eq!(recorded.velocity.as_f32(), attack.velocity);
+    }
+}
+
+#[test]
 fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
     // Find a literal Notes node and select it.

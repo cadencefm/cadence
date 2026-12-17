@@ -486,10 +486,11 @@ fn sync_audio_runtime(
             }
             cadence_app::AuditionCommand::RackNote {
                 rack_id,
+                target,
                 midi,
                 velocity,
             } => {
-                if engine.audition_rack(*rack_id, *midi, *velocity) {
+                if engine.audition_rack(*rack_id, *target, *midi, *velocity) {
                     app.note_audition_generation(engine.audition_generation());
                 } else {
                     app.clear_failed_preview_audition();

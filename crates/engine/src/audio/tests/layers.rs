@@ -81,7 +81,7 @@ fn verify_paths(patch: RackPatch, midi: u8, velocity: f32, expected: &[u16]) {
         pool.handle_live_note_on(&ctx, key(midi, velocity), 1)
     });
     verify("cue", &|pool| {
-        pool.trigger_rack_audition(&ctx, 0, midi, velocity, 1)
+        pool.trigger_rack_audition(&ctx, 0, RackAudition::Note, midi, velocity, 1)
     });
     verify("preset", &|pool| pool.trigger_audition(&ctx, &request, 1));
 }
@@ -252,10 +252,129 @@ fn public_note_paths_preserve_the_velocity_split() {
     for audition in [true, false] {
         let rt = AudioRuntime::start_with_samples(score.clone(), vec![], true).unwrap();
         if audition {
-            assert!(rt.audition_rack(1, 60, 0.95));
+            assert!(rt.audition_rack(1, RackAudition::Note, 60, 0.95));
         } else {
             assert!(rt.live_note_on_rack(1, 60, 0.95, true, Some(1)));
         }
         wait_until(|| rt.snapshot().peak > 0.01);
+    }
+}
+
+#[test]
+fn cue_jam_and_midi_hits_excite_the_sampler_at_the_written_velocity() {
+    let mut patch = RackPatch::default_sampler();
+    patch.panel_pins.clear();
+    patch.zones = vec![RackZone::blank_sample(1, "Pulse")];
+    sampler_mut(&mut patch).path = Some("./hit.wav".into());
+    let mut sample = synthetic_sample(256, 48_000, 0.);
+    Arc::get_mut(&mut sample).unwrap().left[0] = 0.5;
+    let bank = vec![(module_sample_key(1, 1, 1), sample)];
+    for velocity in [
+        0.85,
+        1.0,
+        Velocity::from_midi_u7(1).as_f32(),
+        Velocity::from_midi_u7(96).as_f32(),
+    ] {
+        let note = NoteEvent::midi(0, 60).with_velocity(Velocity::new(velocity).unwrap());
+        let score = rack_project(16, vec![note], patch.clone())
+            .compile()
+            .unwrap();
+        let expected = render_schedule_f32(&[(0, &score)], 0, 1, bank.clone(), 48_000)
+            .unwrap()
+            .1;
+        assert!(expected[0][0] > 0.);
+        for action in [
+            KeyAction::Cue(RackAudition::Note),
+            KeyAction::Hit,
+            KeyAction::Press,
+        ] {
+            let shared = Shared::new_arc();
+            let mut engine = Engine::new(score.clone(), bank.clone(), 48_000, Arc::clone(&shared));
+            assert!(shared.push_note(action, 1, 60, velocity, None));
+            let mut frames = [[0.; 2]; 64];
+            assert_no_heap_operations(|| {
+                engine.poll_controls();
+                engine.render_block(&mut frames);
+            });
+            assert_eq!(frames[0], expected[0], "{action:?} at {velocity}");
+        }
+    }
+}
+
+#[test]
+fn inspecting_a_mono_zone_does_not_choke_or_retarget_a_held_note() {
+    let mut patch = layers(1);
+    patch.zones[0].voice.voice_mode = VoiceMode::Mono;
+    patch.zones[0].choke_group = Some(1);
+    let score = rack_project(16, vec![], patch).compile().unwrap();
+    let shared = Shared::new_arc();
+    let mut engine = Engine::new(score, Vec::new(), 48000, Arc::clone(&shared));
+    let cue = |zone| KeyAction::Cue(RackAudition::Zone(std::num::NonZeroU16::new(zone).unwrap()));
+    assert!(shared.push_note(KeyAction::Press, 1, 64, 1., None));
+    engine.poll_controls();
+    assert!(shared.push_note(cue(1), 1, 60, 0.85, None));
+    assert_no_heap_operations(|| engine.poll_controls());
+    let held = |e: &Engine| {
+        e.voices()
+            .iter()
+            .any(|v| v.active && v.live_key == Some(64) && !v.is_releasing())
+    };
+    assert!(held(&engine));
+    assert!(shared.audition_active());
+    assert!(shared.push_note(cue(2), 1, 60, 0.85, None));
+    engine.poll_controls();
+    assert!(!shared.audition_active());
+    assert!(held(&engine));
+}
+
+#[test]
+fn file_and_slice_previews_apply_the_requested_level_once() {
+    use crate::audio::runtime::build_preview_sample_zone;
+    use crate::audio::voice_pool::VoiceBlockOut;
+    use cadence_core::rack::compile_zone_graph;
+    use cadence_core::sampler::SamplePreview;
+    let mut sample = synthetic_sample(512, 48_000, 0.);
+    let data = Arc::get_mut(&mut sample).unwrap();
+    data.left[0] = 0.5;
+    data.left[256] = 0.5;
+    let score = Project::empty().compile().unwrap();
+    let bank = Vec::new();
+    let ctx = ZoneTriggerCtx {
+        project: &score,
+        samples: &bank,
+        sample_rate: 48_000.,
+        bpm: score.bpm,
+        rendered_frames: 0,
+        position: 0.,
+    };
+    let mut pool = VoicePool::new(ctx.sample_rate);
+    let mut block = VoiceBlockOut::new_boxed();
+    let full = SamplePreview::full(sample.clone());
+    let mut slice = SamplePreview::region(sample.clone(), 256, 512);
+    slice.level = 0.5;
+    for spec in [full, slice] {
+        let zone = build_preview_sample_zone(&spec);
+        let graph = compile_zone_graph(&zone).unwrap();
+        let request = AuditionRequest {
+            kind: AuditionKind::Sample {
+                sample: sample.clone(),
+                zone,
+                graph,
+            },
+            sequence: 1,
+            project_generation: 0,
+            audition_generation: 1,
+        };
+        assert_no_heap_operations(|| {
+            pool.trigger_audition(&ctx, &request, 1);
+            pool.render_block(&bank, Some(&sample), 64, 0, &mut block, None);
+        });
+        let expected = 0.5 * spec.level * std::f32::consts::FRAC_1_SQRT_2;
+        for channel in block.preview[0] {
+            assert!(
+                (channel - expected).abs() < 0.001,
+                "{channel} vs {expected}"
+            );
+        }
     }
 }

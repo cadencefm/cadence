@@ -13,6 +13,15 @@ pub struct MatchedZones {
 }
 
 impl MatchedZones {
+    fn include(&mut self, index: usize, zone: &RackZone) {
+        if index < MAX_ZONES {
+            self.slots |= 1 << index;
+            if let Some(group @ 1..=MAX_CHOKE_GROUPS) = zone.choke_group {
+                self.groups |= 1 << group;
+            }
+        }
+    }
+
     pub fn is_empty(self) -> bool {
         self.slots == 0
     }
@@ -42,7 +51,25 @@ impl MatchedZones {
     }
 }
 
+/// A keyboard note follows the patch. A focused audition inspects one
+/// zone even when its mute, solo or velocity split excludes other notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RackAudition {
+    Note,
+    Zone(std::num::NonZeroU16),
+}
+
 impl RackZone {
+    pub fn audition_note(&self, midi: u8, velocity: f32) -> (u8, f32) {
+        let key = midi.clamp(self.low_midi, self.high_midi);
+        let level = if self.matches(key, velocity) {
+            velocity
+        } else {
+            self.low_vel.midpoint(self.high_vel)
+        };
+        (key, level)
+    }
+
     fn audible(&self, any_solo: bool) -> bool {
         if any_solo {
             self.solo
@@ -69,14 +96,29 @@ impl RackPatch {
     pub fn matching_zones(&self, midi: u8, velocity: f32) -> MatchedZones {
         let mut found = MatchedZones::default();
         for (index, zone) in self.audible_zones() {
-            if index < MAX_ZONES && zone.matches(midi, velocity) {
-                found.slots |= 1 << index;
-                if let Some(group @ 1..=MAX_CHOKE_GROUPS) = zone.choke_group {
-                    found.groups |= 1 << group;
-                }
+            if zone.matches(midi, velocity) {
+                found.include(index, zone);
             }
         }
         found
+    }
+
+    /// Explicit inspection never falls back to another layer. The zone
+    /// must still contain the key and velocity selected by the caller.
+    pub fn audition_zones(&self, target: RackAudition, midi: u8, velocity: f32) -> MatchedZones {
+        match target {
+            RackAudition::Note => self.matching_zones(midi, velocity),
+            RackAudition::Zone(id) => {
+                let mut found = MatchedZones::default();
+                if let Some(index) = self.zone_index(id.get()) {
+                    if let Some(zone) = self.zones.get(index).filter(|z| z.matches(midi, velocity))
+                    {
+                        found.include(index, zone);
+                    }
+                }
+                found
+            }
+        }
     }
 
     /// Pick an actual playable note for a preset chooser. Explicit key
@@ -86,13 +128,7 @@ impl RackPatch {
             return Some((midi, velocity));
         }
         let (_, zone) = self.audible_zones().next()?;
-        let key = zone.root_midi.clamp(zone.low_midi, zone.high_midi);
-        let level = if zone.matches(key, velocity) {
-            velocity
-        } else {
-            zone.low_vel.midpoint(zone.high_vel)
-        };
-        Some((key, level))
+        Some(zone.audition_note(zone.root_midi, velocity))
     }
 }
 
