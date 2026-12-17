@@ -72,6 +72,11 @@ name = "build-iron-circuit"
 path = "examples/iron-circuit/build.rs"
 
 [[example]]
+name = "automation"
+path = "tools/automation.rs"
+test = true
+
+[[example]]
 name = "audition"
 path = "tools/audition.rs"
 
