@@ -1,6 +1,6 @@
 [book]
 title = "Cadence"
-description = "Keyboard-driven music studio with modular synthesis, sampling, studio effects, and a zero-allocation 32-bit float audio engine."
+description = "Write a phrase, turn it into linked parts, patch your instruments and perform the arrangement in Cadence."
 authors = ["Cadence Contributors"]
 language = "en"
 src = "docs"

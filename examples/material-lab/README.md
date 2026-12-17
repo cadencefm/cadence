@@ -2,7 +2,7 @@
 
 **10 bars (8 musical bars + 2-bar tail) · 136 BPM · D natural minor · ~0:18**
 
-A five-step motif plays against an independent 64-step harmony. The lead and bass share material. Two drum lanes, a placement-local ending, seeded per-note pan, delay and reverb returns, and kick-triggered ducking complete the song.
+Count four beats against the five-step tune. Each bar catches it one note further along. Now listen for the bass moving with the lead. Both follow the same 64 steps of harmony.
 
 [Project](project.json) · [Build script](build.jsonl) · [User Guide](../../docs/guide/README.md) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [CLI & Scripting](../../docs/guide/08-cli-scripting-and-live-ctl.md)
 

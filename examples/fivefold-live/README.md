@@ -2,7 +2,7 @@
 
 **60-bar arrangement and take (62 bars rendered with the release tail) · 136 BPM · D natural minor · ~1:49**
 
-*Fivefold Current* played live over its own arrangement from the computer keyboard. The song loops one section at a time. The number row moves it to the next section, and each move lands cleanly at the end of the current pass. Lane keys launch clap builds and a noise riser over the arrangement and release them again. In the breakdown, an edit to the shared 64-step harmony lands on the next bar and shifts the acid lead, stereo air layer, and rolling bass together — and its undo lands on a bar too.
+Replay the take and listen to the acid lead and stereo air layer lift together in the breakdown. The performance changes the harmony at bar 28. The rolling bass comes back at bar 33, following the same change. At bar 44 a single undo brings all three parts back to the original harmony.
 
 [The project](project.json) · [The recorded take](takes/set.take.jsonl) · [Setup keys](setup.keys.jsonl) · [Performance keys](perform.keys.jsonl) · [Compose script](compose.py)
 
@@ -70,7 +70,7 @@ Tap `t w` to toggle Follow, `t e` to loop `Seed` under the cursor and `t r t` to
 | 16 | `u3` `i1` `4` | Sixteenths clap build and noise lift for the last bar; Prism queued |
 | 17 | `uu` `ii` | Prism arrives and the build and lift are released |
 | 25 | `5` | Unfold: the breakdown exposes the 64-step harmony |
-| 28 | `set_value` (`Harmonic Current` step 33 → `+4`) | The third quarter of every harmonic cycle lifts two degrees across lead, air, and bass at once |
+| 28 | `set_value` (`Harmonic Current` step 33 → `+4`) | The lead and air layer rise two scale degrees on steps 33–56 of each cycle |
 | 33 | `6` | Current: rolling bass under the edited harmony |
 | 36, 38 | `e` Alt-m, `e` Alt-m | The stereo air layer drops out for two bars, then returns |
 | 41 | `7` | Crest: full-energy climax with clap throws |

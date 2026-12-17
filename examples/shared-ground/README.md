@@ -2,7 +2,7 @@
 
 **32 bars · 122 BPM Verse / 126 BPM Chorus · D minor verse, F major chorus · ~1:02**
 
-A flagship arrangement-space song in which shared harmony, reusable sections, context inheritance, inline transform chains, variations, and a multi-lane kit work together without manual rewiring or duplication. One progression (`Progression`) lives on the song and every melodic lane follows it. The `Chorus` switches key, harmony, tempo, and feel at once while pinning `Arp` to double-time and opening `Warm Pad`. `Pad` and `Arp` live on the Song sheet and cross straight through section boundaries, while `Kick` keeps its swung 909 pocket through the straight Chorus via a lane-level voice override and drives the sidechain duck on the `Music` bus alone.
+Listen for the lead arriving halfway through bar 8. The tune is already in the Chorus key of F major, but the tempo waits for bar 9. Select the pickup in the Score and check its [placement context](../../docs/guide/02-patterns-and-algebra.md#set-harmony-and-meter). The lead takes its harmony from the section it belongs to.
 
 [Project](project.json) · [Build script](build.jsonl) · [Arrangement Space Spec](../../docs/spec/arrangement-space.md) · [Patterns & Algebra](../../docs/guide/02-patterns-and-algebra.md) · [Quick Tour](../../docs/guide/01-quick-tour.md)
 

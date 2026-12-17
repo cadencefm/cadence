@@ -4,17 +4,11 @@ A kick and a clap can play the same drum kit. A four-bar melody can appear in ei
 
 Start with the [Quick Tour](01-quick-tour.md) to hear a song, follow a phrase through its processing and make a new part. The guide assumes you are working in the native editor. **Cmd** on macOS and **Ctrl** on other platforms are written as **Cmd/Ctrl**. A sequence such as `G` → `W` means tap one key, then the other. Letters in key labels need no Shift unless stated.
 
-## Jump to a lens
+## Play with both hands
 
-In Studio with menus closed, press one of the number keys below to change the focused lens. In Phrase Bloom the number keys set duration. In Jam they choose sections or launch slots. Press `Esc` until you return to Studio before using the lens keys.
+Point with the mouse or trackpad. Keep the other hand near `W A S D`. While a phrase plays, point at a different Mixer strip and tap `W` to mute it. Tap again to bring it back. You can keep working on the same phrase. [Try this in Material Sketch](01-quick-tour.md#edit-at-the-pointer).
 
-| `1` | `2` | `3` | `4` | `5` |
-|---|---|---|---|---|
-| Score | Material Rack | Sound Rack | Mixer | Sample |
-
-For reusable phrases and live launch slots, tap `G` → `W` to open **Bank**.
-
-To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then `1` for Compose, `2` for Sound Design, `3` for Mix or `4` for Song Map. You can also click **Palette** in the footer and search for “layout”.
+To sketch a tune without a MIDI controller, try [Phrase Bloom](02-patterns-and-algebra.md#write-a-phrase-by-ear). Your fingers choose how far the melody moves from its last note. Press `Esc` to leave Bloom and drag any note you want to change. [Why Cadence?](../why-cadence.md) tells the story behind that hand position.
 
 ## Three views of one part
 
@@ -27,6 +21,18 @@ To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then 
 A **placement** schedules the output of a composition graph. A **lane** sends that output to a Voice Rack. Several lanes can share a rack, and several placements can share material. This is why editing one note can change many passages, while moving one placement can leave them all intact.
 
 A **lens** is an editor or monitor in a tile. Keep the Score visible, pin a Material Rack to a phrase you want to compare, and let a second tile follow your selection. Pinning only changes what the lens shows. Check the **edit scope** to see which passages a change will affect.
+
+## Jump to a lens
+
+In Studio with menus closed, press one of the number keys below to change the focused lens. In Phrase Bloom the number keys set duration. In Jam they choose sections or launch slots. Press `Esc` until you return to Studio before using the lens keys.
+
+| `1` | `2` | `3` | `4` | `5` |
+|---|---|---|---|---|
+| Score | Material Rack | Sound Rack | Mixer | Sample |
+
+For reusable phrases and live launch slots, tap `G` → `W` to open **Bank**.
+
+To arrange several lenses at once, tap `Z` → `D` for **Layout Presets**, then `1` for Compose, `2` for Sound Design, `3` for Mix or `4` for Song Map. You can also click **Palette** in the footer and search for “layout”.
 
 ## Choose a task
 
@@ -56,6 +62,7 @@ From a source checkout, open a project under `examples/` using File Hub or the `
 | **Shared Ground** · `shared-ground/project.json` | Reused verses and choruses with pickups and different local edits. |
 | **Iron Circuit** · `iron-circuit/project.json` | Drum zones, acid filtering, nested buses and rhythmic effects. |
 | **Glass Cathedral** · `glass-cathedral/project.json` | Unequal periods, Euclidean rhythms and seeded curves. |
+| **Drum Machines** · `drum-machines/project.json` | Three synthesized drum kits trading grooves, then playing together. |
 | **Fivefold Live** · `fivefold-live/project.json` | A live set with a recorded take you can render again. |
 | **Signal Garden** · `material-lab/project.json` | A compact composition you can rebuild from a script. |
 | **Midnight Pulse** · `midnight-pulse/project.json` | Song harmony and feel across recurring sections. |

@@ -3,7 +3,7 @@ name = "cadence-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GPU-accelerated keyboard-driven frontend for Cadence (wgpu + Slug)"
+description = "GPU frontend for Cadence with direct manipulation and contextual shortcuts (wgpu + Slug)"
 
 [dependencies]
 anyhow.workspace = true

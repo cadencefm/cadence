@@ -2,15 +2,13 @@
 
 **Write a phrase, turn it into several parts and play those parts together.**
 
-Cadence keeps the connections between notes, rhythms, automation and instruments editable. Pick a phrase on the Score, follow it through the Material Rack, then open the Sound Rack to change the instrument. Pin a view to compare two passages while the song plays.
-
-**[Play Meridian in the interactive score](spec/arrangement-space-figure.html)**. Hear one chord feed two instruments, a melody arrive early and a live launch take over for three bars. Pause to trace any part back to its sources.
-
-**[Make your own 909 kit](guide/03-instruments-and-assets.md#make-your-own-909-kit)**. Change the kick's decay in the factory source. Hear your edit through a live synth and a sampler playing the same groove.
+[Play Meridian in the interactive score](spec/arrangement-space-figure.html). Listen for a pad holding a chord while an arpeggio picks out the notes. Pause at bar five and follow either part back to the chord they share. At bar eleven, a live performance takes the lead up an octave.
 
 ![Afterglow in Score, Material Rack and Output](screenshots/01-arrange.png)
 
----
+In the editor, pick a phrase on the **Score**. Follow the notes through the **Material Rack** to see how the phrase was made. Open the **Sound Rack** to patch the instrument playing it. Keep both racks on screen and change either as you listen.
+
+One hand points, the other stays near `W A S D`. [Try it in the Quick Tour](guide/01-quick-tour.md) or read [why Cadence works this way](why-cadence.md).
 
 ## Quick Start
 
@@ -26,55 +24,20 @@ git lfs pull
 cargo run --release
 ```
 
-This opens **Material Sketch**, a self-contained song. Press `Space` to hear it. Follow the [Quick Tour](guide/01-quick-tour.md) to trace the lead instrument and try the Lead lane’s two launch slots in Bank (`G` → `W`). Use `cargo run --release -- --silent` to explore without an audio device.
+This opens **Material Sketch**. Press `Space`. The melody you hear at the start comes back at bar five, moving with the harmony. [Change one note in both passages](guide/01-quick-tour.md#change-both-phrases). Use `cargo run --release -- --silent` to explore without an audio device.
 
 ### Choose another starting point
 
-Run one of these commands from the repository root. The screenshot above shows **Afterglow**.
+To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/demo/project.json`. To start a [new groove](guide/01-quick-tour.md#make-a-groove), run `cargo run --release -- --empty`. The [song guide](guide/#songs-worth-exploring) lists more projects to open in File Hub.
 
-```sh
-# Afterglow
-cargo run --release -- --project examples/demo/project.json
+## Try an idea
 
-# 32-bar arrangement-space showcase ("Shared Ground")
-cargo run --release -- --project examples/shared-ground/project.json
+- [Write a melody by ear](guide/02-patterns-and-algebra.md#write-a-phrase-by-ear). Enter five notes with Phrase Bloom and turn them into a pickup.
+- [Make your own 909 kit](guide/03-instruments-and-assets.md#make-your-own-909-kit). Shorten the kick until there’s room for the bass. Compare the live synth and sampler playing the same groove.
+- [Solo the drums with their echo](guide/04-mixing-fx-and-routing.md#solo-a-group-with-one-effect). Add the Echo return to a drum solo, then leave just the repeats.
+- [Move a filter accent with a phrase](guide/05-macros-and-modulation.md#choose-what-the-control-follows). Decide which changes belong to the notes and which belong to the bar.
+- [Keep the live lead in Meridian](guide/07-performing-and-takes.md#keep-the-live-lead-in-meridian). Bring three bars of the performance back into the written song.
 
-# 32-bar harmonic minor groove showcase ("Midnight Pulse")
-cargo run --release -- --project examples/midnight-pulse/project.json
+## Go further
 
-# 48-bar Acid Electro & hardware groovebox showcase ("Iron Circuit")
-cargo run --release -- --project examples/iron-circuit/project.json
-
-# 32-bar generative ambient / IDM showcase ("Glass Cathedral")
-cargo run --release -- --project examples/glass-cathedral/project.json
-
-# Performance set & replayable take ("Fivefold Live")
-cargo run --release -- --project examples/fivefold-live/project.json
-
-# Start from a blank canvas
-cargo run --release -- --empty
-```
-
----
-
-## Core Capabilities
-
-- **Two-Axis Material Rack & Sound Rack Lenses:** Freely tiled, dockable, pinnable Lenses (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) pairing direct pointer manipulation with stationary left-hand verbs, dwell-free capsule radials (`Right-Click` / `Q`/`G`/`T`/`V`/`Z`), `Trace step` provenance, Score `Compare`, opt-in `Phrase Bloom`, zero-modal creation, and the Action Palette (`` ` `` / `Cmd+K`).
-- **Unified Rack-as-Channel Architecture:** Every instrument, bus, return, and Master is a modular `Rack` terminating in an `Out` console strip — combining 11 voice modules, 8 zero-alloc studio FX processors, bipolar attenuverter cables with `z-1` feedback, multi-zone drum kits with choke groups, and chained PDC in one unified graph.
-- **Arrangement Space, Retained Node Algebra & Mixed Meters:** Addressable `Node`s (5 source generators, live `Variation`s, and 18 composable `TransformOp`s with inline unnamed chains), layered sheets (`Song → Section → Instance → Live`), fractional sub-step timing (`offset ∈ [0.0, 1.0)`), and song/per-section `Time Signature` with proportional `BarMap` bar rulers and compound `/8` beat grouping.
-- **32-Bit Float Headroom, Live Performance & Capture:** Unclipped 32-bit float audio with `+6 dB` fader headroom, quantized lane launching (`Bank` & `Jam`), staging, armed crash-safe `.take.jsonl` journals, 24-bit WAV audio recording directly into samplers, undoable offline WAV edits, and 1-key MIDI Learn (`M`) with bi-directional controller feedback.
-- **Scripting and remote control.** Render WAVs and stems (`--render`, `--stems`), build a sample kit (`--render-kit`), or import a ReBirth `.rbs` song (`--import`). Control a live session over a local Unix socket using [`cadence ctl` or `cadence mcp`](guide/08-cli-scripting-and-live-ctl.md).
-
----
-
-## Explore the Documentation
-
-- **[Architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md)** — Flagship system baseline: 6 orthogonal systems, crate firewalls, subsystem boundaries, and compiler-enforced Rust contracts.
-- **[Arrangement Space](spec/arrangement-space.md)** — How the [Material Rack and Sound Rack](spec/arrangement-space.md#material-rack-and-sound-rack) meet on the Score, how sections repeat and where edits take effect.
-- **[Material & Timing Spec](spec/material-and-timing.md)** — Pure domain model, authoritative bounds, mixed-meter `BarMap`, single-clock timeline, and 5-tier parameter precedence.
-- **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, Unified Rack-as-Channel engine, 8 studio processors, PDC, and real-time audio invariants.
-- **[Lenses & Interaction Spec](spec/lenses-and-interaction.md)** — Modeless Studio + Jam, BSP tiled Lenses, pointer/HitMap contract, dwell-free radials, Phrase Bloom, and composable overlays.
-- **[Design System](spec/design-system.md)** — Visual language, quiet-structure hierarchy, `Slug` GPU text, `ui_scale` contract, widget anatomy, and `&Theme` token discipline.
-- **[Protocols & Persistence Spec](spec/protocols.md)** — Edge disk codecs, `--script` / `--stdio` / `--ctl` / `cadence mcp` wire interfaces, takes, presets, bundles, and `.rbs` import.
-- **[Verification & Testing](verification.md)** — Automated verification gates and contract test pyramid.
-- **[User Guide](guide/)** — End-user chapters covering workflows, sound design, mixing, MIDI, takes, and CLI scripting.
+The [User Guide](guide/) covers the editor, MIDI, recording, export and [remote control](guide/08-cli-scripting-and-live-ctl.md). The [architecture](https://github.com/cadencefm/cadence/blob/main/ARCHITECTURE.md), [specifications](spec/arrangement-space.md) and [verification guide](verification.md) describe how to build and test the instrument.
