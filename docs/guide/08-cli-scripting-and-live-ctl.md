@@ -11,7 +11,7 @@ cadence --version
 cadence --help
 ```
 
-Cadence 0.3.2 reads native project schema 3. The same identifier applies to a bundle’s `project.json`, a recovery snapshot and projects embedded in a take. The take envelope has its own version, 1. If a file reports an unsupported version, keep the original and open it with the matching build. Editing the version number alone cannot change the document’s structure.
+Cadence 0.3.3 reads native project schema 3. The same identifier applies to a bundle’s `project.json`, a recovery snapshot and projects embedded in a take. The take envelope has its own version, 1. If a file reports an unsupported version, keep the original and open it with the matching build. Editing the version number alone cannot change the document’s structure.
 
 ## Check a project
 
