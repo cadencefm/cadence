@@ -1,4 +1,5 @@
 [alias]
+capacity = "test --release --locked -p cadence-engine --no-default-features --lib audio::capacity::report -- --exact --ignored --nocapture"
 gestures = "test -p cadence-gui --test pointer_hit_dispatch"
 
 [env]
