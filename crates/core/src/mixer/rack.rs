@@ -8,7 +8,7 @@ use super::{
 use crate::filter_patterns::FilterGrooveCatalog;
 use crate::params::InstrumentParam;
 use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
-use crate::score::{automation_at, AutomationStep};
+use crate::score::automation::{Clock, Contour, Motion, Timeline};
 use anyhow::{bail, ensure, Context, Result};
 use std::fmt;
 
@@ -781,20 +781,43 @@ impl CompiledMixerTarget {
     }
 }
 
-/// One independently resolved interval per score slot.
+/// Prepared motion on the score clock, including a rotated live ring.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MixerAutomation {
     pub target: CompiledMixerTarget,
-    pub(super) steps: Box<[AutomationStep]>,
+    pub(super) steps: Timeline<Motion>,
 }
 
 impl MixerAutomation {
-    pub fn new(target: CompiledMixerTarget, steps: Box<[AutomationStep]>) -> Self {
+    /// Construct a single normalized contour repeating over the score.
+    pub fn periodic(
+        target: CompiledMixerTarget,
+        period: u32,
+        mode: crate::params::ValueMode,
+        points: Box<[crate::material::ValuePoint]>,
+    ) -> Result<Self> {
+        crate::material::validate::validate_points(
+            period,
+            mode,
+            crate::material::ValueUnit::Normalized,
+            &points,
+        )?;
+        let contour = Contour::new(period, mode, points);
+        Ok(Self::new(
+            target,
+            Timeline::constant(
+                period as usize,
+                Motion::curve(contour.into(), Clock::UNIT, None),
+            ),
+        ))
+    }
+
+    pub(crate) fn new(target: CompiledMixerTarget, steps: Timeline<Motion>) -> Self {
         Self { target, steps }
     }
 
     #[inline]
     pub fn evaluate(&self, position: f64) -> f32 {
-        automation_at(&self.steps, position).map_or(0.0, |(step, f)| step.sample(f))
+        self.steps.sample(position)
     }
 }

@@ -185,7 +185,7 @@ pub fn validate_mixer_automations(
             "Duplicate mixer automation target"
         );
         ensure!(
-            lane.steps.len() == song_steps as usize && !lane.steps.is_empty(),
+            lane.steps.len() == song_steps as usize && lane.steps.iter().next().is_some(),
             "Mixer automation must cover the score"
         );
         ensure!(

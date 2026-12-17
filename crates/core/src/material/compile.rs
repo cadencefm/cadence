@@ -1,6 +1,7 @@
 //! Project-to-`ScoreWindow` compilation, unified Sound/Score parameter & Macro resolution,
 //! per-note Control lock resolution, tempo maps, and Filter envelope patterns.
 
+use super::eval::automation::{Curves, Signal};
 use super::{
     ContextMode, EvalContext, EventOrigin, Id, Inheritance, InstanceAt, Lane, LiveFlags,
     MacroControl, NodeBody, NodeType, NodeValue, Placement, Project, TransformOp, ValueUnit,
@@ -16,9 +17,8 @@ use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
     ValueMode,
 };
-use crate::score::{
-    AutomationStep, FrameStep, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow,
-};
+use crate::score::automation::{Motion, Timeline};
+use crate::score::{FrameStep, ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -1356,15 +1356,13 @@ fn write_sound_automation_into<'a>(
 
     // Only an active direct driver owns gain scale. Other slots retain
     // unity scale and a live fader edit there still belongs to the trim.
+    let mut curves = Curves::new(&slots, &unique_projects);
     for rack in direct_gain_racks {
         let addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
-        let steps = slots
-            .iter()
-            .map(|&(song, step, live)| song.reading(step, live).gain_scale(addr))
-            .collect::<Result<_>>()?;
+        let steps = curves.controls(addr, |reading| reading.gain_scale(addr))?;
         upsert_mixer_automation(
             &mut mixer.automations,
             MixerAutomation::new(CompiledMixerTarget::OutGainScale { rack }, steps),
@@ -1374,10 +1372,7 @@ fn write_sound_automation_into<'a>(
     for addr in sound_targets {
         if let Some((rack, target)) = addr.as_voice().filter(|(_, param)| param.is_frame_based()) {
             if let Some(index) = racks.iter().position(|r| r.rack.id == rack) {
-                let steps = slots
-                    .iter()
-                    .map(|&(song, step, live)| song.reading(step, live).marker(addr))
-                    .collect::<Result<_>>()?;
+                let steps = curves.markers(addr)?;
                 mod_lanes.set_frame_lane(ModLane {
                     rack_idx: index as u8,
                     target,
@@ -1386,18 +1381,15 @@ fn write_sound_automation_into<'a>(
             }
             continue;
         }
-        let steps: Box<[_]> = slots
-            .iter()
-            .map(|&(song, step, live)| {
-                if let Some(value) = song.reading(step, live).control(addr)? {
-                    return Ok(value);
-                }
-                Ok(statics
-                    .reading(step, live)
-                    .control(addr)?
-                    .unwrap_or(AutomationStep::hold(0.0)))
-            })
-            .collect::<Result<_>>()?;
+        let steps = curves.controls(addr, |reading| {
+            if let Some(value) = reading.control(addr)? {
+                return Ok(value);
+            }
+            Ok(reading
+                .fallback(statics)
+                .control(addr)?
+                .unwrap_or(Signal::Fixed(0.)))
+        })?;
         if let Some((rack_id, param)) = addr.as_voice() {
             if param.is_automatable() {
                 if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
@@ -1433,13 +1425,7 @@ fn write_sound_automation_into<'a>(
                 rack: rack @ RackRef::Rack(_),
                 target,
             } => {
-                upsert_rack_send(
-                    racks,
-                    rack,
-                    target,
-                    steps.first().map_or(0.0, |step| step.start()),
-                    false,
-                );
+                upsert_rack_send(racks, rack, target, steps.sample(0.), false);
                 MixerParamTarget::Send { rack, target }
             }
             ParamRef::Send {
@@ -1550,9 +1536,10 @@ fn apply_static_macros(
                             mod_lanes.set_frame_lane(ModLane {
                                 rack_idx: rack_idx as u8,
                                 target: param,
-                                steps: Box::new([FrameStep::Normalized(AutomationStep::hold(
-                                    norm.clamp(0.0, 1.0),
-                                ))]),
+                                steps: Timeline::constant(
+                                    1,
+                                    FrameStep::Normalized(Motion::fixed(norm.clamp(0., 1.))),
+                                ),
                             });
                         }
                     }

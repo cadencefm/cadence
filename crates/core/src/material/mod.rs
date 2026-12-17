@@ -15,7 +15,7 @@ mod set;
 mod sheets;
 mod trace;
 mod types;
-mod validate;
+pub(crate) mod validate;
 
 #[cfg(test)]
 mod tests;
