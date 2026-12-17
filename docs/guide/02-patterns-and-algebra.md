@@ -2,7 +2,36 @@
 
 [Quick Tour](01-quick-tour.md) · [Sound Rack and samples](03-instruments-and-assets.md)
 
-Open [Afterglow](01-quick-tour.md#listen-to-one-part), choose **Compose** with `Z` → `D` → `1` and look at bar 5. Select **Arp Shimmer** on the Arp lane. **Chord Cell** supplies the notes, **Harmony** shifts them, **Sparkle Arp** plays them in sequence and **Arp Accent** shapes their velocity. The instrument is **Glass Arp**. You can change each part of this chain independently.
+## Write a phrase by ear
+
+Try singing a short line. Does the next note repeat, step down or leap up? **Phrase Bloom** lets you enter those moves with one hand. If you’ve already written the [five-note run](01-quick-tour.md#make-a-groove), [try reversing it](#turn-the-run-into-a-pickup).
+
+Start with a [blank song](01-quick-tour.md#make-a-groove) in 4/4. Choose **Compose** (`Z` → `D` → `1`), click **+ Lane** and double-click the first bar of the lane. Press `2` to focus the Material Rack. On the empty Notes stage, press `C` or click **Bloom**.
+
+1. Tap `1` for sixteenth notes. Tap `A` for the starting pitch, then `R` to jump up a fifth.
+2. Tap `D` to skip down a third. Tap `R` for another fifth up, then `W` to take the last step up. In the default minor scale the line lands an octave above its starting note.
+3. Press `Esc`. Play from the start with `Home` then `Space`. Leave the rest of the bar empty for now.
+
+| Move from the last pitch | Step | Skip | Fifth | Octave |
+|---|---|---|---|---|
+| Up | `W` | `E` | `R` | `T` |
+| Down | `S` | `D` | `F` | `G` |
+
+In Bloom, `A` repeats a pitch and `X` leaves a rest. `1` through `4` choose duration, `.` toggles dotted duration and `Z` cycles voicings. Leave Bloom with `Esc` before using these keys for Studio commands.
+
+## Turn the run into a pickup
+
+What happens if you reverse a phrase that’s mostly silence?
+
+1. Select the phrase you just made. The notes and rests fill one bar even if you extended the placement across several bars. In the Material Rack, choose **Source**, click **+ Stage** and choose **Reverse**. Play from the start again.
+2. Let the silence go by. The high note now comes in on step 12 and the line ends on the low note just before the next downbeat. Reverse reads all 16 steps backwards, including the 11 empty ones.
+3. Click **Active** in the Reverse panel to bypass it. Play from the start to hear the original entrance. Click **Bypassed** to bring back the pickup. The Notes stage still holds the five notes you played.
+
+Try dragging one of the original notes up or down in the Notes stage. Select Reverse again and find the same change at the opposite end of the bar. You can keep shaping the melody while you listen to it backwards.
+
+## Follow a chord into an arpeggio
+
+Save your sketch before you switch songs. Open [Afterglow](01-quick-tour.md#listen-to-one-part), choose **Compose** with `Z` → `D` → `1` and look at bar 5. Select **Arp Shimmer** on the Arp lane. **Chord Cell** supplies the notes, **Harmony** shifts them, **Sparkle Arp** plays them in sequence and **Arp Accent** shapes their velocity. The instrument is **Glass Arp**. You can change each part of this chain independently.
 
 ## Read a placement
 
@@ -88,7 +117,6 @@ Select a Notes source. Zoom in until the note body and its resize handle are dis
 ![A Material Rack showing note positions and sub-step timing](../screenshots/08-pattern-substeps.png)
 
 - **Notes.** Double-click an empty cell to add a note or an existing note body to remove it. Drag the body to change time and pitch, or the gate handle to change length. Adjust the velocity marks below. Use `Q` on a note for detailed operations, including timing, condition and quantization. Snap starts, gates or both according to the passage. A fractional offset can put several hits inside a single sixteenth-note step.
-- **Phrase Bloom.** On editable Notes, use the Bloom control or press `C`. `W E R T` move up by step, skip, fifth and octave. `S D F G` move down. `A` repeats, `X` rests, `1` through `4` choose duration, `.` toggles dotted duration and `Z` cycles voicings. Press `Esc` to leave the halo before using those keys as studio commands again.
 - **Rhythm.** Toggle hits on the step grid. Feed the result into a Mask or use it to trigger Notes From Values.
 - **Values.** Double-click the canvas to add a breakpoint. Drag a point vertically to change its value or select it and press `Enter` for exact entry. Use `V` to choose interpolation. Hold sustains each point until the next one. Ramp interpolates between points. Use **Degrees** for scale movement and **Normalized** for velocity, gates, controls or modulation. Follow a consumer to see where the curve is applied. Speed up a curve and watch its peaks move between steps. The playhead follows the value at that instant. Dense repeats show a band from the lowest to the highest value when the full range is known.
 - **Generators.** Use `Cmd/Ctrl+N` to create **Seeded values** or **Euclidean**. Seeded values repeat a deterministic pattern between bounds. Euclidean spreads a chosen number of pulses across a period. Rotation shifts the accents.

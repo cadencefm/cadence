@@ -1,6 +1,7 @@
 # Summary
 
 [Cadence](index.md)
+[Why Cadence?](why-cadence.md)
 
 # User Guide
 

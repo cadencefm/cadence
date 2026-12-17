@@ -1,8 +1,8 @@
-# Glass Cathedral — Generative Ambient / IDM Showcase
+# Glass Cathedral — Generative Ambient / IDM
 
 **32 bars · 108 BPM · D Dorian · ~1:11**
 
-*Glass Cathedral* highlights Cadence's contemplative, polymetric generative side — built from 100% pure synthesis, retained node algebra, playable ambient Macros (`M1..M4`), automated spatial `Send` swells, and lush native DSP (`Chorus`, polymetric 5/16 `Delay`, 5.8s `Reverb`, surgical `Eq`, and a 4-stage studio mastering chain).
+At bar 5 the marimba slips in over a held cello note. Try counting where its accents fall as the seven-step and eleven-step cycles drift past each other. When the bells join in, open Macros (`G` → `E` → `1`) and turn **Glass Shimmer** to brighten both sounds together.
 
 ## Play & Inspect
 
@@ -27,7 +27,7 @@ In Studio, try the following.
 - Press **Space** to play, or jump with **Alt+1** for Nave, **Alt+2** for Refraction, **Alt+3** for Resonance and **Alt+4** for Stillness.
 - Press **`g e 1`** for Macros. Ride **Glass Shimmer**, **Echo Orbit** and **Cello Depth** while **Vault Bloom** follows its 32-bar curve.
 - Open Graph with **`g e 2`** and choose Signal with **`v w`**. Trace the Glass and Chimes EQs, Tap delay, Cathedral reverb and four-stage Master chain.
-- Press **Ctrl+K**, type **Cathedral Bells** and press **Enter** to inspect the chimes in Material Rack.
+- Press **Cmd/Ctrl+K**, type **Cathedral Bells** and press **Enter** to inspect the chimes in Material Rack.
 
 ## Musical Structure (4 Sections × 8 Bars)
 

@@ -1,8 +1,8 @@
-# Iron Circuit — Acid Electro & Hardware Groovebox Showcase
+# Iron Circuit — Acid Electro
 
 **48 bars · 132 BPM · A natural minor · 1:27 full hardware-groovebox arrangement**
 
-*Iron Circuit* is Cadence's Acid Electro flagship showcase — channeling Drexciya, Aphex Twin's *Analord*, and Underground Resistance through dual sampled `TR-808` + `TR-909` `Rack` kits, a filtered Detroit chord `Sampler` Rack, native `AcidLowPass` 303 squelch, West-Coast wavefolded electro bass, nested `Group → Group` bus routing, all 8 native effects, and all 8 assignable Project Macros.
+Listen for the 303 slipping in under the bass at bar 13. By bar 17 it’s out in front. Open Macros (`G` → `E` → `1`) and watch **Acid Squelch**. Follow its bindings to hear how filter cutoff, resonance, envelope and drive shape a single gesture.
 
 ![Iron Circuit Interactive 6-Column Signal Graph](../../docs/screenshots/02-signal-graph.png)
 
@@ -43,7 +43,7 @@ In Studio, try the following.
 | **5. Voltage Drop** | 33–40 | `⌥5` | Stripped hypnotic breakdown: tuned 808 congas & cowbell, blooming `FilterEnv` pad, 303 riser & 909 snare roll |
 | **6. Surge & Out** | 41–48 | `⌥6` | Explosive final groove return → bar-47 impact chord → clean dub/room decay |
 
-## Modern Cadence Capabilities Showcased
+## Inside the patch
 
 - **Unified Modular `Rack` Architecture Across All Roles (7 instruments, 29 MIT repo-relative samples):**
   - **Dual Multi-Zone Kit `Rack`s:** `TR-808` (16 zones, `../../factory-samples/tr-808/`) and `TR-909` (11 zones, `../../factory-samples/tr-909/`) with choke groups, equal-power zone panning, curated `panel_pins` powering per-note `TransformOp::Control` locks (`LC Pan`, `HC Pan`, `CP Cutoff`, `OH Pan`), and continuous `909 OH` cutoff modulation.

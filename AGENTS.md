@@ -12,6 +12,8 @@
 
 Report regression testing and quality assessment separately. Use byte-identical checks for deterministic outputs that must stay fixed. Judge improvements against the musical target in context. When a change sounds better, explain why, recalibrate affected sounds and regenerate their references. See [verification](docs/verification.md#regression-testing-and-quality-assessment).
 
+For musician-facing docs, follow [Writing documentation](CONTRIBUTING.md#writing-documentation). **Teach the musical possibility first, the gesture second, and the mechanism when understanding it gives the musician more power.** Try the steps from the reader’s starting state and verify the result you promise.
+
 When starting or resuming work, trace one likely change from the caller to the owner. If getting it right depends on remembering a warning, change the interface so the mistake cannot compile or write a behavioral test that catches it.
 
 For changes a musician can see, hear or use, exercise the [musical task](ARCHITECTURE.md#musical-intent) during playback. Preserve what works well. Correct broken expectations and improve a design where the musical task demonstrates a benefit. For input changes, try the next gesture too, with the pointer hand still on the instrument and the other hand near WASD.

@@ -48,7 +48,7 @@ default-run = "cadence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A keyboard-driven live music workstation"
+description = "A music workstation for linked phrases, modular synthesis and live performance"
 
 [[bin]]
 name = "cadence"

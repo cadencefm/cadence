@@ -53,4 +53,13 @@ Keep [docs/verification.md](docs/verification.md) aligned with the automated tes
 
 - **[Factory verification and listening](docs/verification.md#factory-content-and-repeatability).** Run `cargo run --release --example factory -- check` to verify the library and `cargo run --release --example audition -- --output tmp/listening` to render editable comparisons in a new directory. Review deliberate changes by ear and include the regenerated outputs in the same PR.
 - **Reproducible showcases & kits:** Showcase tracks are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-demo -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
-- **Writing documentation.** Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.
+
+### Writing documentation
+
+**Teach the musical possibility first, the gesture second, and the mechanism when understanding it gives the musician more power.**
+
+For example, try opening a filter on the accents of a phrase. Move the phrase two bars later. Should the accents follow it? [Modulation and live values](docs/guide/05-macros-and-modulation.md#choose-what-the-control-follows) shows how that answer determines where to put the control.
+
+Give the reader a starting song or an empty lane, a short action to try during playback and something specific to listen or look for. Check the next gesture and how to get back. Link to the detailed reference once the reader has a reason to use it.
+
+Describe the shipped workflow in the [guide](docs/guide/README.md), the target contracts in the [architecture](ARCHITECTURE.md) and [specifications](docs/spec/lenses-and-interaction.md), and outstanding work in [GitHub Issues](https://github.com/cadencefm/cadence/issues). Build the site with `mdbook build` and check links in the rendered pages as well as the Markdown sources.

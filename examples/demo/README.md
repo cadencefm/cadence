@@ -1,8 +1,8 @@
-# Afterglow — Flagship Modern EDM Showcase
+# Afterglow — Modern EDM
 
 **64 bars · 128 BPM · F natural minor · 2:00 full arrangement**
 
-*Afterglow* is Cadence's flagship demo composition — showing how small, clean musical cells compose through retained node algebra, reusable sections (`Build ×2`, `Drop ×2` with instance overrides and pinned section values), folded multi-lane kits on a 100% MIT `Rack` drum kit with per-note `Control` locks, a dedicated automated `FX Sweep` riser/downlifter lane, 6 playable & automated Project Macros, 5 lane-triggered sidechain ducks, and 20 studio bus & mastering FX into a punchy, club-ready modern melodic EDM track.
+Listen to the Lead at bar 9, then again in the first Drop at bar 25. Half the hook seems to disappear in the earlier passage. [Trace the missing notes](../../docs/guide/02-patterns-and-algebra.md#trace-a-missing-note) to find what’s holding them back. Both passages draw on the same melody.
 
 ![Afterglow Arrange View](../../docs/screenshots/01-arrange.png)
 
@@ -34,7 +34,7 @@ In Studio, try the following.
 - Press **`4`** to inspect Mixer levels, sidechain ducks and gain reduction. Use **`g e 2`** then **`v w`** for Signal Graph.
 - Press **`g w`** for Bank and **`z z`** to maximize the tile. Try launching `Drop Stabs`, `Arp 32nd Lift` or `Hook Climax` over the song.
 - Enter Jam with **`g e w`**. Press **`q`** for the Lead lane, then **Esc** to close that layer and **Esc** again to return to Studio.
-- Press **Ctrl+K**, type **Bell Shimmer** and press **Enter** to inspect the bell counter-melody in Material Rack.
+- Press **Cmd/Ctrl+K**, type **Bell Shimmer** and press **Enter** to inspect the bell counter-melody in Material Rack.
 
 ## Musical Structure (6 Reusable Sections · 8 Instances × 8 Bars)
 

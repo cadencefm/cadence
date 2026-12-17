@@ -2,7 +2,7 @@
 
 **32 bars · 126 / 128 / 130 / 126 BPM · 4 pure-synthesis drum sections · ~1:00**
 
-A 100% pure-synthesis multi-kit drum machine showcase loading `TR-909 Synth`, `TR-808 Synth`, and `EDM Kit Synth` across six shared-instrument lanes, four reusable conductor sections, eleven Launch Bank clips, and a studio `Drums` group bus with stereo `Room` (Reverb) and `Echo` (Delay) returns into a Master `Limiter`. Zero audio sample files are loaded — every kick, snare, clap, rimshot, tom, conga, cowbell, clave, maraca, hi-hat, ride, and crash cymbal is synthesized live in real time by Cadence's modular Rack DSP.
+Listen for the toms turning the beat around at the end of bar 8. The groove switches from a steady 909 kick to a syncopated 808. By bar 25 you can hear the 808 low end, 909 cymbals and EDM kit backbeat together. Open each Sound Rack to see how the kit makes those sounds from scratch.
 
 [Project](project.json) · [Build script](build.jsonl) · [Arrangement Space Spec](../../docs/spec/arrangement-space.md) · [Sound Rack guide](../../docs/guide/03-instruments-and-assets.md)
 
