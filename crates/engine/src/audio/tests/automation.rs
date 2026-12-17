@@ -16,7 +16,7 @@ fn play(
     shared.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), RATE, Arc::clone(&shared));
     let mut audio = vec![[0.; 2]; frames];
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         for chunk in audio.chunks_mut(size) {
             engine.render_block(chunk);
         }
@@ -400,7 +400,7 @@ fn releasing_a_live_ride_rejoins_the_running_curve_and_reset_clears_the_handoff(
         shared.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(written.clone(), Vec::new(), RATE, Arc::clone(&shared));
         let render = |engine: &mut Engine, out: &mut [[f32; 2]]| {
-            crate::mix_engine::tests::assert_no_heap_operations(|| {
+            crate::test_heap::assert_no_heap_operations(|| {
                 engine.poll_controls();
                 for chunk in out.chunks_mut(size) {
                     engine.render_block(chunk);

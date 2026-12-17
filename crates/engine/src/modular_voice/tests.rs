@@ -1,5 +1,5 @@
 use super::*;
-use crate::mix_engine::tests::assert_no_heap_operations;
+use crate::test_heap::assert_no_heap_operations;
 use cadence_core::dsp::{
     acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, VOICE_GUARD_CEILING,
     VOICE_GUARD_KNEE,

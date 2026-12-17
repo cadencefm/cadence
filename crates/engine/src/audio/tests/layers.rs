@@ -1,7 +1,7 @@
 use super::*;
 use crate::audio::shared::{AuditionKind, AuditionRequest};
 use crate::audio::voice_pool::{LiveNote, VoicePool, ZoneTriggerCtx};
-use crate::mix_engine::tests::assert_no_heap_operations;
+use crate::test_heap::assert_no_heap_operations;
 use cadence_core::rack::MAX_ZONES;
 
 fn layers(count: usize) -> RackPatch {

@@ -503,7 +503,9 @@ name = "cadence-engine"
 version = "0.3.4"
 dependencies = [
  "anyhow",
+ "cadence-app",
  "cadence-core",
+ "cadence-formats",
  "cpal",
  "hound",
  "midir",

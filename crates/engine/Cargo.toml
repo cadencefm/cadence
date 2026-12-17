@@ -17,3 +17,7 @@ cpal = { workspace = true, optional = true }
 hound.workspace = true
 midir = { workspace = true, optional = true }
 tempfile.workspace = true
+
+[dev-dependencies]
+cadence-app.workspace = true
+cadence-formats.workspace = true

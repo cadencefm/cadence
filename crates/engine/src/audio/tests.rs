@@ -1276,7 +1276,7 @@ fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations(
     let mut engine = Engine::new(score, bank, rate, shared);
     let mut peaks = [0.0f32; 3];
     let mut windows = [None; 3];
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         for hit in 0..3 {
             // Four sixteenth notes at 120 BPM.
             for i in 0..rate / 2 {
@@ -2107,7 +2107,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
     // Five consecutive overruns MUST trip the circuit breaker with click-free fade-out to exact 0.0.
     // Run the tripping and fast-path blocks under strict zero-heap-allocation checking.
     let mut max_fade_step = 0.0_f32;
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         for _ in 0..5 {
             render_output_slice_with_elapsed(
                 &mut engine,
@@ -2476,7 +2476,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         let mut engine = Engine::new(score.clone(), bank, sr, Arc::clone(&shared));
 
         let mut peak = 0.0_f32;
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             for _ in 0..4_096 {
                 let frame = engine.next_frame();
                 assert!(
@@ -2537,7 +2537,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
         peak_before = peak_before.max(f[0].abs());
     }
     let mut peak_after = 0.0_f32;
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         for _ in 0..256 {
             let f = voice.next_frame(&bank_b, None);
             assert!(f[0].is_finite() && f[1].is_finite());
@@ -3592,7 +3592,7 @@ fn mono_portamento_glides_across_detached_rests_after_voice_retirement_and_clear
     );
 
     // Advance across step 8 (frame 16_000) under zero-alloc guard: detached note 2 must glide from pitch1.
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         for _ in 12_000..16_016 {
             let _ = engine.next_frame();
         }
@@ -3769,7 +3769,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
         );
     }
     let mut max_step_192 = 0.0_f32;
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         render_output_slice_with_elapsed(
             &mut eng_fade,
             &mut wd_fade,
@@ -4210,7 +4210,7 @@ fn kitchen_sink_render_block_matches_next_frame_bit_exact_and_is_zero_alloc() {
         let shared = Shared::new_arc();
         shared.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(fx.score.clone(), fx.samples.clone(), sr, shared);
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             for dst in &mut reference {
                 let frame = engine.next_frame();
                 assert!(frame[0].is_finite() && frame[1].is_finite());
@@ -4231,7 +4231,7 @@ fn kitchen_sink_render_block_matches_next_frame_bit_exact_and_is_zero_alloc() {
         shared.playing.store(true, Ordering::Release);
         let mut engine = Engine::new(fx.score.clone(), fx.samples.clone(), sr, shared);
         let mut rendered = vec![[0.0_f32; 2]; total_frames];
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             for chunk in rendered.chunks_mut(block_size) {
                 engine.render_block(chunk);
             }
@@ -4274,7 +4274,7 @@ fn kitchen_sink_sleeping_matches_always_awake_across_audio_meters_and_gr() {
                 swapped = true;
             }
             if !disable_sleep {
-                crate::mix_engine::tests::assert_no_heap_operations(|| {
+                crate::test_heap::assert_no_heap_operations(|| {
                     engine.render_block(&mut chunk);
                 });
             } else {
@@ -4634,7 +4634,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     // Render 24 blocks (~32 ms) strictly with zero heap operations while telemetry is active.
     let mut buf = [[0.0_f32; 2]; 64];
     for _ in 0..24 {
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.render_block(&mut buf);
         });
     }
@@ -4665,7 +4665,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     shared.playing.store(false, Ordering::Release);
     engine.voice_pool_release_all_for_test();
     for _ in 0..800 {
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.render_block(&mut buf);
         });
     }
@@ -4744,7 +4744,7 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     // (a1) Active audio: render 24 * 64 = 1536 frames (~32 ms into active step 0).
     let mut buf = [[0.0_f32; 2]; 64];
     for _ in 0..24 {
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.render_block(&mut buf);
         });
     }
@@ -4779,7 +4779,7 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     // (a2) Staccato gap (~44 ms after the 50 ms gate + 10 ms Amp Env release):
     // Render 54 * 64 = 3456 more frames (total 4992 frames = 104 ms).
     for _ in 0..54 {
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.render_block(&mut buf);
         });
     }
@@ -4821,7 +4821,7 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     );
     // Render 150 * 64 = 9600 frames (200.0 ms > 170.67 ms ring window) with active_mask == 0.
     for _ in 0..150 {
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.render_block(&mut buf);
         });
     }
@@ -5015,7 +5015,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     let mut delay_out = vec![[0.0_f32; 2]; 57_600];
     let mut bpm_at_bar1 = 0.0_f64;
     let mut bpm_at_bar2 = 0.0_f64;
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         let mut pos = 0usize;
         while pos < delay_out.len() {
             let chunk = (delay_out.len() - pos).min(64);
@@ -5135,7 +5135,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     shared_lfo.playing.store(true, Ordering::Release);
     let mut lfo_engine = Engine::new(lfo_score, Vec::new(), sr, Arc::clone(&shared_lfo));
     let mut lfo_out = vec![[0.0_f32; 2]; 57_600];
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         let mut pos = 0usize;
         while pos < lfo_out.len() {
             let chunk = (lfo_out.len() - pos).min(64);
@@ -5314,7 +5314,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     shared.playing.store(true, Ordering::Release);
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut out = vec![[0.0_f32; 2]; 32_000];
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         let mut pos = 0usize;
         while pos < out.len() {
             let chunk = (out.len() - pos).min(64);
@@ -6294,7 +6294,7 @@ fn shared_rack_meter_clears_removed_modulators_and_preserves_signed_outputs() {
         modulators: std::array::from_fn(|index| RackModOutput::new(100 + index as u16, -0.75)),
         ..Default::default()
     };
-    crate::mix_engine::tests::assert_no_heap_operations(|| {
+    crate::test_heap::assert_no_heap_operations(|| {
         shared.write(meter);
         assert_eq!(shared.read(), Some(meter));
         let mut next = RackMeter::default();
@@ -6337,7 +6337,7 @@ fn queued_sub_step_follows_rack_identity_across_a_live_score_reorder_or_removal(
         }
         engine.publish_score_update(next.compile().unwrap(), None);
         let mut out = vec![[0.; 2]; 1200];
-        crate::mix_engine::tests::assert_no_heap_operations(|| {
+        crate::test_heap::assert_no_heap_operations(|| {
             engine.poll_controls();
             engine.render_block(&mut out);
         });
@@ -6431,7 +6431,7 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
         let mut engine = Engine::new(intro.clone(), Vec::new(), rate, shared);
         let mut actual = vec![[0.; 2]; expected.len()];
         let render = |engine: &mut Engine, frames: &mut [[f32; 2]]| {
-            crate::mix_engine::tests::assert_no_heap_operations(|| {
+            crate::test_heap::assert_no_heap_operations(|| {
                 for chunk in frames.chunks_mut(block) {
                     engine.poll_controls();
                     engine.render_block(chunk);

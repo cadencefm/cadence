@@ -3,6 +3,8 @@
 //! bank, sub-step frame scheduling, native CPAL output, silent transport, and
 //! deterministic WAV export.
 
+#[cfg(test)]
+mod capacity;
 mod engine;
 mod input;
 pub mod render;
