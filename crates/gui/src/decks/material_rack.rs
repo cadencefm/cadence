@@ -9,7 +9,7 @@ use crate::decks::cable_graph::{draw_cable_graph, CableColumn, CableEdge, CableG
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, PatternHit};
 use crate::theme::{Color, Theme};
-use cadence_app::layout::{MaterialEditScope, MaterialRackTab, TileId};
+use cadence_app::layout::{GraphViewport, MaterialEditScope, MaterialRackTab, TileId};
 use cadence_app::view::{
     MaterialMonitorStripView, MaterialPatchbayView, MaterialRackView, MaterialSideInputPillView,
     MaterialStageChipView, MaterialStreamKind, MaterialTraceStageView, PatternDeckView,
@@ -1260,12 +1260,10 @@ pub(crate) fn draw_material_patchbay(
         .collect();
 
     // Center the selected stage when even minimum cable spacing overflows the tile.
-    let graph = CableGraph::new(&columns, &edges, sel_col, sel_row)
-        .with_zoom(pb.viewport.horizontal, pb.viewport.vertical)
-        .with_scroll(
-            pb.viewport.column.or(sel_col).or(Some(col_count - 1)),
-            pb.viewport.row,
-        );
+    let graph = CableGraph::new(&columns, &edges, sel_col, sel_row).with_viewport(GraphViewport {
+        column: pb.viewport.column.or(sel_col).or(Some(col_count - 1)),
+        ..pb.viewport
+    });
     draw_cable_graph(dl, area, &graph, theme);
 }
 
