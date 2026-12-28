@@ -235,6 +235,8 @@ The host enumerates hardware away from the GUI and audio callback. Capture owns 
 
 A binding maps an input gesture to a semantic action. The binding resolver also answers the inverse query for the current responder. A consumer requests the hint for a verb such as `FocusDeck(DeckKind::Pattern)`. It never needs the character, key code, modifier spelling or radial tag. Contextual hints omit intercepted actions. The palette resolves its invoking context before taking focus. Help names the context it documents. A missing binding yields no label.
 
+A verb on an object is one value, `ObjectCommand`. A key, the target menu, a pointer control and the palette each work out which object they mean, build the command with `ObjectVerb::on` and pass it to `App::run_object_command`. The functions that carry it out are private to `verbs.rs`. To add a verb, extend `ObjectVerb`. To add a surface, resolve its selected row to an `EntityRef`. When a row cannot answer a verb, its lens returns the reason to show.
+
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
 
 A tile can retain its ID while changing subject or lens. Navigation retires the previous hover. Redrawing under a stationary pointer cannot reclaim keyboard focus. A held marking gesture belongs to one opening of one ring. Hover updates preserve that identity. Entering a child, returning to a parent or reopening an identical menu invalidates the old release.

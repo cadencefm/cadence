@@ -1,4 +1,5 @@
 use super::*;
+use crate::verbs::ObjectVerb;
 
 /// Mixer commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +37,12 @@ impl MixerOp {
                 app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
-            Self::ToggleRackMute(rack) => app.toggle_entity_mute(EntityRef::Rack(rack)),
-            Self::ToggleRackSolo(rack) => app.toggle_entity_solo(EntityRef::Rack(rack)),
+            Self::ToggleRackMute(rack) => {
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack)))
+            }
+            Self::ToggleRackSolo(rack) => {
+                app.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack)))
+            }
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {
                     app.open_effect(device)?;

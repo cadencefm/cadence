@@ -1,23 +1,16 @@
 //! A quick Mixer gesture may address a different tile without navigating to it.
 use super::*;
+use crate::channel::ChannelRow;
 use crate::commands::NormalVerb;
 use crate::layout::TileId;
 use crate::pointer::HoveredEntity;
+use crate::verbs::ObjectVerb;
 
-/// An addressed surface with no switch consumes the key. Only the absence
-/// of a Mixer point permits the focused lens to handle the gesture.
+/// The Mixer tile under the pointer and the strip row there, if any. A header or empty
+/// space still consumes the key. Only the absence of a point lets the focused lens answer.
 pub(super) struct MixerPoint {
     pub tile: Option<TileId>,
-    switch: Option<EntityRef>,
-}
-
-impl MixerPoint {
-    fn solo_rack(&self) -> Option<Id> {
-        match self.switch? {
-            EntityRef::Rack(rack) => rack.id(),
-            _ => None,
-        }
-    }
+    row: Option<ChannelRow>,
 }
 
 impl App {
@@ -36,29 +29,22 @@ impl App {
             (Some(id), Some(HoveredEntity::Lens(hit))) => hit.current_mixer(self, id),
             _ => None,
         };
-        let switch = hit.and_then(|(rack, slot)| match slot {
-            Some(slot) => workspace::mixer::control(self.project(), rack, slot)?.channel_switch(),
-            None => Some(EntityRef::Rack(rack)),
-        });
-        Some(MixerPoint { tile, switch })
+        let row = hit.and_then(|(rack, slot)| ChannelRow::in_mixer(self.project(), rack, slot));
+        Some(MixerPoint { tile, row })
     }
 
-    pub(super) fn mute_at_mixer(&mut self, point: MixerPoint) -> Result<Outcome> {
-        match point.switch {
-            Some(object) => self.toggle_entity_switch(object),
+    pub(super) fn run_verb_at_mixer(
+        &mut self,
+        point: &MixerPoint,
+        verb: ObjectVerb,
+    ) -> Result<Outcome> {
+        match &point.row {
+            Some(row) => self.run_verb_on_channel_row(row, verb),
             None => {
-                self.set_status("Point at a strip to mute or an insert to bypass");
+                self.set_status("Point at a strip to mute or solo it");
                 Ok(Outcome::default())
             }
         }
-    }
-
-    pub(super) fn solo_at_mixer(&mut self, point: MixerPoint) -> Result<Outcome> {
-        let Some(id) = point.solo_rack() else {
-            self.set_status("Point at a voice, bus or return strip to solo");
-            return Ok(Outcome::default());
-        };
-        self.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(id)))
     }
 
     pub(crate) fn mixer_shortcut_hint(&self, tile: TileId) -> Option<String> {
@@ -68,37 +54,36 @@ impl App {
             return None;
         }
         let keys = self.binding_hints();
-        let (name, action) = match point.switch {
-            Some(EntityRef::Rack(rack)) => (
-                self.rack_name(rack),
-                if self.flags().rack_muted(rack) {
-                    "unmute"
-                } else {
-                    "mute"
-                },
-            ),
-            Some(EntityRef::Effect(id)) => {
+        let Some(row) = &point.row else {
+            return keys
+                .key(NormalVerb::FitFrameZoom)
+                .map(|key| format!("{key} fit Mixer"));
+        };
+        let strip = self.rack_name(row.rack());
+        let (name, action) = match row.command(ObjectVerb::Switch).ok()?.object() {
+            EntityRef::Effect(id) => {
                 let (_, effect) = self.effect(id)?;
-                (
-                    effect.name.as_str(),
-                    if effect.bypassed { "enable" } else { "bypass" },
-                )
+                let action = if effect.bypassed { "enable" } else { "bypass" };
+                (effect.name.as_str(), action)
             }
-            _ => {
-                return keys
-                    .key(NormalVerb::FitFrameZoom)
-                    .map(|key| format!("{key} fit Mixer"))
-            }
+            _ if self.flags().rack_muted(row.rack()) => (strip, "unmute"),
+            _ => (strip, "mute"),
         };
         let key = keys.key(NormalVerb::MuteOrBypass)?;
         let mut label = format!("{name} · {key} {action}");
-        if let (Some(id), Some(key)) = (point.solo_rack(), keys.key(NormalVerb::SoloTarget)) {
-            let verb = if self.flags().rack_solo(RackRef::Rack(id)) {
+        if let (Ok(_), Some(key)) = (
+            row.command(ObjectVerb::Solo),
+            keys.key(NormalVerb::SoloTarget),
+        ) {
+            let verb = if self.flags().rack_solo(row.rack()) {
                 "unsolo"
             } else {
                 "solo"
             };
             label.push_str(&format!(" · {key} {verb}"));
+            if name != strip {
+                label.push_str(&format!(" {strip}"));
+            }
         }
         Some(label)
     }

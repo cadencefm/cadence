@@ -4,6 +4,7 @@
 //! resolves its selected row to a [`ControlTarget`], and the verbs here act on that, so a row
 //! answers a key the same way wherever it is shown.
 use super::*;
+use crate::verbs::{ObjectCommand, ObjectVerb};
 
 impl ControlTarget {
     /// The insert, send, duck or rack this control belongs to in a rack's channel.
@@ -19,15 +20,61 @@ impl ControlTarget {
             _ => return None,
         })
     }
+}
 
-    /// The object a channel row turns on and off: an insert, or the whole strip from its
-    /// fader or pan. Sends, outputs and ducks have no switch.
-    pub(crate) fn channel_switch(&self) -> Option<EntityRef> {
-        match self {
-            Self::RackOutput(_) => None,
-            _ => self
-                .channel_object()
-                .filter(|object| matches!(object, EntityRef::Effect(_) | EntityRef::Rack(_))),
+/// The row a gesture addresses in a rack's channel. Without a control it is the whole strip.
+#[derive(Clone, Debug)]
+pub(crate) struct ChannelRow {
+    rack: RackRef,
+    control: Option<ControlTarget>,
+}
+
+impl ChannelRow {
+    /// A row of a Mixer strip, which may belong to a tile that does not have focus. Without a
+    /// slot it is the strip itself. A slot whose row is gone addresses nothing.
+    pub(crate) fn in_mixer(
+        project: &Project,
+        rack: RackRef,
+        slot: Option<MixerSlot>,
+    ) -> Option<Self> {
+        let control = match slot {
+            Some(slot) => Some(workspace::mixer::control(project, rack, slot)?),
+            None => None,
+        };
+        Some(Self { rack, control })
+    }
+
+    pub(crate) fn rack(&self) -> RackRef {
+        self.rack
+    }
+
+    /// The insert, send or duck on this row, otherwise the strip.
+    pub(crate) fn object(&self) -> EntityRef {
+        self.control
+            .as_ref()
+            .and_then(ControlTarget::channel_object)
+            .unwrap_or(EntityRef::Rack(self.rack))
+    }
+
+    /// What `verb` does here, or why it does nothing. A row belongs to its strip, so a verb
+    /// it cannot answer itself goes to the strip. Removing is the exception.
+    pub(crate) fn command(&self, verb: ObjectVerb) -> Result<ObjectCommand, &'static str> {
+        let strip = EntityRef::Rack(self.rack);
+        let master = self.rack == RackRef::Master;
+        let object = self.object();
+        match verb {
+            ObjectVerb::Switch if matches!(object, EntityRef::Effect(_)) => Ok(verb.on(object)),
+            ObjectVerb::Switch => Ok(verb.on(strip)),
+            ObjectVerb::Solo if master => Err("Master cannot be soloed"),
+            ObjectVerb::Solo => Ok(verb.on(strip)),
+            ObjectVerb::Rename if master && object == strip => Err("Master cannot be renamed"),
+            ObjectVerb::Rename => Ok(verb.on(object)),
+            ObjectVerb::Delete if object == strip => {
+                Err("Select an insert, send or duck to remove it")
+            }
+            ObjectVerb::Delete => Ok(verb.on(object)),
+            ObjectVerb::DeleteContainer if master => Err("Master cannot be deleted"),
+            ObjectVerb::DeleteContainer => Ok(verb.on(strip)),
         }
     }
 }
@@ -41,38 +88,39 @@ impl App {
         }
     }
 
-    /// The insert, send, duck or rack selected in the focused Mixer strip or rack channel.
-    pub(crate) fn focused_channel_object(&self) -> Option<EntityRef> {
-        self.focused_control()?.channel_object()
+    /// The row selected in the focused Mixer strip or rack channel.
+    fn focused_channel_row(&self) -> ChannelRow {
+        ChannelRow {
+            rack: self.focused_channel(),
+            control: self.focused_control(),
+        }
     }
 
-    /// Bypasses a selected insert. Any other row of the channel mutes its strip.
-    pub(crate) fn toggle_channel_switch(&mut self) -> Result<Outcome> {
-        let object = self
-            .focused_control()
-            .and_then(|control| control.channel_switch())
-            .unwrap_or(EntityRef::Rack(self.focused_channel()));
-        self.toggle_entity_switch(object)
+    /// True when the focused control is one of its rack's channel rows, not a module's.
+    pub(crate) fn channel_row_focused(&self) -> bool {
+        self.focused_control()
+            .is_some_and(|control| control.channel_object().is_some())
     }
 
-    pub(crate) fn rename_channel_row(&mut self) -> Result<Outcome> {
-        let object = self
-            .focused_channel_object()
-            .unwrap_or(EntityRef::Rack(self.focused_channel()));
-        self.request_rename_entity(object)
+    pub(crate) fn run_channel_verb(&mut self, verb: ObjectVerb) -> Result<Outcome> {
+        let row = self.focused_channel_row();
+        self.run_verb_on_channel_row(&row, verb)
     }
 
-    /// Removes a selected insert, send or duck. The rack itself needs the container verb.
-    pub(crate) fn remove_channel_row(&mut self) -> Result<Outcome> {
-        match self.focused_channel_object() {
-            Some(object @ (EntityRef::Effect(_) | EntityRef::Send { .. } | EntityRef::Duck(_))) => {
-                self.request_delete_entity(object)
-            }
-            _ => {
-                let select = "Select an insert, send or duck to remove it";
-                self.set_status(match self.focused_channel() {
-                    RackRef::Master => select.into(),
-                    RackRef::Rack(_) => self.delete_container_status(select, "rack"),
+    pub(crate) fn run_verb_on_channel_row(
+        &mut self,
+        row: &ChannelRow,
+        verb: ObjectVerb,
+    ) -> Result<Outcome> {
+        match row.command(verb) {
+            Ok(command) => self.run_object_command(command),
+            Err(reason) => {
+                let offers_rack =
+                    verb == ObjectVerb::Delete && row.command(ObjectVerb::DeleteContainer).is_ok();
+                self.set_status(if offers_rack {
+                    self.delete_container_status(reason, "rack")
+                } else {
+                    reason.into()
                 });
                 Ok(Outcome::default())
             }
@@ -161,7 +209,7 @@ mod tests {
                 app.set_control_cursor(cursor);
             }
         }
-        assert_eq!(app.focused_channel_object(), Some(row), "{shown:?}");
+        assert_eq!(app.focused_channel_row().object(), row, "{shown:?}");
     }
 
     #[test]
@@ -173,6 +221,10 @@ mod tests {
                 let voice = app.voice_patch(rack).cloned();
 
                 select(&mut app, rack, shown, EntityRef::Effect(INSERT));
+                app.press_keys(["q", "w"]).unwrap();
+                assert!(app.effect(INSERT).unwrap().1.bypassed, "{at} menu");
+                app.press_keys(["w"]).unwrap();
+                assert!(!app.effect(INSERT).unwrap().1.bypassed, "{at}");
                 app.press_keys(["w"]).unwrap();
                 assert!(app.effect(INSERT).unwrap().1.bypassed, "{at}");
                 assert!(!app.flags().rack_muted(RackRef::Rack(rack)), "{at}");
@@ -181,6 +233,9 @@ mod tests {
                 app.press_keys(["x"]).unwrap();
                 assert!(app.effect(INSERT).is_none(), "{at}");
                 assert!(app.effect(NEXT_INSERT).is_some(), "{at}");
+                select(&mut app, rack, shown, EntityRef::Effect(NEXT_INSERT));
+                app.press_keys(["q", "x"]).unwrap();
+                assert!(app.effect(NEXT_INSERT).is_none(), "{at} menu");
 
                 select(&mut app, rack, shown, send);
                 app.press_keys(["w"]).unwrap();

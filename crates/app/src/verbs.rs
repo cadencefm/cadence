@@ -10,11 +10,53 @@ pub(super) enum Replace {
     Rack,
 }
 
+/// What a direct key, the target menu or the palette can ask of any object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObjectVerb {
+    /// Mutes a lane, rack or zone. Bypasses a processor or stage.
+    Switch,
+    Solo,
+    Rename,
+    Delete,
+    /// Deletes the object that owns this one, after asking.
+    DeleteContainer,
+}
+
+impl ObjectVerb {
+    pub(crate) const fn on(self, object: EntityRef) -> ObjectCommand {
+        ObjectCommand { verb: self, object }
+    }
+}
+
+/// One verb on one object. Every input that offers the verb builds this value, and
+/// [`App::run_object_command`] is where it takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectCommand {
+    verb: ObjectVerb,
+    object: EntityRef,
+}
+
+impl ObjectCommand {
+    pub(crate) fn object(self) -> EntityRef {
+        self.object
+    }
+}
+
 impl App {
-    /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
+    pub(crate) fn run_object_command(&mut self, command: ObjectCommand) -> Result<Outcome> {
+        let ObjectCommand { verb, object } = command;
+        match verb {
+            ObjectVerb::Switch => self.toggle_entity_switch(object),
+            ObjectVerb::Solo => self.toggle_entity_solo(object),
+            ObjectVerb::Rename => self.request_rename_entity(object),
+            ObjectVerb::Delete => self.request_delete_entity(object),
+            ObjectVerb::DeleteContainer => self.request_delete_container(object),
+        }
+    }
+
     /// Entities with downstream dependencies route through confirmation overlays; leaf entities
     /// delete directly with single-step Undo.
-    pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Placement(id) => self.delete_placement(id),
             EntityRef::Lane(id) => self.request_delete_lane(id),
@@ -46,7 +88,7 @@ impl App {
 
     /// Asks before removing `entity`, or the object that owns it when it is not a
     /// container itself.
-    pub(crate) fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
         let container = match entity {
             EntityRef::Effect(id) => return self.confirm_delete_effect(id),
             EntityRef::Placement(id) => {
@@ -63,7 +105,7 @@ impl App {
 
     /// Edits what `entity` is called. A section or duck opens all its properties, name first.
     /// A send goes by the rack it leaves.
-    pub(crate) fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Section(id) => self.begin_workflow(WorkflowKind::EditSection(id)),
             EntityRef::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
@@ -73,7 +115,7 @@ impl App {
     }
 
     /// Turns `entity` on or off. Lanes, racks and zones mute. Processors and stages bypass.
-    pub(crate) fn toggle_entity_switch(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_entity_switch(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(_) | EntityRef::Rack(_) | EntityRef::Zone { .. } => {
                 self.toggle_entity_mute(entity)
@@ -82,8 +124,7 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed bypass toggle SPOT across radial menus, palette, and pointer ops.
-    pub(crate) fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Node(id) => {
                 let node = self.node(id).context("Node missing")?;
@@ -115,8 +156,7 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),
             EntityRef::Rack(rack) => {
@@ -133,14 +173,10 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
-            EntityRef::Rack(RackRef::Master) => {
-                self.set_status("Master cannot be soloed");
-                Ok(Outcome::default())
-            }
+            EntityRef::Rack(RackRef::Master) => bail!("Master cannot be soloed"),
             EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)),
             EntityRef::Zone { rack, zone } => {
                 let solo = self

@@ -1,5 +1,6 @@
 //! Song-level deck verb helpers (`Take`, `Graph`, `Bank` launchpad) dispatched from `keymap.rs`.
 use super::*;
+use crate::verbs::ObjectVerb;
 use crate::workspace::{BankSlot, BankTarget};
 
 impl App {
@@ -79,7 +80,9 @@ impl App {
             CompositionTarget::Node(id) => {
                 Draft::edit(self.doc().project(), id).and_then(|draft| self.begin_authoring(draft))
             }
-            CompositionTarget::Lane(id) => self.begin_rename_entity(EntityRef::Lane(id)),
+            CompositionTarget::Lane(id) => {
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Lane(id)))
+            }
             _ => return None,
         })
     }

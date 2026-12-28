@@ -1,4 +1,5 @@
 use super::*;
+use crate::verbs::ObjectVerb;
 
 /// Voice operations require the rack and zone captured by [`LensSource`].
 #[derive(Clone, Debug, PartialEq)]
@@ -251,9 +252,8 @@ impl ChainOp {
                 });
                 Ok(Outcome::default())
             }
-            Self::ToggleRackModulatorBypass { rack, modulator } => {
-                app.toggle_entity_bypass(EntityRef::RackMod { rack, modulator })
-            }
+            Self::ToggleRackModulatorBypass { rack, modulator } => app
+                .run_object_command(ObjectVerb::Switch.on(EntityRef::RackMod { rack, modulator })),
             Self::CycleRackModulatorTriggerLane { rack, modulator } => {
                 let Some(cur_lane) = app
                     .rack_ref(rack)

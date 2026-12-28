@@ -1,5 +1,6 @@
 //! Fuzzy Action Palette (`` ` `` / `Cmd+K` -> `ActiveOverlay::Palette`).
 use super::*;
+use crate::verbs::{ObjectCommand, ObjectVerb};
 use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
 
 /// Semantic accent tone for an Action Palette category pill.
@@ -100,8 +101,7 @@ enum PaletteAction {
     BrowsePresets,
     SavePreset,
     BrowseFilterGrooves,
-    RenameEntity(EntityRef),
-    DeleteEntity(EntityRef),
+    Object(ObjectCommand),
     ToggleJam,
     ToggleStage,
     KeepLiveValue {
@@ -423,7 +423,7 @@ impl App {
             "Rename Sound Rack",
             format!("Rename {active_rack_label}"),
             "rename rack instrument channel sound bus strip",
-            PaletteAction::RenameEntity(EntityRef::Rack(active_rack_target)),
+            PaletteAction::Object(ObjectVerb::Rename.on(EntityRef::Rack(active_rack_target))),
         );
         push(
             &mut entries,
@@ -431,7 +431,7 @@ impl App {
             "Delete Sound Rack",
             format!("Delete {active_rack_label} (with dependency confirmation)"),
             "delete remove rack instrument channel bus sound",
-            PaletteAction::DeleteEntity(EntityRef::Rack(active_rack_target)),
+            PaletteAction::Object(ObjectVerb::Delete.on(EntityRef::Rack(active_rack_target))),
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
         let shortcuts = self.palette_shortcuts();
@@ -1294,15 +1294,15 @@ impl App {
                     .focused_effect()
                     .or_else(|| self.rack_chain(self.selected_rack()).first().map(|d| d.id))
                     .context("Select or open an effect to rename")?;
-                self.begin_rename_entity(EntityRef::Effect(id))
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Effect(id)))
             }
             Op::RenameNode => {
                 let id = self.selected_node().context("Select a node to rename")?;
-                self.begin_rename_entity(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Node(id)))
             }
             Op::RenameLane => {
                 let id = self.selected_lane().context("Select a lane to rename")?;
-                self.begin_rename_entity(EntityRef::Lane(id))
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Lane(id)))
             }
             Op::ReloadSamples => Ok(self.apply_reload_samples()),
             Op::ReloadPresets => {
@@ -1444,7 +1444,7 @@ impl App {
             }
             Op::DeleteNode => {
                 let id = self.selected_node().context("Select a node to delete")?;
-                self.request_delete_entity(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Delete.on(EntityRef::Node(id)))
             }
             Op::ToggleTransformBypass => {
                 if let Some(res) = self.detail_toggle_chain_bypass() {
@@ -1453,7 +1453,7 @@ impl App {
                 let id = self
                     .selected_node()
                     .context("Select a transform stage to bypass")?;
-                self.toggle_entity_bypass(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(id)))
             }
             Op::AddControlTransform => {
                 let site = self.active_chain_site().context(
@@ -1523,8 +1523,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::BrowseFilterGrooves => self.open_groove_browser(),
-            PaletteAction::RenameEntity(entity) => self.begin_rename_entity(entity),
-            PaletteAction::DeleteEntity(entity) => self.request_delete_entity(entity),
+            PaletteAction::Object(command) => self.run_object_command(command),
             PaletteAction::ToggleJam => Ok(if self.is_jam() {
                 self.leave_jam()
             } else {

@@ -504,11 +504,7 @@ impl App {
     pub(crate) fn execute_radial_command(&mut self, command: RadialCommand) -> Result<Outcome> {
         match command {
             // ── Shared Entity Verbs ──
-            RadialCommand::RenameEntity(entity) => self.begin_rename_entity(entity),
-            RadialCommand::DeleteEntity(entity) => self.request_delete_entity(entity),
-            RadialCommand::ToggleEntityBypass(entity) => self.toggle_entity_bypass(entity),
-            RadialCommand::ToggleEntityMute(entity) => self.toggle_entity_mute(entity),
-            RadialCommand::ToggleEntitySolo(entity) => self.toggle_entity_solo(entity),
+            RadialCommand::Object(command) => self.run_object_command(command),
 
             // ── Arrange Placement ──
             RadialCommand::OpenArrangePlacement {
