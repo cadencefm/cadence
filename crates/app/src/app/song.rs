@@ -13,7 +13,7 @@ use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::timeline::Segment;
 
 impl App {
-    /// Install edits exactly as given. [`App::commit`] and [`App::commit_material`] decide
+    /// Install edits exactly as given. [`App::commit`] and [`App::commit_by_id`] decide
     /// first whether an edit belongs to one visit or continues from here, so callers outside
     /// this module start there.
     pub(super) fn commit_inner(
@@ -106,6 +106,7 @@ impl App {
         let restored = self.doc.apply_step(step, selection, score)?;
         self.session.publish(live);
         self.session.end_growth();
+        self.capture.record_midi_step(None);
         if follow::material_changed(&previous, self.doc.project()) {
             self.suspend_follow();
         }

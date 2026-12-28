@@ -75,13 +75,9 @@ impl StagedChange {
     pub fn label(&self, project: &Project) -> String {
         let lane = |id| project.lane(id).map_or("?".to_string(), |l| l.name.clone());
         match self {
-            Self::Launch { lane: id, entry } => format!(
-                "launch {} in {}",
-                project
-                    .node(entry.node)
-                    .map_or_else(|| "?".to_string(), |n| n.display_name()),
-                lane(*id)
-            ),
+            Self::Launch { lane: id, entry } => {
+                format!("launch {} in {}", project.node_name(entry.node), lane(*id))
+            }
             Self::Release { lane: id } => format!("release {}", lane(*id)),
             Self::Mute { lane: id, muted } => {
                 format!("{} {}", if *muted { "mute" } else { "unmute" }, lane(*id))

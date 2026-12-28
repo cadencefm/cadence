@@ -419,8 +419,7 @@ impl App {
     pub fn value_input_view(&self) -> Option<ValueInputView> {
         let input = self.overlays().value_input()?;
         let title = if let ValueInputTarget::NodeValue { node, .. } = &input.target {
-            self.node(*node)
-                .map_or_else(|| "Missing source".into(), |n| n.display_name())
+            self.project().node_name(*node)
         } else {
             input.prompt.title.clone()
         };
@@ -481,9 +480,7 @@ impl App {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
         self.suspend_follow();
-        let title = self
-            .node(value.node)
-            .map_or_else(|| "Missing source".into(), |n| n.display_name());
+        let title = self.project().node_name(value.node);
         let units_hint = if value.unit == ValueUnit::Degrees {
             "DEGREES · integer offset (e.g. -2, +4)".into()
         } else {
@@ -1908,7 +1905,7 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.commit_material_edit(edit)?;
+                let outcome = self.commit_edit(edit)?;
                 self.set_status(format!(
                     "Value committed at step {} / offset {step}",
                     step + 1
@@ -2104,7 +2101,7 @@ impl App {
                     if self.node(node).and_then(Node::name_str) == Some(name.as_str()) {
                         return Ok(Outcome::default());
                     }
-                    self.commit_material(vec![edit], label)
+                    self.commit(vec![edit], label)
                 }
                 EntityRef::Zone { rack, zone } => self.rename_zone(rack, zone, &name),
                 EntityRef::RackMod { rack, modulator } => {
@@ -2231,7 +2228,7 @@ impl App {
             point.deletable(),
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
-        self.commit_material_edit(Edit::SetValue {
+        self.commit_edit(Edit::SetValue {
             node: point.node,
             step: point.offset as u32,
             value: None,
@@ -2247,7 +2244,7 @@ impl App {
         let scope = self.workspace().phrase_scope().override_scope();
         let (effective, _) = self.project().resolve_node_override(scope, node_id);
         let (edit, label) = plan_value_mode(self.project(), effective, mode)?;
-        self.commit_material(vec![edit], label)
+        self.commit(vec![edit], label)
     }
 }
 

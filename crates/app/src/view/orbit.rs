@@ -4,7 +4,7 @@
 use crate::layout::MaterialOccurrence;
 use crate::pointer::HoveredEntity;
 use crate::App;
-use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
+use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Placement, Project};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 
@@ -308,13 +308,11 @@ impl App {
                 });
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
-            let node_name = self
-                .node(
-                    project
-                        .resolve_node_override(ctx.override_scope, placement.node)
-                        .0,
-                )
-                .map_or_else(|| "?".into(), Node::display_name);
+            let node_name = self.project().node_name(
+                project
+                    .resolve_node_override(ctx.override_scope, placement.node)
+                    .0,
+            );
             let rack_name = self
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());

@@ -53,7 +53,7 @@ impl App {
         }
         out.merge(self.stop_preview_audition_silent());
         let loop_region = self.playing_loop();
-        let cur_song = self.song_position_opt(self.session().transport().step);
+        let cur_song = self.song_position_opt(self.session().transport().step());
         if let Some((start, end)) = loop_region.filter(|(start, _)| {
             self.session().performance().playing
                 || cur_song != Some(u64::from(*start))

@@ -1714,9 +1714,7 @@ impl Draft {
                             crate::derivation_name(project, op, *main)
                         }
                         NodeBody::Variation { base, .. } => {
-                            let source = project
-                                .node(*base)
-                                .map_or_else(|| "Node".to_string(), |n| n.display_name());
+                            let source = project.node_name(*base);
                             unique_name(
                                 &format!("{source} variation"),
                                 project.nodes.iter().filter_map(|n| n.name_str()),

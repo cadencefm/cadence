@@ -1,8 +1,8 @@
 //! Unified Capsule Radial keyboard grammar, pointer operations, and semantic command execution.
 
 use super::{
-    PatternNoteTweak, PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState,
-    RadialOrigin, RadialPetalKind, RadialRing, RadialTarget,
+    ParamCommand, PatternNoteTweak, PlacementQuickWrap, RadialCommand, RadialLeader,
+    RadialMenuState, RadialOrigin, RadialPetalKind, RadialRing, RadialTarget, StageCommand,
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
@@ -12,7 +12,7 @@ use crate::{
     Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Launchable, Node, TransformOp};
+use cadence_core::material::{Id, Launchable, TransformOp};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
@@ -137,39 +137,13 @@ impl App {
         }
     }
 
-    /// True when the petal at `index` on the active ring is an automatable `Sculpt` parameter
-    /// that can open a `BIND ·` (`Macro / MIDI / Curve`) sub-ring.
-    pub fn radial_petal_is_bindable_sculpt(&self, index: usize) -> bool {
-        let Some(ring) = self.radial().and_then(RadialMenuState::active_ring) else {
-            return false;
-        };
-        if ring.title.starts_with("BIND · ") {
-            return false;
-        }
-        matches!(
-            ring.petals.get(index).map(|p| &p.kind),
-            Some(RadialPetalKind::Sculpt { .. })
-        )
-    }
-
     pub(crate) fn radial_open_petal_bind(&mut self, index: usize) -> Result<Outcome> {
-        let target_bind = self
+        let target = self
             .radial()
             .and_then(RadialMenuState::active_ring)
-            .filter(|r| !r.title.starts_with("BIND · "))
-            .and_then(|r| r.petals.get(index))
-            .and_then(|p| match &p.kind {
-                RadialPetalKind::Sculpt {
-                    address,
-                    label_override,
-                    ..
-                } => Some((
-                    *address,
-                    label_override.clone().unwrap_or_else(|| p.label.clone()),
-                )),
-                _ => None,
-            });
-        if let Some((address, label)) = target_bind {
+            .and_then(|ring| ring.petals.get(index)?.bind_target())
+            .map(|(address, label)| (self.control_in_scope(address), label.to_string()));
+        if let Some((address, label)) = target {
             if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
                 ring.cursor = index;
                 ring.hover_active = true;
@@ -273,7 +247,7 @@ impl App {
                         .and_then(|r| r.petals.get(idx))
                         .is_some_and(|p| p.is_sculpt());
                     if is_sculpt {
-                        if was_focused && self.radial_petal_is_bindable_sculpt(idx) {
+                        if was_focused {
                             return self.radial_open_petal_bind(idx);
                         }
                         return Ok(Outcome::default());
@@ -341,19 +315,27 @@ impl App {
             .map(|p| self.in_scope(p.kind.clone()))
     }
 
-    /// A menu names the stage it was opened on. Its dials read and change the copy that a visit
-    /// or section has of that stage at the moment they are used.
+    /// A menu names the stage it was opened on. Its dials and commands use the copy that a visit
+    /// or section has of that stage at that moment, which an earlier dial can have made.
     fn in_scope(&self, mut kind: RadialPetalKind) -> RadialPetalKind {
         match &mut kind {
-            RadialPetalKind::Sculpt { address, .. }
-            | RadialPetalKind::Action {
-                command:
-                    RadialCommand::ResetParamDefault { address }
-                    | RadialCommand::ExactParamInput { address },
-                ..
-            } => *address = self.control_in_scope(*address),
+            RadialPetalKind::Sculpt { address, .. } => *address = self.control_in_scope(*address),
             RadialPetalKind::NoteSculpt { node_id, .. } => *node_id = self.stage_in_scope(*node_id),
-            RadialPetalKind::Action { .. } | RadialPetalKind::SubRing { .. } => {}
+            RadialPetalKind::Action { command, .. } => match command {
+                RadialCommand::Stage { node_id, .. } => {
+                    *node_id = self.stage_in_scope(*node_id);
+                }
+                RadialCommand::Param { address, .. } => {
+                    *address = self.control_in_scope(*address);
+                }
+                RadialCommand::Object(command) => {
+                    if let Some(node_id) = command.stage_mut() {
+                        *node_id = self.stage_in_scope(*node_id);
+                    }
+                }
+                _ => {}
+            },
+            RadialPetalKind::SubRing { .. } => {}
         }
         kind
     }
@@ -499,15 +481,12 @@ impl App {
                 field,
             } => self.begin_note_sculpt_value_input(node_id, step, field),
             RadialPetalKind::Action { command, .. } => {
-                // `ResetParamDefault` and `ExactParamInput` inside a `BIND ·` sub-ring keep
-                // or stack onto the radial cleanly!
+                // Resetting or typing a value keeps the menu open.
                 match command {
-                    RadialCommand::ResetParamDefault { address } => {
-                        self.reset_param_default(address)
-                    }
-                    RadialCommand::ExactParamInput { address } => {
-                        self.begin_param_value_input(address, String::new())
-                    }
+                    RadialCommand::Param {
+                        address,
+                        command: command @ (ParamCommand::Reset | ParamCommand::EnterValue),
+                    } => self.run_param_command(address, command),
                     other => {
                         self.close_radial();
                         self.execute_radial_command(other)
@@ -517,10 +496,116 @@ impl App {
         }
     }
 
+    fn run_stage_command(&mut self, node_id: Id, command: StageCommand) -> Result<Outcome> {
+        match command {
+            StageCommand::QuantizeNotes { step, mode } => {
+                self.quantize_pattern_notes(node_id, step, mode)
+            }
+            StageCommand::Select => {
+                self.select_node(node_id)?;
+                Ok(Outcome::default())
+            }
+            StageCommand::Open => {
+                self.select_node(node_id)?;
+                self.show_workspace(Workspace::Pattern);
+                Ok(Outcome::default())
+            }
+            StageCommand::PlaceOnSelectedLane => {
+                let lane_id = self
+                    .selected_lane()
+                    .or_else(|| self.doc().project().lanes.first().map(|l| l.id))
+                    .context("No lane available to place material")?;
+                self.place_existing_node_on_lane(lane_id, node_id, self.workspace().arrange().step)
+            }
+            StageCommand::AddToLaunch => {
+                let lane = self
+                    .bank_slot()
+                    .map(|slot| slot.lane)
+                    .context("No lane available for launch slot")?;
+                self.add_launchable(lane, Launchable::new(node_id))
+            }
+            StageCommand::EditDefinition => {
+                Draft::edit(self.doc().project(), node_id).and_then(|d| self.begin_authoring(d))
+            }
+            StageCommand::Transform(op) => self.apply_pattern_quick_transform(node_id, op),
+            StageCommand::Derive => self.begin_authoring(Draft::derive(Some(node_id))),
+            StageCommand::Fork => self.apply_fork_node(node_id, None, None),
+            StageCommand::ToggleRhythmStep { step } => {
+                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Toggle)
+            }
+            StageCommand::ClearRhythmStep { step } => {
+                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Clear)
+            }
+            StageCommand::SetValueMode(mode) => self.set_value_mode(node_id, Some(mode)),
+            StageCommand::DeleteValuePoint { step } => {
+                self.workspace_mut().select_node(Some(node_id));
+                self.set_cursor(step);
+                self.delete_value_point()
+            }
+            StageCommand::AssignToParam => {
+                let mut ctx = self.workflow_context();
+                ctx.node = Some(node_id);
+                self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
+            }
+            StageCommand::Freeze => {
+                self.workspace_mut().select_node(Some(node_id));
+                self.freeze_selected_node()
+            }
+            StageCommand::Inspect => {
+                self.workspace_mut().select_node(Some(node_id));
+                self.open_card_overlay(OverlayCard::Inspect, 0);
+                Ok(Outcome::default())
+            }
+            StageCommand::Branch { tile, preset } => {
+                self.branch_pattern_node(tile, node_id, preset)
+            }
+            StageCommand::Clear => self.clear_pattern_node(node_id),
+            StageCommand::ClearPitchRow { midi } => self.clear_pattern_pitch_row(node_id, midi),
+        }
+    }
+
+    fn run_param_command(&mut self, address: ParamRef, command: ParamCommand) -> Result<Outcome> {
+        match command {
+            ParamCommand::MidiLearn => self.arm_midi_learn_param(address),
+            ParamCommand::BindToMacro { slot } => self.apply_bind_macro(slot, address, 0.0, 1.0),
+            ParamCommand::Modulate { node } => {
+                let mut ctx = self.workflow_context();
+                ctx.mod_target = Some(address);
+                if let Some(nid) = node {
+                    ctx.node = Some(nid);
+                }
+                if let ParamRef::Macro { index } = address {
+                    ctx.macro_slot = Some(index);
+                }
+                self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
+            }
+            ParamCommand::UnlinkModulations => {
+                let ids: Vec<Id> = self
+                    .doc()
+                    .project()
+                    .modulations
+                    .iter()
+                    .filter(|m| m.target == address)
+                    .map(|m| m.id)
+                    .collect();
+                let mut out = Outcome::default();
+                for id in ids {
+                    out.merge(self.apply_delete_modulation(id)?);
+                }
+                Ok(out)
+            }
+            ParamCommand::Reset => self.reset_param_default(address),
+            ParamCommand::EnterValue => self.begin_param_value_input(address, String::new()),
+            ParamCommand::ToggleRackPin => self.rack_toggle_pin_address(address),
+        }
+    }
+
     pub(crate) fn execute_radial_command(&mut self, command: RadialCommand) -> Result<Outcome> {
         match command {
             // ── Shared Entity Verbs ──
             RadialCommand::Object(command) => self.run_object_command(command),
+            RadialCommand::Stage { node_id, command } => self.run_stage_command(node_id, command),
+            RadialCommand::Param { address, command } => self.run_param_command(address, command),
 
             // ── Arrange Placement ──
             RadialCommand::OpenArrangePlacement {
@@ -609,15 +694,6 @@ impl App {
             RadialCommand::PlaceExistingOnLane { lane_id, step } => {
                 self.open_place_existing_on_lane_picker(lane_id, step)
             }
-            RadialCommand::AuditionLane { lane_id } => {
-                if let Ok(out) = self.lane_audition(lane_id) {
-                    Ok(out)
-                } else if let Some(rack_id) = self.lane(lane_id).map(|l| l.rack) {
-                    self.audition_rack_preview(rack_id)
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
             RadialCommand::OpenRack { rack } => {
                 self.open_rack(rack)?;
                 Ok(Outcome::default())
@@ -635,56 +711,6 @@ impl App {
                 self.create_root_material_in_tile(tile, kind)
             }
             RadialCommand::OpenCreateChooser => self.begin_create(),
-            RadialCommand::QuantizePatternNotes {
-                node_id,
-                step,
-                mode,
-            } => self.quantize_pattern_notes(node_id, step, mode),
-            RadialCommand::OpenMaterialInPattern { node_id } => {
-                self.select_node(node_id)?;
-                self.show_workspace(Workspace::Pattern);
-                Ok(Outcome::default())
-            }
-            RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
-                let lane_id = self
-                    .selected_lane()
-                    .or_else(|| self.doc().project().lanes.first().map(|l| l.id))
-                    .context("No lane available to place material")?;
-                self.place_existing_node_on_lane(lane_id, node_id, self.workspace().arrange().step)
-            }
-            RadialCommand::AddMaterialToLaunch { node_id } => {
-                let lane = self
-                    .bank_slot()
-                    .map(|slot| slot.lane)
-                    .context("No lane available for launch slot")?;
-                self.add_launchable(lane, Launchable::new(node_id))
-            }
-            RadialCommand::EditNodeDefinition { node_id } => {
-                Draft::edit(self.doc().project(), node_id).and_then(|d| self.begin_authoring(d))
-            }
-            RadialCommand::PatternTransform { node_id, op } => {
-                self.apply_pattern_quick_transform(node_id, op)
-            }
-            RadialCommand::DerivePattern { node_id } => {
-                self.begin_authoring(Draft::derive(Some(node_id)))
-            }
-            RadialCommand::ForkNode { node_id } => {
-                let source = self.node(node_id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc().project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply_fork_node(node_id, name, None)
-            }
-            RadialCommand::AuditionNode { node_id } => {
-                if self.audition_node() == Some(node_id) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(node_id, None)
-                }
-            }
             RadialCommand::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
             RadialCommand::PatternVoicing { op } => self.apply_phrase_voicing_op(op),
             RadialCommand::PatternStackVoice => self.stack_chord_voice(),
@@ -720,40 +746,12 @@ impl App {
                 self.set_cursor(step);
                 self.delete_selected_voice()
             }
-            RadialCommand::ToggleRhythmStep { node_id, step } => {
-                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Toggle)
-            }
-            RadialCommand::ClearRhythmStep { node_id, step } => {
-                self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Clear)
-            }
             RadialCommand::NewEuclideanNode => {
                 if let Some(draft) = Draft::new_node_for_key('e', self.doc().project()) {
                     self.begin_authoring(draft)
                 } else {
                     self.begin_create()
                 }
-            }
-            RadialCommand::SetNodeValueMode { node_id, mode } => {
-                self.set_value_mode(node_id, Some(mode))
-            }
-            RadialCommand::DeleteValuePoint { node_id, step } => {
-                self.workspace_mut().select_node(Some(node_id));
-                self.set_cursor(step);
-                self.delete_value_point()
-            }
-            RadialCommand::AssignValueToParam { node_id } => {
-                let mut ctx = self.workflow_context();
-                ctx.node = Some(node_id);
-                self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
-            }
-            RadialCommand::FreezeNode { node_id } => {
-                self.workspace_mut().select_node(Some(node_id));
-                self.freeze_selected_node()
-            }
-            RadialCommand::InspectNode { node_id } => {
-                self.workspace_mut().select_node(Some(node_id));
-                self.open_card_overlay(OverlayCard::Inspect, 0);
-                Ok(Outcome::default())
             }
 
             // ── Rack Module / Cable / Zone ──
@@ -771,7 +769,6 @@ impl App {
                 self.set_selected_rack(RackRef::Rack(rack_id));
                 self.open_preset_browser()
             }
-            RadialCommand::AuditionRack { rack_id } => self.audition_rack_preview(rack_id),
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
             RadialCommand::BrowseRackSamples { rack_id } => {
@@ -816,10 +813,6 @@ impl App {
             }
 
             // ── Mixer Rack ──
-            RadialCommand::OpenChainStage { node_id } => {
-                self.select_node(node_id)?;
-                Ok(Outcome::default())
-            }
             RadialCommand::WrapChainStage { site } => self.begin_wrap(site),
             RadialCommand::UnwrapChainStage { site, node_id } => self.apply_unwrap(site, node_id),
             RadialCommand::AddBusRack => self.begin_workflow(WorkflowKind::BusRack),
@@ -920,40 +913,6 @@ impl App {
                 self.open_macro_bind_picker(index)
             }
             RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
-            RadialCommand::MidiLearnParam { address } => self.arm_midi_learn_param(address),
-            RadialCommand::BindParamToMacro { address, slot } => {
-                self.apply_bind_macro(slot, address, 0.0, 1.0)
-            }
-            RadialCommand::AttachModulation { address, node } => {
-                let mut ctx = self.workflow_context();
-                ctx.mod_target = Some(address);
-                if let Some(nid) = node {
-                    ctx.node = Some(nid);
-                }
-                if let ParamRef::Macro { index } = address {
-                    ctx.macro_slot = Some(index);
-                }
-                self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
-            }
-            RadialCommand::UnlinkAllModulations { address } => {
-                let ids: Vec<Id> = self
-                    .doc()
-                    .project()
-                    .modulations
-                    .iter()
-                    .filter(|m| m.target == address)
-                    .map(|m| m.id)
-                    .collect();
-                let mut out = Outcome::default();
-                for id in ids {
-                    out.merge(self.apply_delete_modulation(id)?);
-                }
-                Ok(out)
-            }
-            RadialCommand::ResetParamDefault { address } => self.reset_param_default(address),
-            RadialCommand::ExactParamInput { address } => {
-                self.begin_param_value_input(address, String::new())
-            }
 
             // ── Global Leader Commands ──
             RadialCommand::GoDeck(deck) => self.open_deck(deck),
@@ -1057,7 +1016,6 @@ impl App {
                 self.open_palette(String::new());
                 Ok(Outcome::default())
             }
-            RadialCommand::ToggleRackPin { address } => self.rack_toggle_pin_address(address),
             RadialCommand::InvertMacroBinding { index, binding } => {
                 self.invert_macro_binding(index, binding)
             }
@@ -1076,15 +1034,6 @@ impl App {
                     Some(kind),
                 )?;
                 Ok(Outcome::default())
-            }
-            RadialCommand::BranchPattern {
-                tile,
-                node_id,
-                preset,
-            } => self.branch_pattern_node(tile, node_id, preset),
-            RadialCommand::ClearPattern { node_id } => self.clear_pattern_node(node_id),
-            RadialCommand::ClearPatternPitchRow { node_id, midi } => {
-                self.clear_pattern_pitch_row(node_id, midi)
             }
             RadialCommand::KeepTakeSelection => self.keep_take_selection(),
             RadialCommand::DiscardTake => self.request_discard_take(),
@@ -1159,13 +1108,16 @@ mod tests {
         assert!(ring.petals.iter().any(|petal| matches!(
             petal.kind,
             RadialPetalKind::Action {
-                command: RadialCommand::MidiLearnParam { .. },
+                command: RadialCommand::Param {
+                    command: ParamCommand::MidiLearn,
+                    ..
+                },
                 ..
             }
         )));
         assert!(!ring.petals.iter().any(|petal|
             matches!(&petal.kind, RadialPetalKind::SubRing { petals, .. } if petals.iter().any(|child|
-                matches!(child.kind,RadialPetalKind::Action {command:RadialCommand::BindParamToMacro{..},..})))));
+                matches!(child.kind,RadialPetalKind::Action {command:RadialCommand::Param { command: ParamCommand::BindToMacro { .. }, .. },..})))));
         let take = app.build_radial_ring(RadialTarget::DeckGeneric {
             deck: DeckKind::Take,
         });

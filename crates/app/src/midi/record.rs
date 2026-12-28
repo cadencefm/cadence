@@ -257,17 +257,12 @@ impl App {
         Ok((out, short_name, val_str))
     }
 
-    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
-    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
-    pub(super) fn record_midi_note(
-        &mut self,
-        midi: u8,
-        vel: Velocity,
-    ) -> Result<(Outcome, String)> {
+    /// The phrase a played key records into: the focused Material Rack's, or the selected lane's.
+    fn midi_record_target(&self) -> Result<Id> {
         let is_recordable_notes =
             |body: &NodeBody| matches!(body, NodeBody::Notes { .. } | NodeBody::Variation { .. });
 
-        let node_id = if self.pattern_canvas_focused() {
+        if self.pattern_canvas_focused() {
             let id = self
                 .selected_node()
                 .context("Select a literal Notes or Variation node for MIDI recording")?;
@@ -278,7 +273,7 @@ impl App {
                 node.display_name(),
                 kind_label(&node.body)
             );
-            id
+            Ok(id)
         } else {
             self.selected_node()
                 .filter(|&id| self.node(id).is_some_and(|n| is_recordable_notes(&n.body)))
@@ -304,9 +299,36 @@ impl App {
                     }
                     None
                 })
-                .context("Select a literal Notes or Variation node for MIDI recording")?
-        };
+                .context("Select a literal Notes or Variation node for MIDI recording")
+        }
+    }
 
+    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
+    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
+    pub(super) fn record_midi_note(
+        &mut self,
+        midi: u8,
+        vel: Velocity,
+    ) -> Result<(Outcome, String)> {
+        ensure!(
+            self.workspace().phrase_scope().local_placement().is_none(),
+            "Choose Source, Section or Visit to record notes"
+        );
+        // Keys played together make one chord, on the copy that took the first of them.
+        let playing = self.session().performance().playing;
+        let song_step = self.song_step_heard();
+        let chord = self.midi().recorded_step().filter(|step| {
+            playing
+                && step.document == self.doc().identity()
+                && step.pass == self.session().transport().pass()
+                && step.transport == self.transport_step()
+                && step.song == song_step
+                && self.node(step.node).is_some()
+        });
+        let node_id = match chord {
+            Some(step) => step.node,
+            None => self.midi_record_target()?,
+        };
         let is_variation = match &self.node(node_id).context("Node missing")?.body {
             NodeBody::Notes { .. } => false,
             NodeBody::Variation { .. } => true,
@@ -314,8 +336,7 @@ impl App {
         };
         let node_len = self.node_period(node_id).max(1);
 
-        let (step_idx, step_events, label, recorded_step) = if !self.session().performance().playing
-        {
+        let (step_idx, step_events, label) = if !playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
             let idx = self.cursor() % node_len;
@@ -325,25 +346,14 @@ impl App {
                 idx as u32,
                 vec![event],
                 format!("Step {}/{node_len} ← {}", idx + 1, note_name(midi)),
-                None,
             )
         } else {
-            let song_step = self.song_step_heard();
             // While the song plays, the note is written so that it plays back as it was
             // played here: in the key at this step, under the harmony it will follow.
             let pitch = self.pitch_sounding_at(midi, song_step, node_id);
             let idx = ((song_step as usize) % node_len) as u32;
             let mut step_events = self.material_context().authored_notes_at(node_id, idx)?;
-            let step = MidiRecordingStep {
-                document: self.doc().identity(),
-                node: node_id,
-                transport: self.transport_step(),
-                song: song_step,
-            };
-            if let Some(root) = step_events
-                .first_mut()
-                .filter(|_| self.midi().recorded_step() == Some(step))
-            {
+            if let Some(root) = step_events.first_mut().filter(|_| chord.is_some()) {
                 if root.pitch == pitch {
                     root.velocity = vel;
                 } else if let Some(tone) = root.chord.iter_mut().find(|tone| tone.pitch == pitch) {
@@ -367,7 +377,6 @@ impl App {
                 idx,
                 step_events,
                 format!("Rec step {} ← {}", idx + 1, note_name(midi)),
-                Some(step),
             )
         };
 
@@ -384,7 +393,20 @@ impl App {
                 events: step_events,
             }
         };
-        let mut out = self.commit_edit(edit)?;
+        let transport = self.transport_step();
+        let commit = match chord {
+            Some(_) => App::commit_exactly,
+            None => App::commit_to_copy,
+        };
+        let change = self.describe_edit(&edit);
+        let (mut out, copy) = commit(self, vec![edit], change, Vec::new())?;
+        let recorded_step = playing.then(|| MidiRecordingStep {
+            document: self.doc().identity(),
+            node: copy.unwrap_or(node_id),
+            pass: self.session().transport().pass(),
+            transport,
+            song: song_step,
+        });
         self.capture_mut().record_midi_step(recorded_step);
         self.set_status(label.clone());
         out.midi_feedback.push(MidiFeedback::Display {

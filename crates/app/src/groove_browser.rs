@@ -494,9 +494,7 @@ impl App {
                     .project()
                     .compile_filter_node(nid)
                     .context("Active Filter node could not be compiled")?;
-                let node_name = self
-                    .node(nid)
-                    .map_or_else(|| format!("Node {nid}"), Node::display_name);
+                let node_name = self.project().node_name(nid);
                 FilterEnvPreset::from_compiled(
                     fp.env_pattern,
                     format!("{node_name} Groove"),
@@ -559,7 +557,7 @@ impl App {
         })?);
 
         let label = format!("Forked '{}' → editable node '{base_name}'", preset.name);
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         self.workspace_mut().select_node(Some(base_id));
         Ok(out)
     }
@@ -588,9 +586,7 @@ impl App {
                     .project()
                     .compile_filter_node(nid)
                     .context("Active Filter node cannot be exported as a groove")?;
-                let node_name = self
-                    .node(nid)
-                    .map_or_else(|| format!("Node {nid}"), Node::display_name);
+                let node_name = self.project().node_name(nid);
                 (
                     compiled,
                     node_name.clone(),

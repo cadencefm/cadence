@@ -1,9 +1,9 @@
 //! Unified Element & Per-Parameter Bind Radial builders across all domain entities.
 
 use super::{
-    dynamic_petal_tag, BranchPatternPreset, NoteSculptField, PatternNoteTweak,
+    dynamic_petal_tag, BranchPatternPreset, NoteSculptField, ParamCommand, PatternNoteTweak,
     PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialPetal,
-    RadialRing, RadialTarget, RootMaterialKind,
+    RadialRing, RadialTarget, RootMaterialKind, StageCommand,
 };
 use crate::layout::{DeckKind, TileId};
 use crate::pointer::HoveredEntity;
@@ -12,7 +12,7 @@ use crate::verbs::ObjectVerb;
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
-use cadence_core::material::{Id, Node, NodeBody, NodeType, Project, ValueUnit};
+use cadence_core::material::{Id, NodeBody, NodeType, Project, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
@@ -167,7 +167,7 @@ fn audition_rack_petal(rack_id: Id) -> RadialPetal {
     RadialPetal::action(
         'a',
         "Audition",
-        RadialCommand::AuditionRack { rack_id },
+        RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Rack(RackRef::Rack(rack_id)))),
         None,
         false,
     )
@@ -513,7 +513,8 @@ impl App {
             address,
             Some(param_label.into()),
             disabled,
-        )];
+        )
+        .in_link_menu()];
 
         if address.is_automatable() {
             if cadence_core::macros::MacroBinding::accepts(address) {
@@ -541,7 +542,7 @@ impl App {
                         RadialPetal::action(
                             tag,
                             label,
-                            RadialCommand::BindParamToMacro { address, slot },
+                            ParamCommand::BindToMacro { slot }.on(address),
                             badge,
                             false,
                         )
@@ -558,7 +559,7 @@ impl App {
             petals.push(RadialPetal::action(
                 't',
                 "MIDI Learn",
-                RadialCommand::MidiLearnParam { address },
+                ParamCommand::MidiLearn.on(address),
                 Some("CC".into()),
                 false,
             ));
@@ -568,10 +569,7 @@ impl App {
             curve_petals.push(RadialPetal::action(
                 'c',
                 "New Modulation…",
-                RadialCommand::AttachModulation {
-                    address,
-                    node: None,
-                },
+                ParamCommand::Modulate { node: None }.on(address),
                 Some("CURVE".into()),
                 false,
             ));
@@ -591,10 +589,10 @@ impl App {
                 curve_petals.push(RadialPetal::action(
                     dynamic_petal_tag(idx).unwrap_or('v'),
                     node.display_name(),
-                    RadialCommand::AttachModulation {
-                        address,
+                    ParamCommand::Modulate {
                         node: Some(node.id),
-                    },
+                    }
+                    .on(address),
                     None,
                     false,
                 ));
@@ -618,7 +616,7 @@ impl App {
                 petals.push(RadialPetal::action(
                     'x',
                     "Unlink Modulations",
-                    RadialCommand::UnlinkAllModulations { address },
+                    ParamCommand::UnlinkModulations.on(address),
                     Some(format!("{mod_count}")),
                     true,
                 ));
@@ -637,7 +635,7 @@ impl App {
                     } else {
                         "Pin to Quick"
                     },
-                    RadialCommand::ToggleRackPin { address },
+                    ParamCommand::ToggleRackPin.on(address),
                     Some(if is_pinned { "PINNED" } else { "QUICK" }.into()),
                     false,
                 ));
@@ -645,14 +643,14 @@ impl App {
             petals.push(RadialPetal::action(
                 'r',
                 "Reset Default",
-                RadialCommand::ResetParamDefault { address },
+                ParamCommand::Reset.on(address),
                 Some("0".into()),
                 false,
             ));
             petals.push(RadialPetal::action(
                 'e',
                 "Exact Value…",
-                RadialCommand::ExactParamInput { address },
+                ParamCommand::EnterValue.on(address),
                 Some("=".into()),
                 false,
             ));
@@ -758,7 +756,7 @@ impl App {
         let stage_node = project.node(node_id);
         let open_id = curve_id.unwrap_or(node_id);
         let param_node = project.node(open_id);
-        let stage_name = stage_node.map_or_else(|| "Stage".to_string(), Node::display_name);
+        let stage_name = project.node_name(node_id);
         let subtitle = stage_node.map(|n| n.body.summary());
 
         let mut petals = Vec::new();
@@ -790,7 +788,7 @@ impl App {
         petals.push(RadialPetal::action(
             'e',
             "Open Material",
-            RadialCommand::OpenChainStage { node_id: open_id },
+            StageCommand::Select.on(open_id),
             Some("EDIT".into()),
             false,
         ));
@@ -1301,7 +1299,7 @@ impl App {
             RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionLane { lane_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Lane(lane_id))),
                 None,
                 false,
             ),
@@ -1451,7 +1449,7 @@ impl App {
     fn build_pattern_ring(&self, node_id: Id, step: usize) -> RadialRing {
         let scope = self.workspace().pattern_scope();
         let node = self.node(node_id);
-        let name = node.map_or_else(|| "Pattern".to_string(), Node::display_name);
+        let name = self.project().node_name(node_id);
         let subtitle = Some(format!("Step {}", step + 1));
         let node_ty = self.doc().project().node_type(node_id).ok();
         let is_literal = node.is_some_and(|n| {
@@ -1474,7 +1472,7 @@ impl App {
             Some(RadialPetal::action(
                 'c',
                 "Clear Pattern",
-                RadialCommand::ClearPattern { node_id },
+                StageCommand::Clear.on(node_id),
                 Some("EMPTY".into()),
                 true,
             ))
@@ -1520,20 +1518,14 @@ impl App {
             transform_petals.push(RadialPetal::action(
                 'e',
                 "Octave Up",
-                RadialCommand::PatternTransform {
-                    node_id,
-                    op: PatternQuickTransform::Transpose(12),
-                },
+                StageCommand::Transform(PatternQuickTransform::Transpose(12)).on(node_id),
                 Some("+1 OCT".into()),
                 false,
             ));
             transform_petals.push(RadialPetal::action(
                 's',
                 "Octave Down",
-                RadialCommand::PatternTransform {
-                    node_id,
-                    op: PatternQuickTransform::Transpose(-12),
-                },
+                StageCommand::Transform(PatternQuickTransform::Transpose(-12)).on(node_id),
                 Some("-1 OCT".into()),
                 false,
             ));
@@ -1543,20 +1535,14 @@ impl App {
                 RadialPetal::action(
                     'r',
                     "Reverse",
-                    RadialCommand::PatternTransform {
-                        node_id,
-                        op: PatternQuickTransform::Reverse,
-                    },
+                    StageCommand::Transform(PatternQuickTransform::Reverse).on(node_id),
                     None,
                     false,
                 ),
                 RadialPetal::action(
                     'f',
                     "Invert",
-                    RadialCommand::PatternTransform {
-                        node_id,
-                        op: PatternQuickTransform::Invert,
-                    },
+                    StageCommand::Transform(PatternQuickTransform::Invert).on(node_id),
                     None,
                     false,
                 ),
@@ -1580,7 +1566,7 @@ impl App {
                         transform_petals.push(RadialPetal::action(
                             tag,
                             label,
-                            RadialCommand::PatternTransform { node_id, op },
+                            StageCommand::Transform(op).on(node_id),
                             Some(badge.into()),
                             false,
                         ));
@@ -1592,7 +1578,7 @@ impl App {
             transform_petals.push(RadialPetal::action(
                 'w',
                 "Add Transform…",
-                RadialCommand::DerivePattern { node_id },
+                StageCommand::Derive.on(node_id),
                 Some("DERIVE".into()),
                 false,
             ));
@@ -1684,33 +1670,33 @@ impl App {
                 RadialPetal::action(
                     'q',
                     "Quantize Both",
-                    RadialCommand::QuantizePatternNotes {
-                        node_id,
+                    StageCommand::QuantizeNotes {
                         step,
                         mode: QuantizeMode::Both,
-                    },
+                    }
+                    .on(node_id),
                     Some("START+GATE".into()),
                     false,
                 ),
                 RadialPetal::action(
                     's',
                     "Snap Start",
-                    RadialCommand::QuantizePatternNotes {
-                        node_id,
+                    StageCommand::QuantizeNotes {
                         step,
                         mode: QuantizeMode::Start,
-                    },
+                    }
+                    .on(node_id),
                     Some("OFFSET 0".into()),
                     false,
                 ),
                 RadialPetal::action(
                     'g',
                     "Snap Gate",
-                    RadialCommand::QuantizePatternNotes {
-                        node_id,
+                    StageCommand::QuantizeNotes {
                         step,
                         mode: QuantizeMode::Gate,
-                    },
+                    }
+                    .on(node_id),
                     Some("GRID".into()),
                     false,
                 ),
@@ -1794,7 +1780,7 @@ impl App {
                 RadialPetal::action(
                     'f',
                     "Fork Pattern",
-                    RadialCommand::ForkNode { node_id },
+                    StageCommand::Fork.on(node_id),
                     None,
                     false,
                 ),
@@ -1815,14 +1801,14 @@ impl App {
                 RadialPetal::action(
                     'a',
                     "Audition",
-                    RadialCommand::AuditionNode { node_id },
+                    RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                     None,
                     false,
                 ),
                 RadialPetal::action(
                     'e',
                     "Edit Def…",
-                    RadialCommand::EditNodeDefinition { node_id },
+                    StageCommand::EditDefinition.on(node_id),
                     Some("FORM".into()),
                     false,
                 ),
@@ -1840,10 +1826,7 @@ impl App {
                         tools_sub.push(RadialPetal::action(
                             'd',
                             format!("Clear {row_name} Row"),
-                            RadialCommand::ClearPatternPitchRow {
-                                node_id,
-                                midi: v.midi,
-                            },
+                            StageCommand::ClearPitchRow { midi: v.midi }.on(node_id),
                             Some("ROW".into()),
                             true,
                         ));
@@ -1863,11 +1846,11 @@ impl App {
             transform_petals.push(RadialPetal::action(
                 'q',
                 "Quantize Grid",
-                RadialCommand::QuantizePatternNotes {
-                    node_id,
+                StageCommand::QuantizeNotes {
                     step,
                     mode: QuantizeMode::Both,
-                },
+                }
+                .on(node_id),
                 Some("SNAP".into()),
                 false,
             ));
@@ -1975,7 +1958,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'f',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));
@@ -1989,7 +1972,7 @@ impl App {
                 petals.push(RadialPetal::action(
                     'a',
                     "Toggle Hit",
-                    RadialCommand::ToggleRhythmStep { node_id, step },
+                    StageCommand::ToggleRhythmStep { step }.on(node_id),
                     Some(if hit { "ON" } else { "OFF" }.into()),
                     false,
                 ));
@@ -1997,7 +1980,7 @@ impl App {
                     petals.push(RadialPetal::action(
                         'd',
                         "Clear Step",
-                        RadialCommand::ClearRhythmStep { node_id, step },
+                        StageCommand::ClearRhythmStep { step }.on(node_id),
                         None,
                         false,
                     ));
@@ -2021,7 +2004,7 @@ impl App {
                     petals.push(RadialPetal::action(
                         tag,
                         label,
-                        RadialCommand::SetNodeValueMode { node_id, mode },
+                        StageCommand::SetValueMode(mode).on(node_id),
                         (mode == current).then(|| "ACTIVE".into()),
                         false,
                     ));
@@ -2030,7 +2013,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'a',
                 "Assign to Param…",
-                RadialCommand::AssignValueToParam { node_id },
+                StageCommand::AssignToParam.on(node_id),
                 Some("MOD".into()),
                 false,
             ));
@@ -2051,7 +2034,7 @@ impl App {
         petals.push(RadialPetal::action(
             'e',
             "Edit Def…",
-            RadialCommand::EditNodeDefinition { node_id },
+            StageCommand::EditDefinition.on(node_id),
             Some("FORM".into()),
             false,
         ));
@@ -2059,14 +2042,14 @@ impl App {
             RadialPetal::action(
                 'f',
                 "Fork Pattern",
-                RadialCommand::ForkNode { node_id },
+                StageCommand::Fork.on(node_id),
                 None,
                 false,
             ),
             RadialPetal::action(
                 'g',
                 "Inspect Pattern",
-                RadialCommand::InspectNode { node_id },
+                StageCommand::Inspect.on(node_id),
                 None,
                 false,
             ),
@@ -2091,7 +2074,7 @@ impl App {
             node_tools.push(RadialPetal::action(
                 'e',
                 "Freeze to Literal",
-                RadialCommand::FreezeNode { node_id },
+                StageCommand::Freeze.on(node_id),
                 Some("BAKE".into()),
                 false,
             ));
@@ -2108,7 +2091,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));
@@ -2126,7 +2109,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Point",
-                RadialCommand::DeleteValuePoint { node_id, step },
+                StageCommand::DeleteValuePoint { step }.on(node_id),
                 None,
                 true,
             ));
@@ -2137,7 +2120,7 @@ impl App {
 
     fn build_material_node_ring(&self, node_id: Id) -> RadialRing {
         let node = self.node(node_id);
-        let name = node.map_or_else(|| "Material".to_string(), Node::display_name);
+        let name = self.project().node_name(node_id);
         let subtitle = node.map(|n| n.body.summary());
         let node_ty = self.doc().project().node_type(node_id).ok();
         let mut petals = Vec::new();
@@ -2145,7 +2128,7 @@ impl App {
         petals.push(RadialPetal::action(
             'e',
             "Open Material",
-            RadialCommand::OpenMaterialInPattern { node_id },
+            StageCommand::Open.on(node_id),
             Some("EDIT".into()),
             false,
         ));
@@ -2153,7 +2136,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));
@@ -2161,14 +2144,14 @@ impl App {
                 petals.push(RadialPetal::action(
                     'd',
                     "Place Lane",
-                    RadialCommand::PlaceMaterialOnSelectedLane { node_id },
+                    StageCommand::PlaceOnSelectedLane.on(node_id),
                     Some("ARRANGE".into()),
                     false,
                 ));
                 petals.push(RadialPetal::action(
                     's',
                     "Add to Launch",
-                    RadialCommand::AddMaterialToLaunch { node_id },
+                    StageCommand::AddToLaunch.on(node_id),
                     Some("SLOT".into()),
                     false,
                 ));
@@ -2446,7 +2429,7 @@ impl App {
             RadialPetal::action(
                 't',
                 "MIDI Learn",
-                RadialCommand::MidiLearnParam { address: addr },
+                ParamCommand::MidiLearn.on(addr),
                 Some("CC".into()),
                 false,
             ),
@@ -3434,9 +3417,7 @@ impl App {
             open_target = target.map(GraphTarget::from);
             match target {
                 Some(CompositionTarget::Node(id)) => {
-                    let name = self
-                        .node(id)
-                        .map_or_else(|| format!("Node {id}"), Node::display_name);
+                    let name = self.project().node_name(id);
                     let kind = self.node(id).map_or("Material", |n| n.body.label());
                     if let Some(NodeBody::Apply { op, bypassed, .. }) =
                         self.node(id).map(|n| &n.body)
@@ -3600,7 +3581,7 @@ impl App {
             RadialPetal::action(
                 't',
                 "MIDI Learn",
-                RadialCommand::MidiLearnParam { address: addr },
+                ParamCommand::MidiLearn.on(addr),
                 Some("CC".into()),
                 false,
             ),
@@ -3861,7 +3842,7 @@ impl App {
                 petals.push(RadialPetal::action(
                     't',
                     "MIDI Learn",
-                    RadialCommand::MidiLearnParam { address },
+                    ParamCommand::MidiLearn.on(address),
                     Some("CC".into()),
                     false,
                 ));
@@ -3966,11 +3947,7 @@ impl App {
             RadialPetal::action(
                 tag,
                 label,
-                RadialCommand::BranchPattern {
-                    tile,
-                    node_id,
-                    preset,
-                },
+                StageCommand::Branch { tile, preset }.on(node_id),
                 Some(badge.to_owned()),
                 false,
             )
@@ -3979,9 +3956,7 @@ impl App {
     }
 
     fn build_branch_pattern_ring(&self, tile: Option<TileId>, node_id: Id) -> RadialRing {
-        let name = self
-            .node(node_id)
-            .map_or_else(|| "Pattern".into(), Node::display_name);
+        let name = self.project().node_name(node_id);
         RadialRing::new(
             format!("+ BRANCH FROM {name}"),
             Some("Non-destructive child · parent stays linked".into()),

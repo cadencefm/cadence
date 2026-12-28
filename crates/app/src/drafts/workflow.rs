@@ -381,9 +381,7 @@ impl WorkflowDraft {
             ),
             WorkflowKind::EditLaunchable { .. } => String::new(),
             WorkflowKind::FreezeNode(id) => {
-                let base = project
-                    .node(id)
-                    .map_or_else(|| "Node".to_string(), |n| n.display_name());
+                let base = project.node_name(id);
                 unique_name(
                     &format!("{base} frozen"),
                     project.nodes.iter().filter_map(|n| n.name_str()),

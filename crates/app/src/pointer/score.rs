@@ -1,5 +1,6 @@
 use super::*;
 use crate::layout::ScoreInlineFocus;
+use crate::verbs::ObjectVerb;
 
 /// Score commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -293,10 +294,10 @@ impl ScoreOp {
                 Ok(Outcome::default())
             }
             Self::ToggleLaneMute { lane_id } => {
-                app.set_lane_muted(lane_id, !app.effective_lane_muted(lane_id))
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane_id)))
             }
             Self::ToggleLaneSolo { lane_id } => {
-                app.set_lane_solo(lane_id, !app.effective_lane_solo(lane_id))
+                app.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane_id)))
             }
             Self::CreateAndPlacePatternAt { lane_id, step } => {
                 app.create_and_place_pattern_on_lane(lane_id, step)

@@ -13,7 +13,7 @@ use cadence_core::{
     music::{ChordTone, NoteEvent, Pitch},
     params::ValueMode,
     rack::RackPatch,
-    runtime::AudioSnapshot,
+    runtime::{AudioSnapshot, MidiMessage},
 };
 fn shared_chord_two_visit_project() -> Project {
     let mut p = Project::empty();
@@ -214,6 +214,94 @@ fn bypass_in_build_ii() {
         material_rack(&app).focused_stage_id,
         app.project().instances[1].node_overrides[0].1
     );
+}
+/// A switch can still name the shared stage after the visit has its own copy.
+#[test]
+fn a_visits_stage_switched_twice_plays_as_it_did() {
+    use cadence_app::pointer::{MaterialOp, ScoreOp};
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    let sounding = |app: &App| {
+        let trace = app.project().trace_step(21, 35, &[]).unwrap();
+        trace.sounding_notes.len()
+    };
+    let mut heard = vec![sounding(&app)];
+    for _ in 0..2 {
+        app.apply_pointer_op(MaterialOp::ToggleTransformBypass { node_id: 6 })
+            .unwrap();
+        heard.push(sounding(&app));
+    }
+    assert_eq!(heard, [0, 1, 0]);
+}
+/// `W` and `S` over a stage reach the lane its Material Rack shows, even for a visit's own copy
+/// and while another lane that reads the same stage is selected.
+#[test]
+fn keys_over_a_stage_reach_the_lane_the_material_rack_shows() {
+    use cadence_app::pointer::{HoveredContext, HoveredEntity, MaterialOp, ScoreOp, WorkspaceOp};
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    let press_over = |app: &mut App, node_id: u64, key: &str| {
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: Some(tile),
+            deck: Some(DeckKind::Pattern),
+            entity: Some(HoveredEntity::PatternSource { node_id }),
+            param: None,
+            radial_target: None,
+        }));
+        app.press_keys([key]).unwrap();
+        let flags = app.flags();
+        let heard = [10, 11].map(|rack| {
+            (
+                flags.muted_racks.contains(&rack),
+                flags.solo_racks.contains(&rack),
+            )
+        });
+        app.press_keys([key]).unwrap();
+        assert!(app.flags().is_empty(), "{}", app.status());
+        app.set_hovered_context(None);
+        heard
+    };
+    let arp_only = |muted, soloed| [(false, false), (muted, soloed)];
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::ToggleTransformBypass { node_id: 4 })
+        .unwrap();
+    let copy = app.project().instances[1].node_overrides[0].1;
+    assert_ne!(material_rack(&app).focused_stage_id, copy);
+    assert_eq!(press_over(&mut app, copy, "s"), arp_only(false, true));
+
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
+        .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 0,
+    })
+    .unwrap();
+    assert_eq!(press_over(&mut app, 1, "w"), arp_only(true, false));
 }
 #[test]
 fn selecting_placements_follows_both_visits() {
@@ -444,6 +532,11 @@ fn palette_opens_orbit_on_the_selected_repeat() {
         app.layout().focused().unwrap().target,
         cadence_app::layout::Target::Orbit(Some(41))
     );
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(
+        app.value_input_view().map(|input| input.title),
+        Some("RENAME · Material".into())
+    );
 }
 
 #[test]
@@ -618,6 +711,393 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
     .unwrap();
     assert_eq!(velocities(&app), baseline);
     assert_eq!(material_rack(&app).uses_count, 4);
+}
+
+/// Select the shared phrase in the second visit's Material Rack and edit that visit alone.
+fn edit_second_visit(app: &mut App) {
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: Some(0),
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+}
+
+#[test]
+fn quantizing_a_visit_leaves_the_shared_phrase_alone() {
+    let mut project = shared_chord_two_visit_project();
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+        unreachable!()
+    };
+    events[0].gate = NoteGate::new(1.3).unwrap();
+    let mut app = App::new_in_memory(project, "build.json".into()).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        WorkspacePreset::Compose,
+    ))
+    .unwrap();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.press_keys(["q", "s", "q", "q"]).unwrap();
+    assert_eq!(app.node(1), Some(&shared));
+    let NodeBody::Notes { events, .. } =
+        &app.node(material_rack(&app).focused_stage_id).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(events[0].gate, NoteGate::new(1.5).unwrap());
+}
+
+/// A dial gives the visit its own copy while the menu stays open. What the menu does next
+/// builds on that copy.
+#[test]
+fn a_menu_keeps_what_its_own_dial_just_changed() {
+    let mut project = shared_chord_two_visit_project();
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+        unreachable!()
+    };
+    events[0].gate = NoteGate::new(1.3).unwrap();
+    for keys in [["s", "q", "q"].as_slice(), &["t", "f"]] {
+        let mut app = App::new_in_memory(project.clone(), "build.json".into()).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::Compose,
+        ))
+        .unwrap();
+        edit_second_visit(&mut app);
+        app.press_keys(["q"]).unwrap();
+        // The first dial of a note's menu is its velocity.
+        app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+            stamp: app.overlay_stamp().unwrap(),
+            index: 0,
+            norm: 0.25,
+        })
+        .unwrap();
+        let visit = material_rack(&app).focused_stage_id;
+        let before = app.node(visit).unwrap().clone();
+        app.press_keys(keys.iter().copied()).unwrap();
+        let after = app.node(visit).unwrap();
+        assert_ne!(after.body, before.body, "{keys:?} {}", app.status());
+        let NodeBody::Notes { events, .. } = &after.body else {
+            unreachable!()
+        };
+        assert_eq!(events[0].velocity, Velocity::new(0.25).unwrap(), "{keys:?}");
+        assert_eq!(app.node(1), project.node(1));
+    }
+}
+
+/// Deleting a section's or visit's copy brings the shared phrase back there.
+#[test]
+fn deleting_a_copy_brings_the_original_back() {
+    for scope in [
+        MaterialEditScope::ThisVisit(41),
+        MaterialEditScope::SharedSection(30),
+    ] {
+        let mut app = two_visit_app();
+        edit_second_visit(&mut app);
+        let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+            tile,
+            scope,
+        })
+        .unwrap();
+        let before = app.project().clone();
+        app.press_keys(["q"]).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+            stamp: app.overlay_stamp().unwrap(),
+            index: 0,
+            norm: 0.25,
+        })
+        .unwrap();
+        let edited = app.project().clone();
+        app.press_keys(["t", "c", "x"]).unwrap();
+        assert!(app.status().contains("this copy of 'Chord Cell'"));
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.project(), &before, "{scope:?} {}", app.status());
+        assert_eq!(material_rack(&app).focused_stage_id, 1);
+        app.apply(cadence_app::Action::Undo).unwrap();
+        assert_eq!(app.project(), &edited);
+    }
+}
+
+/// A Macro linked from a dial moves the copy that the dial just changed.
+#[test]
+fn linking_a_moved_dial_links_the_copy_in_use() {
+    use cadence_core::params::{NodeParam, ParamRef};
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 4,
+        step: None,
+    })
+    .unwrap();
+    app.press_keys(["q"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+        stamp: app.overlay_stamp().unwrap(),
+        index: 0,
+        norm: 0.5,
+    })
+    .unwrap();
+    let copy = material_rack(&app).focused_stage_id;
+    assert_ne!(copy, 4);
+    let open_links =
+        cadence_app::pointer::SheetOp::Ring(cadence_app::pointer::RingOp::Bind { index: 0 });
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(open_links))
+        .unwrap();
+    app.press_keys(["w", "1"]).unwrap();
+    let linked: Vec<_> = app
+        .project()
+        .macros
+        .iter()
+        .flat_map(|control| control.bindings.iter().map(|binding| binding.target))
+        .collect();
+    assert_eq!(
+        linked,
+        [ParamRef::Node {
+            node: copy,
+            param: NodeParam::ArpRate
+        }]
+    );
+}
+
+/// An octave shift on a derived stage adds a transform. It follows the Edit scope as a shift of
+/// the notes themselves does.
+#[test]
+fn an_octave_shift_on_a_transform_changes_only_the_chosen_visit() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 4,
+        step: None,
+    })
+    .unwrap();
+    let heard = |app: &App| {
+        [0, 32].map(|step| {
+            let trace = app.project().trace_step(21, step, &[]).unwrap();
+            trace.sounding_notes[0].midi
+        })
+    };
+    let [first, second] = heard(&app);
+    for (scope, expected) in [
+        (MaterialEditScope::PlacementLocal(101), [first, second]),
+        (MaterialEditScope::ThisVisit(41), [first, second + 12]),
+    ] {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+            tile,
+            scope,
+        })
+        .unwrap();
+        let _ = app.press_keys(["q", "t", "e"]);
+        assert_eq!(heard(&app), expected, "{scope:?} {}", app.status());
+    }
+}
+
+#[test]
+fn a_recorded_key_lands_in_the_visit_being_edited() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.toggle_midi_record();
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 67,
+        velocity: 100,
+    })
+    .unwrap();
+    assert_eq!(app.node(1), Some(&shared));
+    let visit = material_rack(&app).focused_stage_id;
+    assert_ne!(visit, 1);
+    assert_ne!(app.node(visit).unwrap().body, shared.body);
+}
+
+fn play_chord(app: &mut App) {
+    for note in [60, 64, 67] {
+        play_key(app, note);
+    }
+}
+
+#[test]
+fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    play_chord(&mut app);
+    assert_eq!(app.node(1), Some(&shared));
+    let NodeBody::Notes { events, .. } =
+        &app.node(material_rack(&app).focused_stage_id).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].chord.len(), 2);
+}
+
+fn chord_sizes(app: &App, node: u64) -> Vec<usize> {
+    let NodeBody::Notes { events, .. } = &app.node(node).unwrap().body else {
+        unreachable!()
+    };
+    events.iter().map(|event| 1 + event.chord.len()).collect()
+}
+
+fn play_key(app: &mut App, note: u8) {
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note,
+        velocity: 100,
+    })
+    .unwrap();
+}
+
+/// "From here" starts a new phrase for the rest of the song. The whole chord joins it, even when
+/// it is chosen while the chord is held, so every later repeat plays all of it.
+#[test]
+fn a_chord_recorded_from_here_stays_together_in_every_later_repeat() {
+    for keys_before in [0, 1] {
+        let mut app = two_visit_app();
+        edit_second_visit(&mut app);
+        app.apply(cadence_app::Action::Play { playing: true })
+            .unwrap();
+        app.toggle_midi_record();
+        for (index, note) in [60, 64, 67].into_iter().enumerate() {
+            if index == keys_before {
+                app.set_from_here(true);
+            }
+            play_key(&mut app, note);
+        }
+        let later = app.selected_node().unwrap();
+        assert_eq!(chord_sizes(&app, later), [3], "{keys_before}");
+    }
+}
+
+/// A chord ends when playback stops or its first key is undone, even though the next key can
+/// fall on the same step of the song.
+#[test]
+fn a_new_take_or_an_undo_starts_a_new_chord() {
+    use cadence_app::Action;
+    let mut app = two_visit_app();
+    app.apply(Action::SelectNode { node: 1 }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.toggle_midi_record();
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 60);
+    app.apply(Action::Undo).unwrap();
+    play_key(&mut app, 62);
+    assert_eq!(chord_sizes(&app, 1), [1]);
+    play_key(&mut app, 65);
+    assert_eq!(chord_sizes(&app, 1), [2]);
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 67);
+    assert_eq!(chord_sizes(&app, 1), [1]);
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    let first = app.node(1).unwrap().clone();
+    app.apply(Action::CreateNode {
+        name: Some("Answer".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: Vec::new(),
+        },
+    })
+    .unwrap();
+    let answer = app.selected_node().unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 72);
+    assert_eq!(chord_sizes(&app, answer), [1], "{}", app.status());
+    assert_eq!(app.node(1), Some(&first));
+}
+
+/// `A` starts and stops playback too. A key belongs to the phrase that is open when it is played,
+/// not to one auditioned earlier.
+#[test]
+fn a_key_played_over_an_audition_goes_into_the_open_phrase() {
+    use cadence_app::Action;
+    for first_with_audition in [false, true] {
+        let mut app = two_visit_app();
+        app.apply(Action::SelectNode { node: 1 }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.toggle_midi_record();
+        let toggle = |app: &mut App, audition: bool| {
+            app.press_keys([if audition { "a" } else { "Space" }])
+                .unwrap();
+        };
+        toggle(&mut app, first_with_audition);
+        assert!(app.playing(), "{}", app.status());
+        play_key(&mut app, 60);
+        toggle(&mut app, first_with_audition);
+        assert!(!app.playing());
+        let first = app.node(1).unwrap().clone();
+        app.apply(Action::CreateNode {
+            name: Some("Answer".into()),
+            body: NodeBody::Notes {
+                length_steps: 4,
+                events: Vec::new(),
+            },
+        })
+        .unwrap();
+        let answer = app.selected_node().unwrap();
+        app.apply(Action::Audition {
+            node: answer,
+            length: None,
+        })
+        .unwrap();
+        assert!(app.playing(), "{}", app.status());
+        play_key(&mut app, 72);
+        play_key(&mut app, 76);
+        assert_eq!(chord_sizes(&app, answer), [2], "{}", app.status());
+        app.apply(Action::RestartLoop).unwrap();
+        play_key(&mut app, 79);
+        assert_eq!(chord_sizes(&app, answer), [1], "{}", app.status());
+        assert_eq!(app.node(1), Some(&first));
+    }
+}
+
+/// Recording can also start from another lens, where the edit may move the selection.
+#[test]
+fn a_key_recorded_with_the_score_focused_says_where_it_went() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: Some(0),
+    })
+    .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(score))
+        .unwrap();
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    play_chord(&mut app);
+    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(events[0].chord.len(), 2);
+    assert!(app.status().contains("Rec step 1"), "{}", app.status());
 }
 
 #[test]

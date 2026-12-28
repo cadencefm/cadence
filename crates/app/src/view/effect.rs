@@ -972,10 +972,7 @@ impl App {
                             let c = project
                                 .compile_filter_node(pid)
                                 .unwrap_or_else(|| self.filter_grooves().compiled(eff.env_pattern));
-                            let lbl = project.node(pid).map_or_else(
-                                || format!("Node #{pid}"),
-                                |n| format!("Node: {}", n.display_name()),
-                            );
+                            let lbl = format!("Node: {}", project.node_name(pid));
                             (c, lbl)
                         }
                         None => (

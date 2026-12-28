@@ -329,7 +329,7 @@ impl App {
                 let song_bars = self.project().bars.get();
                 let span = Span::score(song_bars, self.arrange_max_visible_bars());
                 let mode = self.follow_mode();
-                let clock = self.playback_clock(self.session().transport().step);
+                let clock = self.playback_clock(self.session().transport().step());
                 let owners = self.owners();
                 let Some(viewport) = owners.workspace.score_at_mut(tile) else {
                     return;

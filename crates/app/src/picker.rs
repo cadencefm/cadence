@@ -1061,9 +1061,7 @@ impl App {
 
     pub(crate) fn open_material_uses_picker(&mut self, node_id: Id) -> Result<Outcome> {
         let project = self.doc().project();
-        let node_name = project
-            .node(node_id)
-            .map_or_else(|| "Material".into(), Node::display_name);
+        let node_name = project.node_name(node_id);
         let mut targets: Vec<(Id, Id, u32)> = Vec::new();
         let mut items: Vec<(Id, String, String)> = Vec::new();
         let bar_map = project.bar_map();
@@ -1074,9 +1072,7 @@ impl App {
             };
             let Some(pl) = block.as_play() else { continue };
             let lane_name = project.lane(at.lane).map_or("Lane", |l| l.name.as_str());
-            let name = project
-                .node(pl.node)
-                .map_or_else(|| "Material".into(), Node::display_name);
+            let name = project.node_name(pl.node);
             let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(at.song_step));
             let section = block
                 .home
@@ -2556,7 +2552,7 @@ impl App {
                     let steps = self.doc().project().time_signature_at(0).steps_per_bar();
                     let ids = self.doc().fresh_ids(1)?;
                     let node_id = ids[0];
-                    let res = self.commit(
+                    let res = self.commit_by_id(
                         vec![
                             Edit::PutNode {
                                 node: Node {
@@ -2886,11 +2882,7 @@ impl App {
                     .node(target_node)
                     .cloned()
                     .context("Stage node missing")?;
-                let new_name = self
-                    .doc()
-                    .project()
-                    .node(chosen)
-                    .map_or_else(|| "Node".into(), Node::display_name);
+                let new_name = self.doc().project().node_name(chosen);
                 let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body else {
                     bail!("Selected stage no longer has a side input");
                 };
@@ -2902,7 +2894,7 @@ impl App {
                 let scope = self.workspace().material_state().edit_scope;
                 let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let out = self.commit(vec![Edit::PutNode { node }], label)?;
                 let effective = self
                     .project()
                     .resolve_node_override(scope.override_scope(), authored)

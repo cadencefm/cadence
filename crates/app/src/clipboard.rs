@@ -193,9 +193,7 @@ impl App {
                 .selected_placement()
                 .and_then(|id| self.placement(id))
                 .context("Move onto a placement to yank it")?;
-            let name = self
-                .node(placement.node)
-                .map_or_else(|| "placement".into(), Node::display_name);
+            let name = self.project().node_name(placement.node);
             self.workspace_mut()
                 .copy(Clip::Placement(placement.clone()));
             self.copied(format!("Copied {name}"));
@@ -359,9 +357,7 @@ impl App {
                     "Cannot paste placement past the {}-bar arrangement limit",
                     cadence_core::material::MAX_BARS
                 );
-                let node_name = self
-                    .node(placement.node)
-                    .map_or_else(|| "placement".into(), Node::display_name);
+                let node_name = self.project().node_name(placement.node);
                 placement.start_step = start as i32;
                 placement.id = self.doc().fresh_ids(1)?[0];
                 // It is written where the block under the cursor is, so that it is heard
@@ -383,7 +379,7 @@ impl App {
                         u64::from(start) - span.start_step + 1
                     )
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.commit(edits, label)?;
                 self.move_score_cursor(None, start);
                 Ok(out)
             }
@@ -442,7 +438,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} note steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.commit(edits, label)?;
                 self.set_cursor(start);
                 Ok(out)
             }
@@ -485,7 +481,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} rhythm steps at step {}", start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.commit(edits, label)?;
                 self.set_cursor(start);
                 Ok(out)
             }
@@ -556,7 +552,7 @@ impl App {
                 } else {
                     format!("Pasted {written} value points at step {}", dest_start + 1)
                 };
-                let out = self.commit_material(edits, label)?;
+                let out = self.commit(edits, label)?;
                 self.set_cursor(dest_start as usize);
                 Ok(out)
             }

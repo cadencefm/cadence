@@ -311,6 +311,16 @@ pub enum PatternQuickTransform {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialCommand {
     Object(ObjectCommand),
+    /// Reads or changes one Material stage. A menu aims it at the copy in the Edit scope.
+    Stage {
+        node_id: Id,
+        command: StageCommand,
+    },
+    /// Reads or changes one control, on the copy in the Edit scope when it belongs to a stage.
+    Param {
+        address: ParamRef,
+        command: ParamCommand,
+    },
 
     // ── Arrange Placement ──
     OpenArrangePlacement {
@@ -351,9 +361,6 @@ pub enum RadialCommand {
     },
 
     // ── Chain Stage ──
-    OpenChainStage {
-        node_id: Id,
-    },
     WrapChainStage {
         site: ChainSite,
     },
@@ -371,9 +378,6 @@ pub enum RadialCommand {
     PlaceExistingOnLane {
         lane_id: Id,
         step: u32,
-    },
-    AuditionLane {
-        lane_id: Id,
     },
     OpenRack {
         rack: RackRef,
@@ -396,40 +400,6 @@ pub enum RadialCommand {
     },
     /// Open the full create / generator chooser (`C`) for advanced algebra/generators.
     OpenCreateChooser,
-    /// Quantize note start micro-timing and/or gate lengths to the step grid.
-    QuantizePatternNotes {
-        node_id: Id,
-        step: usize,
-        mode: QuantizeMode,
-    },
-    /// Open a Material node in the Pattern Lens from Bank / Material radial.
-    OpenMaterialInPattern {
-        node_id: Id,
-    },
-    /// Place a Material node onto the currently selected Arrange lane at cursor bar.
-    PlaceMaterialOnSelectedLane {
-        node_id: Id,
-    },
-    /// Add a Material node as a launch slot on the currently selected Bank lane.
-    AddMaterialToLaunch {
-        node_id: Id,
-    },
-    EditNodeDefinition {
-        node_id: Id,
-    },
-    PatternTransform {
-        node_id: Id,
-        op: PatternQuickTransform,
-    },
-    DerivePattern {
-        node_id: Id,
-    },
-    ForkNode {
-        node_id: Id,
-    },
-    AuditionNode {
-        node_id: Id,
-    },
     TogglePatternGhosts,
     PatternVoicing {
         op: crate::phrase_bloom::PhraseVoicingOp,
@@ -452,32 +422,7 @@ pub enum RadialCommand {
     DeletePatternNote {
         step: usize,
     },
-    ToggleRhythmStep {
-        node_id: Id,
-        step: usize,
-    },
-    ClearRhythmStep {
-        node_id: Id,
-        step: usize,
-    },
     NewEuclideanNode,
-    SetNodeValueMode {
-        node_id: Id,
-        mode: ValueMode,
-    },
-    DeleteValuePoint {
-        node_id: Id,
-        step: usize,
-    },
-    AssignValueToParam {
-        node_id: Id,
-    },
-    FreezeNode {
-        node_id: Id,
-    },
-    InspectNode {
-        node_id: Id,
-    },
 
     // ── Rack Module / Cable / Zone ──
     RackAddModule {
@@ -494,9 +439,6 @@ pub enum RadialCommand {
         rack_id: Id,
     },
     OpenPresetBrowser {
-        rack_id: Id,
-    },
-    AuditionRack {
         rack_id: Id,
     },
     RackAddZone {
@@ -629,29 +571,6 @@ pub enum RadialCommand {
         index: u8,
         binding: usize,
     },
-    ToggleRackPin {
-        address: ParamRef,
-    },
-    MidiLearnParam {
-        address: ParamRef,
-    },
-    BindParamToMacro {
-        address: ParamRef,
-        slot: u8,
-    },
-    AttachModulation {
-        address: ParamRef,
-        node: Option<Id>,
-    },
-    UnlinkAllModulations {
-        address: ParamRef,
-    },
-    ResetParamDefault {
-        address: ParamRef,
-    },
-    ExactParamInput {
-        address: ParamRef,
-    },
 
     // ── Global Leader Commands (`g`, `t`, `z`, `v`, Stage, Interpolation) ──
     GoDeck(DeckKind),
@@ -699,24 +618,84 @@ pub enum RadialCommand {
         kind: DeckKind,
     },
     AddTileKind(DeckKind),
-    BranchPattern {
-        tile: Option<TileId>,
-        node_id: Id,
-        preset: BranchPatternPreset,
-    },
-    ClearPattern {
-        node_id: Id,
-    },
-    ClearPatternPitchRow {
-        node_id: Id,
-        midi: u8,
-    },
     KeepTakeSelection,
     DiscardTake,
     DevicesRescan,
     DevicesRestartAudio,
     DevicesAudioPanic,
     DevicesSaveConfig,
+}
+
+/// What a menu does to one Material stage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StageCommand {
+    /// Opens the stage in the Pattern lens.
+    Open,
+    /// Selects the stage where its chain is shown.
+    Select,
+    PlaceOnSelectedLane,
+    /// Adds the stage as a launch slot on the selected Bank lane.
+    AddToLaunch,
+    EditDefinition,
+    Derive,
+    Fork,
+    Branch {
+        tile: Option<TileId>,
+        preset: BranchPatternPreset,
+    },
+    Freeze,
+    Inspect,
+    Transform(PatternQuickTransform),
+    /// Moves notes and gate lengths onto the step grid.
+    QuantizeNotes {
+        step: usize,
+        mode: QuantizeMode,
+    },
+    Clear,
+    ClearPitchRow {
+        midi: u8,
+    },
+    ToggleRhythmStep {
+        step: usize,
+    },
+    ClearRhythmStep {
+        step: usize,
+    },
+    SetValueMode(ValueMode),
+    DeleteValuePoint {
+        step: usize,
+    },
+    AssignToParam,
+}
+
+impl StageCommand {
+    pub(crate) const fn on(self, node_id: Id) -> RadialCommand {
+        RadialCommand::Stage {
+            node_id,
+            command: self,
+        }
+    }
+}
+
+/// What a menu does to one control.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamCommand {
+    Reset,
+    EnterValue,
+    MidiLearn,
+    BindToMacro { slot: u8 },
+    Modulate { node: Option<Id> },
+    UnlinkModulations,
+    ToggleRackPin,
+}
+
+impl ParamCommand {
+    pub(crate) const fn on(self, address: ParamRef) -> RadialCommand {
+        RadialCommand::Param {
+            address,
+            command: self,
+        }
+    }
 }
 
 /// Semantic kind of one petal on a [`RadialRing`].
@@ -735,6 +714,9 @@ pub enum RadialPetalKind {
         address: ParamRef,
         label_override: Option<String>,
         disabled: bool,
+        /// Whether the dial opens a menu of its Macro, MIDI and curve links. The dial inside
+        /// that menu does not.
+        bindable: bool,
     },
     NoteSculpt {
         node_id: Id,
@@ -802,7 +784,29 @@ impl RadialPetal {
                 address,
                 label_override,
                 disabled,
+                bindable: true,
             },
+        }
+    }
+
+    /// This dial inside its own link menu, where it opens no further one.
+    fn in_link_menu(mut self) -> Self {
+        if let RadialPetalKind::Sculpt { bindable, .. } = &mut self.kind {
+            *bindable = false;
+        }
+        self
+    }
+
+    /// The parameter and name this dial's link menu is about, if the dial opens one.
+    pub(crate) fn bind_target(&self) -> Option<(ParamRef, &str)> {
+        match &self.kind {
+            RadialPetalKind::Sculpt {
+                address,
+                label_override,
+                bindable: true,
+                ..
+            } => Some((*address, label_override.as_deref().unwrap_or(&self.label))),
+            _ => None,
         }
     }
 

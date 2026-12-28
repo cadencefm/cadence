@@ -1420,14 +1420,7 @@ impl App {
             }
             Op::ForkNode => {
                 let id = self.selected_node().context("Select a node to fork")?;
-                let source = self.node(id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc().project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply_fork_node(id, name, None)
+                self.apply_fork_node(id, None, None)
             }
             Op::FreezeNode => {
                 let id = self.selected_node().context("Select a node to freeze")?;
@@ -1447,11 +1440,9 @@ impl App {
                 self.run_object_command(ObjectVerb::Delete.on(EntityRef::Node(id)))
             }
             Op::ToggleTransformBypass => {
-                if let Some(res) = self.detail_toggle_chain_bypass() {
-                    return res;
-                }
                 let id = self
-                    .selected_node()
+                    .selected_chain_stage()
+                    .or_else(|| self.selected_node())
                     .context("Select a transform stage to bypass")?;
                 self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(id)))
             }

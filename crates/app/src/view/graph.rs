@@ -8,7 +8,7 @@ use super::composition::{
     is_visible_node, lane_nodes, visible_upstream_inputs, walk_inline_input, CompositionEdgeKind,
 };
 use crate::{kind_label, App};
-use cadence_core::material::{Id, Node, NodeBody, Project};
+use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
@@ -21,6 +21,18 @@ pub enum GraphTarget {
     Macro(u8),
     Rack(RackRef),
     Effect(Id),
+}
+
+impl From<GraphTarget> for cadence_core::params::EntityRef {
+    fn from(target: GraphTarget) -> Self {
+        match target {
+            GraphTarget::Node(id) => Self::Node(id),
+            GraphTarget::Lane(id) => Self::Lane(id),
+            GraphTarget::Macro(index) => Self::Macro(index),
+            GraphTarget::Rack(rack) => Self::Rack(rack),
+            GraphTarget::Effect(id) => Self::Effect(id),
+        }
+    }
 }
 
 impl From<super::CompositionTarget> for GraphTarget {
@@ -300,9 +312,7 @@ impl App {
     pub(crate) fn graph_target_label(&self, target: GraphTarget) -> String {
         let project = self.project();
         match target {
-            GraphTarget::Node(id) => project
-                .node(id)
-                .map_or_else(|| format!("Node {id}"), Node::display_name),
+            GraphTarget::Node(id) => project.node_name(id),
             GraphTarget::Lane(id) => project
                 .lane(id)
                 .map_or_else(|| format!("Lane {id}"), |l| l.name.clone()),
@@ -637,7 +647,7 @@ impl App {
                 ) = match target {
                     GraphTarget::Node(id) => {
                         let node = project.node(id);
-                        let name = node.map_or_else(|| format!("Node {id}"), Node::display_name);
+                        let name = project.node_name(id);
                         let bypassed = node.is_some_and(|n| {
                             matches!(
                                 &n.body,
@@ -1013,9 +1023,7 @@ impl App {
             let src_hit = matches!(target, GraphTarget::Node(nid) if m.node == nid);
             let dst_hit = target_matches_param_dst(project, target, m.target);
             if src_hit || dst_hit {
-                let node_name = project
-                    .node(m.node)
-                    .map_or_else(|| "?".into(), Node::display_name);
+                let node_name = project.node_name(m.node);
                 out.push((
                     GraphCable::Modulation(m.id),
                     format!("MOD {}", m.name),
@@ -1045,9 +1053,7 @@ impl App {
                                dev_id: Id,
                                dev_name: &str,
                                node_id: Id| {
-            let node_name = project
-                .node(node_id)
-                .map_or_else(|| "?".into(), Node::display_name);
+            let node_name = project.node_name(node_id);
             out.push((
                 GraphCable::FilterEnv {
                     device: dev_id,

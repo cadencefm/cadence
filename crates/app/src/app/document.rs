@@ -734,13 +734,24 @@ impl CoalesceKey {
 }
 
 impl App {
-    pub(crate) fn commit_material_edit(&mut self, edit: Edit) -> Result<Outcome> {
+    pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
-        self.commit_material(vec![edit], label)
+        self.commit(vec![edit], label)
     }
 
-    pub(crate) fn commit_material(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
-        self.commit_material_gesture(edits, label, None, Vec::new())
+    /// Change the song. An edit to a phrase follows the Edit scope the focused Material Rack shows.
+    pub(crate) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+        Ok(self.commit_gesture(edits, label, None, Vec::new())?.0)
+    }
+
+    /// As [`Self::commit`], with the copy that took the edit when it is not the node named.
+    pub(crate) fn commit_to_copy(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        rides: Vec<Ride>,
+    ) -> Result<(Outcome, Option<Id>)> {
+        self.commit_gesture(edits, label, None, rides)
     }
 
     /// The stage an edit to `id` reads and changes now. A visit or section has its own copy after
@@ -763,13 +774,14 @@ impl App {
 
     /// The first edit of inherited material installs the replacement and mutates
     /// it in the same transaction. Explicit project commands keep their own IDs.
-    fn commit_material_gesture(
+    /// The outcome comes with the copy that took the edit, for a gesture that continues on it.
+    fn commit_gesture(
         &mut self,
         mut edits: Vec<Edit>,
         label: String,
         mut gesture: Option<(CoalesceKey, bool)>,
         rides: Vec<Ride>,
-    ) -> Result<Outcome> {
+    ) -> Result<(Outcome, Option<Id>)> {
         let scope = self.workspace().phrase_scope();
         // Coalesced gestures also carry sound controls. Only stage edits are
         // restricted here. Step edits are already typed as SetException.
@@ -789,10 +801,10 @@ impl App {
             scope.ensure_stage_editable()?;
         }
         if self.session().is_from_here_armed() {
-            return self.commit_with_rides(edits, label, rides);
+            return self.commit_exactly(edits, label, rides);
         }
         let Some(owner) = scope.override_scope() else {
-            return self.commit_inner(edits, label, gesture, None, rides);
+            return Ok((self.commit_inner(edits, label, gesture, None, rides)?, None));
         };
         // An authoring sheet may already have allocated IDs for new side inputs.
         let high_water = edits
@@ -806,6 +818,7 @@ impl App {
         let mut targets = HashMap::new();
         let mut prefix = Vec::new();
         for edit in &mut edits {
+            let whole = matches!(edit, Edit::PutNode { .. });
             let Some(destination) = node_edit_target(edit) else {
                 continue;
             };
@@ -816,6 +829,12 @@ impl App {
             let authored = scope.authored_stage_id(self.project(), source);
             let (effective, installed) =
                 self.project().resolve_node_override(Some(owner), authored);
+            // A whole phrase read from another copy would undo what this one already changed.
+            ensure!(
+                !whole || effective == source,
+                "{} has its own copy here. Select it again to edit that copy",
+                self.project().node_name(source)
+            );
             let target = if let Some(&id) = targets.get(&authored) {
                 id
             } else if installed == Some(owner) {
@@ -852,10 +871,12 @@ impl App {
         if let Some(id) = next {
             self.workspace_mut().focus_material_replacement(id);
         }
-        Ok(out)
+        Ok((out, targets.into_values().next()))
     }
 
-    pub(crate) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+    /// Change exactly the nodes the edits name, whatever scope a Material Rack shows. An action
+    /// that names a node uses this, and so does code that has already made its own copy.
+    pub(crate) fn commit_by_id(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
         self.commit_with_rides(edits, label, Vec::new())
     }
 
@@ -865,8 +886,18 @@ impl App {
         label: String,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
+        Ok(self.commit_exactly(edits, label, rides)?.0)
+    }
+
+    /// As [`Self::commit_by_id`], with the copy "from here" made of the node named.
+    pub(crate) fn commit_exactly(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        rides: Vec<Ride>,
+    ) -> Result<(Outcome, Option<Id>)> {
         if !self.session().is_from_here_armed() {
-            return self.commit_inner(edits, label, None, None, rides);
+            return Ok((self.commit_inner(edits, label, None, None, rides)?, None));
         }
         let (edits, label, fork) = match self.rewrite_edits_from_here(&edits)? {
             Some(rewrite) => (
@@ -881,7 +912,7 @@ impl App {
         if let Some(id) = fork {
             self.workspace_mut().select_node(Some(id));
         }
-        Ok(out)
+        Ok((out, fork))
     }
 
     /// Rewrite a single-node edit when `'` ("from here") is armed: forks the edited node
@@ -1283,12 +1314,8 @@ impl App {
         } = address
         {
             if value <= 0.0 {
-                let label = if default_label.starts_with("Reset ") {
-                    default_label
-                } else {
-                    "Song feel is straight".into()
-                };
-                return Ok((vec![Edit::SetFeel { amount: None }], label));
+                let edit = Edit::SetFeel { amount: None };
+                return Ok((vec![edit], "Song feel is straight".into()));
             }
         }
 
@@ -1321,7 +1348,8 @@ impl App {
 
         let (edits, label) = self.build_param_edits(address, value, label)?;
         let out = if matches!(address, ParamRef::Node { .. }) {
-            self.commit_material_gesture(edits, label, Some((key, coalesce)), Vec::new())?
+            self.commit_gesture(edits, label, Some((key, coalesce)), Vec::new())?
+                .0
         } else {
             self.commit_inner(edits, label, Some((key, coalesce)), None, Vec::new())?
         };
@@ -1353,7 +1381,9 @@ impl App {
         key: CoalesceKey,
         coalesce: bool,
     ) -> Result<Outcome> {
-        self.commit_material_gesture(edits, label, Some((key, coalesce)), Vec::new())
+        Ok(self
+            .commit_gesture(edits, label, Some((key, coalesce)), Vec::new())?
+            .0)
     }
     pub(crate) fn commit_control_pair(
         &mut self,
@@ -1371,7 +1401,9 @@ impl App {
                 ..Outcome::default()
             });
         }
-        self.commit_material_gesture(edits, label, Some((key, true)), rides)
+        Ok(self
+            .commit_gesture(edits, label, Some((key, true)), rides)?
+            .0)
     }
 
     /// A written CC point and the handoff from its live ride share a window

@@ -1341,7 +1341,7 @@ impl App {
             None => format!("Sliced {pad_count} regions → '{rack_display_name}' ({pad_count} zones){truncation}"),
         };
 
-        let mut out = self.commit(edits, label)?;
+        let mut out = self.commit_by_id(edits, label)?;
         self.sync_loaded_samples();
         out.samples_changed = true;
         if let Some((node_id, lane_id, placement_id, _)) = created_node {

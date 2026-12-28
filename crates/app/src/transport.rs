@@ -7,7 +7,7 @@ use super::*;
 use cadence_core::music::EndRule;
 use cadence_core::timeline::Segment;
 
-/// Transport viewport & loop state (`step`, `loop_region`, `parked`).
+/// Where the clock is, which run of playback it belongs to, and the remembered loop.
 ///
 /// Authoritative playback status (`playing`) and trigger clock (`next_step`) live exclusively
 /// on [`App::live`] (`cadence_core::live::Performance`) so transport and live performance
@@ -15,12 +15,39 @@ use cadence_core::timeline::Segment;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transport {
     /// Last observed transport step on the unbounded ring clock.
-    pub step: u64,
+    step: u64,
+    pass: u64,
     /// Remembered loop brackets `(start_step, end_step)` in song steps.
     pub loop_region: Option<(u32, u32)>,
     /// Saved song state while solo-auditioning from stopped transport:
     /// `(step, next_step, segment)`.
     pub parked: Option<(u64, u64, Segment)>,
+}
+
+impl Transport {
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+
+    /// Which uninterrupted run of playback this is. The clock can show the same step again in a
+    /// later one.
+    pub(crate) fn pass(&self) -> u64 {
+        self.pass
+    }
+
+    /// Follows the clock while it runs. A clock that went back is in a new run.
+    pub(crate) fn follow(&mut self, step: u64) {
+        if step < self.step {
+            self.pass += 1;
+        }
+        self.step = step;
+    }
+
+    /// Starts a new run from `step`.
+    pub(crate) fn restart(&mut self, step: u64) {
+        self.pass += 1;
+        self.step = step;
+    }
 }
 
 impl App {
@@ -29,7 +56,7 @@ impl App {
     }
 
     pub fn transport_step(&self) -> u64 {
-        self.session().transport().step
+        self.session().transport().step()
     }
 
     pub fn transport_next(&self) -> u64 {

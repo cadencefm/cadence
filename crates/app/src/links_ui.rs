@@ -2,6 +2,7 @@
 //! exact parameter deck jump, and downstream `Values` consumer projection.
 use super::*;
 use crate::drafts::WorkflowContext;
+use crate::verbs::ObjectVerb;
 use crate::view::PatternConsumerChip;
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::mixer::EffectKind;
@@ -786,9 +787,7 @@ impl App {
             .iter()
             .filter(|m| m.target == addr)
             .map(|m| {
-                let nname = project
-                    .node(m.node)
-                    .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+                let nname = project.node_name(m.node);
                 (m.id, m.name.clone(), m.node, nname)
             })
             .collect();
@@ -870,9 +869,7 @@ impl App {
         let mut has_direct_mod = false;
         for m in project.modulations.iter().filter(|m| m.target == address) {
             has_direct_mod = true;
-            let nname = project
-                .node(m.node)
-                .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+            let nname = project.node_name(m.node);
             entries.push((
                 LinkMenuAction::JumpToNode(m.node),
                 format!("Jump to Mod node: {nname}"),
@@ -1340,8 +1337,7 @@ impl App {
             }
             LinkMenuAction::UnlinkModulation(id) => self.apply_delete_modulation(id),
             LinkMenuAction::ToggleControlBypass(stage) => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(stage)))
             }
             LinkMenuAction::UnwrapControlStage { site, stage } => self.apply_unwrap(site, stage),
             LinkMenuAction::PickSiteForControlTransform { rack, target_name } => {
@@ -1431,7 +1427,7 @@ impl App {
                             },
                         );
                         let redirect = self.chain_site_edit(site, stage_id)?;
-                        let out = self.commit(
+                        let out = self.commit_by_id(
                             vec![
                                 Edit::PutNode { node: curve_node },
                                 Edit::PutNode { node: stage_node },

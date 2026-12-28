@@ -2,7 +2,7 @@
 use crate::{App, ArrangeView, EventInspectionView, LANE_KEYS, SECTION_KEYS};
 use cadence_core::arrangement_view::{MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS};
 use cadence_core::material::{
-    ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
+    ConductorSlots, ContextMode, Id, NodeType, PhaseMode, PlayedKind, Project, Section,
     SectionInstance, Sheet, ValueUnit, VoiceSlots,
 };
 use cadence_core::mixer::RackRef;
@@ -558,9 +558,7 @@ impl App {
                                 PlayedKind::Play(p) => ArrangePlacementBlock {
                                     id: p.id,
                                     node_id: p.node,
-                                    node_name: self
-                                        .node(p.node)
-                                        .map_or_else(|| "?".into(), Node::display_name),
+                                    node_name: self.project().node_name(p.node),
                                     start_step: played.from,
                                     length_steps: played.until - played.from,
                                     section,
@@ -614,9 +612,7 @@ impl App {
                             let state = self.session().performance().lane_state(lane.id)?;
                             Some(ArrangeOverrideRow {
                                 node_id: state.entry.node,
-                                node_name: self
-                                    .node(state.entry.node)
-                                    .map_or_else(|| "?".into(), Node::display_name),
+                                node_name: self.project().node_name(state.entry.node),
                                 from_step: from,
                                 end_step: override_end,
                             })
@@ -639,13 +635,7 @@ impl App {
                                 step,
                                 label: node.map_or_else(
                                     || "■ rel".into(),
-                                    |id| {
-                                        format!(
-                                            "◆ {}",
-                                            self.node(id)
-                                                .map_or_else(|| "?".into(), Node::display_name)
-                                        )
-                                    },
+                                    |id| format!("◆ {}", self.project().node_name(id)),
                                 ),
                                 is_release: node.is_none(),
                             },
@@ -655,13 +645,7 @@ impl App {
                                 step,
                                 label: node.map_or_else(
                                     || "□ rel".into(),
-                                    |id| {
-                                        format!(
-                                            "◇ {}",
-                                            self.node(id)
-                                                .map_or_else(|| "?".into(), Node::display_name)
-                                        )
-                                    },
+                                    |id| format!("◇ {}", self.project().node_name(id)),
                                 ),
                                 is_release: node.is_none(),
                             },
@@ -984,9 +968,7 @@ impl App {
         let Some((xform_id, src_id, out_name)) = transform_pair else {
             return (false, false, None, None);
         };
-        let in_name = self
-            .node(src_id)
-            .map_or_else(|| "Source".into(), Node::display_name);
+        let in_name = self.project().node_name(src_id);
         let compare_label = Some(format!("Compare: {in_name} → {out_name}"));
         if !compare_active {
             return (true, false, compare_label, None);
@@ -1162,9 +1144,7 @@ impl App {
                             placement_id: placement.id,
                             lane_id: blk.lane,
                             node_id: placement.node,
-                            node_name: self
-                                .node(placement.node)
-                                .map_or_else(|| "Material".into(), Node::display_name),
+                            node_name: self.project().node_name(placement.node),
                             start_step: start_u32,
                             is_silence: false,
                             start_label,

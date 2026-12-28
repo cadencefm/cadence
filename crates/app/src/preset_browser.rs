@@ -8,7 +8,45 @@ use cadence_core::params::format_hz;
 use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, RackPatch, RackTemplate};
 
-pub const PRESET_CATEGORIES: &[&str] = &["All", "Synth", "Sampler", "Drums", "Kit", "Modular"];
+/// The browser's filter tabs, in the order they are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PresetTab {
+    #[default]
+    All,
+    Synth,
+    Sampler,
+    Drums,
+    Kit,
+    Modular,
+}
+
+impl PresetTab {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::All,
+        Self::Synth,
+        Self::Sampler,
+        Self::Drums,
+        Self::Kit,
+        Self::Modular,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Synth => "Synth",
+            Self::Sampler => "Sampler",
+            Self::Drums => "Drums",
+            Self::Kit => "Kit",
+            Self::Modular => "Modular",
+        }
+    }
+
+    fn stepped(self, forward: bool) -> Self {
+        let len = Self::ALL.len();
+        let delta = if forward { 1 } else { len - 1 };
+        Self::ALL[(self as usize + delta) % len]
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PresetBrowserItemView {
@@ -64,18 +102,16 @@ pub(crate) struct PresetBrowserState {
     pub rack_id: Id,
     pub rack_name: String,
     pub session: ProjectPreview<OriginalPresetState>,
-    pub category_idx: usize,
+    pub tab: PresetTab,
     pub list: FilterPicker<PresetBrowserItem>,
 }
 
-fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
-    if category == "All" {
-        return true;
-    }
+fn matches_preset_tab(item: &PresetBrowserItem, tab: PresetTab) -> bool {
     let cat = item.category.trim().to_ascii_lowercase();
     let patch = &item.preset.patch;
-    match category {
-        "Synth" => {
+    match tab {
+        PresetTab::All => true,
+        PresetTab::Synth => {
             matches!(
                 cat.as_str(),
                 "synth" | "bass" | "lead" | "pad" | "acid" | "keys" | "pluck" | "arp"
@@ -90,7 +126,7 @@ fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
                         .any(|m| matches!(m.kind, ModuleKind::Vco(_)))
                 }))
         }
-        "Sampler" => {
+        PresetTab::Sampler => {
             cat.contains("sampler")
                 || cat.contains("sample")
                 || (patch.zones.len() == 1
@@ -100,9 +136,9 @@ fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
                             .any(|m| matches!(m.kind, ModuleKind::Sampler(_)))
                     }))
         }
-        "Drums" => cat.contains("drum") || cat.contains("perc"),
-        "Kit" => item.preset.is_kit(),
-        "Modular" => {
+        PresetTab::Drums => cat.contains("drum") || cat.contains("perc"),
+        PresetTab::Kit => item.preset.is_kit(),
+        PresetTab::Modular => {
             cat.contains("modular")
                 || cat.contains("rack")
                 || patch
@@ -110,22 +146,14 @@ fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
                     .iter()
                     .any(|z| z.cables.len() >= 5 || z.modules.len() >= 6)
         }
-        _ => cat == category.to_ascii_lowercase(),
     }
 }
 
 impl PresetBrowserState {
-    pub(crate) fn active_category(&self) -> &'static str {
-        PRESET_CATEGORIES
-            .get(self.category_idx)
-            .copied()
-            .unwrap_or("All")
-    }
-
     fn filter(&self) -> impl Fn(&PresetBrowserItem, &str) -> bool + 'static {
-        let category = self.active_category();
+        let tab = self.tab;
         move |item, query| {
-            matches_preset_category(item, category)
+            matches_preset_tab(item, tab)
                 && (query.is_empty()
                     || matches_query(
                         query,
@@ -387,7 +415,7 @@ impl App {
             rack_id,
             rack_name: rack_name.clone(),
             session,
-            category_idx: 0,
+            tab: PresetTab::default(),
             list: FilterPicker::new(all_entries, initial_cursor),
         })));
         out.merge(self.apply_preset_browser_preview()?);
@@ -562,13 +590,7 @@ impl App {
         match PresetVerb::resolve(key) {
             Some(direction @ (PresetVerb::PreviousCategory | PresetVerb::NextCategory)) => {
                 if let Some(pb) = self.overlays_mut().preset_browser_mut() {
-                    let len = PRESET_CATEGORIES.len();
-                    let delta = if direction == PresetVerb::PreviousCategory {
-                        len - 1
-                    } else {
-                        1
-                    };
-                    pb.category_idx = (pb.category_idx + delta) % len;
+                    pb.tab = pb.tab.stepped(direction == PresetVerb::NextCategory);
                     pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
@@ -625,12 +647,10 @@ impl App {
             .selected_item()
             .map(|item| describe_rack_details(&item.preset.patch))
             .unwrap_or_default();
-        let categories = PRESET_CATEGORIES
+        let categories = PresetTab::ALL
             .iter()
-            .enumerate()
-            .map(|(idx, &label)| (label, idx == pb.category_idx))
+            .map(|&tab| (tab.label(), tab == pb.tab))
             .collect();
-        let active_category = pb.active_category();
         Some(PresetBrowserView {
             actions: vec![
                 BrowserAction::Save,
@@ -640,8 +660,8 @@ impl App {
             rack_name: pb.rack_name.clone(),
             engine_label: "RACK",
             categories,
-            active_category,
-            all_categories: pb.category_idx == 0 || active_category.is_empty(),
+            active_category: pb.tab.label(),
+            all_categories: pb.tab == PresetTab::All,
             query: pb.list.query.clone(),
             searching: pb.list.searching(),
             live_preview_name: pb.session.previewed_name.clone(),

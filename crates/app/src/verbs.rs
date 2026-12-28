@@ -16,6 +16,8 @@ pub(crate) enum ObjectVerb {
     /// Mutes a lane, rack or zone. Bypasses a processor or stage.
     Switch,
     Solo,
+    /// Plays a phrase, or a test note where there is no phrase. Again stops it.
+    Audition,
     Rename,
     Delete,
     /// Deletes the object that owns this one, after asking.
@@ -40,6 +42,14 @@ impl ObjectCommand {
     pub(crate) fn object(self) -> EntityRef {
         self.object
     }
+
+    /// The Material stage the verb acts on, when it acts on one.
+    pub(crate) fn stage_mut(&mut self) -> Option<&mut cadence_core::material::Id> {
+        match &mut self.object {
+            EntityRef::Node(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 impl App {
@@ -48,6 +58,7 @@ impl App {
         match verb {
             ObjectVerb::Switch => self.toggle_entity_switch(object),
             ObjectVerb::Solo => self.toggle_entity_solo(object),
+            ObjectVerb::Audition => self.audition_entity(object),
             ObjectVerb::Rename => self.request_rename_entity(object),
             ObjectVerb::Delete => self.request_delete_entity(object),
             ObjectVerb::DeleteContainer => self.request_delete_container(object),
@@ -331,12 +342,55 @@ impl App {
         }
     }
 
-    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((lane, placement)) = self.placement(id) else {
-            return Ok(Outcome::default());
-        };
-        let node = placement.node;
-        let rack = lane.rack;
+    fn audition_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Node(id) if self.audition_node() == Some(id) => self.stop_audition(),
+            EntityRef::Node(id) => match self.rack_that_plays(id) {
+                Some(rack) => self.start_audition_on(id, rack, None),
+                None => self.start_audition(id, None),
+            },
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let node = block.as_play().context("Silence has nothing to play")?.node;
+                let rack = self.lane(block.lane).context("Lane missing")?.rack;
+                self.audition_on_rack(node, rack)
+            }
+            EntityRef::Lane(id) => {
+                let lane = self.lane(id).context("Lane missing")?;
+                let selected = self.selected_placement().and_then(|id| self.placement(id));
+                let phrase = selected
+                    .filter(|(owner, _)| owner.id == id)
+                    .map(|(_, placement)| placement.node)
+                    .or_else(|| lane.placements.first().map(|placement| placement.node))
+                    .or_else(|| lane.launch.first().map(|entry| entry.node))
+                    .or_else(|| {
+                        let written = self.project().sheet_items();
+                        let mut played = written.filter(|item| item.lane() == id);
+                        played.find_map(|item| item.as_play().map(|placement| placement.node))
+                    });
+                let rack = lane.rack;
+                match phrase {
+                    Some(node) => self.audition_on_rack(node, rack),
+                    None => self.audition_rack_preview(rack),
+                }
+            }
+            EntityRef::Rack(rack) => {
+                // A bus and Master have no notes of their own, so the selected instrument plays.
+                let voice = match rack {
+                    RackRef::Rack(id) if self.voice_rack(id).is_some() => Some(id),
+                    _ => self.active_voice_rack_id(),
+                };
+                let Some(voice) = voice else {
+                    self.set_status("Add an instrument to audition");
+                    return Ok(Outcome::default());
+                };
+                self.audition_rack_preview(voice)
+            }
+            other => bail!("{} entities cannot be auditioned", other.badge()),
+        }
+    }
+
+    pub(crate) fn audition_on_rack(&mut self, node: Id, rack: Id) -> Result<Outcome> {
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
@@ -363,20 +417,12 @@ impl App {
         bail!("Place or add a launchable node on this lane before wrapping a transform")
     }
 
-    pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
-        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
-        else {
+    /// The transform stage on the selected row of a lane or placement sheet.
+    pub(super) fn selected_chain_stage(&self) -> Option<Id> {
+        let ControlTarget::Chain { node, .. } = self.selected_control()?.target else {
             return None;
         };
-        let node_obj = self.node(node)?;
-        if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
-            if !op.can_bypass() {
-                self.set_status(format!("{} cannot be bypassed", op.label()));
-                return Some(Ok(Outcome::default()));
-            }
-            return Some(self.apply_set_node_bypass(node, !bypassed));
-        }
-        None
+        matches!(self.node(node)?.body, NodeBody::Apply { .. }).then_some(node)
     }
 
     /// Resolve `(input_node_id, reader_display_label)` for `site`.
@@ -796,7 +842,7 @@ impl App {
                 changes: Vec::new(),
             },
         );
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::PutNode { node: var_node },
                 self.put_placement(lane_id, updated)?,
@@ -827,7 +873,7 @@ impl App {
             Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
             None => "Forked this placement's node · keeps its inputs".into(),
         };
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::ForkNode {
                     source: source.id,

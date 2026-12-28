@@ -764,20 +764,18 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, id)| {
-                let (name, kind, bypassed) =
-                    self.node(id)
-                        .map_or(("missing".into(), String::new(), false), |n| {
-                            let mut summary = n.body.summary();
-                            let byp = n.body.is_bypassed();
-                            if byp {
-                                summary.push_str(" (bypassed)");
-                            }
-                            (n.display_name(), summary, byp)
-                        });
+                let (kind_label, bypassed) = self.node(id).map_or_else(Default::default, |n| {
+                    let mut summary = n.body.summary();
+                    let bypassed = n.body.is_bypassed();
+                    if bypassed {
+                        summary.push_str(" (bypassed)");
+                    }
+                    (summary, bypassed)
+                });
                 PatternSourceChip {
                     id,
-                    name,
-                    kind_label: kind,
+                    name: self.project().node_name(id),
+                    kind_label,
                     bypassed,
                     selected: i == active_source,
                 }
@@ -1405,9 +1403,7 @@ impl App {
         let output_node_id = material
             .with_scope(edit_scope)
             .output_for(project, focused_id);
-        let output_name = self
-            .node(output_node_id)
-            .map_or_else(|| "Material".into(), |n| n.display_name());
+        let output_name = self.project().node_name(output_node_id);
 
         let (key_root, key_scale) = key_for_step(cursor);
         let query_step = material.occurrence.map_or_else(
@@ -1457,11 +1453,11 @@ impl App {
                 .node_type_in(effective, override_scope)
                 .map(MaterialStreamKind::from_node_type)
                 .unwrap_or(MaterialStreamKind::Notes);
-            let (name, kind_tag, detail, bypassed, can_bypass) = self.node(effective).map_or_else(
-                || ("Missing".into(), "NODE", String::new(), false, false),
+            let name = project.node_name(effective);
+            let (kind_tag, detail, bypassed, can_bypass) = self.node(effective).map_or_else(
+                || ("NODE", String::new(), false, false),
                 |n| {
                     (
-                        n.display_name(),
                         stage_kind_tag(&n.body),
                         stage_detail(&n.body, period),
                         n.body.is_bypassed(),

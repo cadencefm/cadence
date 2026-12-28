@@ -1,6 +1,7 @@
 //! Sound Rack, effect, lane, and placement control descriptors and edits.
 mod focus;
 use super::*;
+use crate::verbs::ObjectVerb;
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
 
@@ -432,10 +433,7 @@ impl App {
             );
             if is_filter && p.param == EffectParam::EnvPattern {
                 let src_display = match custom_node_id {
-                    Some(nid) => self.node(nid).map_or_else(
-                        || format!("Node #{nid}"),
-                        |node| format!("Node: {}", node.display_name()),
-                    ),
+                    Some(nid) => format!("Node: {}", self.project().node_name(nid)),
                     None => "Groove Bank".into(),
                 };
                 result.push(text(
@@ -497,8 +495,7 @@ impl App {
             result.push(text(
                 "LINKS",
                 &format!("Mod · {} · {param_label}", modulation.name),
-                self.node(modulation.node)
-                    .map_or_else(|| "Missing".into(), Node::display_name),
+                self.project().node_name(modulation.node),
                 ControlTarget::ModulationLink {
                     id: modulation.id,
                     node: modulation.node,
@@ -867,8 +864,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(stage.curve_id)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(stage.curve_id),
                                 ControlTarget::ControlStage {
                                     stage: stage.stage_id,
                                     curve: stage.curve_id,
@@ -1030,8 +1026,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(m.node)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(m.node),
                                 ControlTarget::ModulationLink {
                                     id: m.id,
                                     node: m.node,
@@ -1224,28 +1219,26 @@ impl App {
                 self.nudge_node_parameter(node, direction, coarse, coalesce)
             }
             ControlTarget::ControlStage { stage, .. } => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(stage)))
             }
             ControlTarget::Score(target) => {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
             ControlTarget::Mute(rack) => {
-                self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack)))
             }
             ControlTarget::Solo(rack) => {
-                self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack)))
             }
             ControlTarget::LaneMute(lane) => {
-                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane)))
             }
             ControlTarget::LaneSolo(lane) => {
-                self.set_lane_solo(lane, !self.effective_lane_solo(lane))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane)))
             }
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
-                id,
-                !self.effect(id).context("Effect missing")?.1.bypassed,
-            ),
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(id)))
+            }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,

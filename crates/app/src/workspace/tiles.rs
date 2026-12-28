@@ -734,9 +734,7 @@ impl App {
         self.workspace_mut().clear_material_query();
         self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         self.sync_view();
-        let name = self
-            .node(node_id)
-            .map_or_else(|| "Material".into(), Node::display_name);
+        let name = self.project().node_name(node_id);
         self.set_status(format!("Material → {name}"));
         Ok(())
     }
