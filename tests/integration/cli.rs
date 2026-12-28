@@ -229,6 +229,26 @@ fn recovery_notice_holds_until_recovered_work_is_saved() {
 }
 
 #[test]
+fn recovered_status_tells_what_each_way_of_keeping_the_work_does() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let saved = fs::read(&work.song).unwrap();
+    let state = work.launch(&["--recover"], &[]);
+    for promise in [
+        "Save replaces the saved song",
+        "Save As keeps both",
+        "Undo reverts",
+    ] {
+        assert!(status(&state).contains(promise), "{}", status(&state));
+    }
+
+    let beside = work.dir.path().join("recovered.json");
+    let state = work.launch(&["--recover"], &[json!({"op":"save","path":beside})]);
+    assert_eq!(state["dirty"], false);
+    assert_eq!(load_project(&beside).unwrap().bpm.as_f64(), 151.0);
+    assert_eq!(fs::read(&work.song).unwrap(), saved);
+}
+
+#[test]
 fn recovery_brings_back_the_newest_snapshot_it_can_read_and_names_the_one_it_skips() {
     let work = InterruptedSong::with_tempos(&[163.0, 151.0]);
     let skipped = work.add_unreadable();
