@@ -17,8 +17,11 @@ Enter one command per line. Channels are 1–16. Other MIDI bytes are 0–127.
   bend CHANNEL VALUE          Pitch bend from -8192 to 8191, centered at 0
   mmc COMMAND                 Send an MMC command (1 stop, 2 play)
   wait MILLISECONDS           Pause the script for up to 60,000 ms
+  at MILLISECONDS COMMAND     Send a MIDI command in time with the first one that has a time
+  play FILE                   Perform a file of these commands, then release its keys
   quit                        Release held keys and close both ports
 
+Record a file from a real controller with cadence-midi-log.
 OK acknowledges a command. FEEDBACK lines contain incoming MIDI in hex."
 )]
 struct Args {
@@ -42,104 +45,117 @@ fn main() -> Result<()> {
 mod controller {
     use anyhow::{anyhow, bail, ensure, Context, Result};
     use cadence::host::protocol::{read_bounded_line, RequestLine};
-    use cadence_engine::midi::{MidiMessage, VirtualController};
-    use std::io::{self, IsTerminal, Write};
+    use cadence::midi_script::Command;
+    use cadence_engine::midi::VirtualController;
+    use std::fs::File;
+    use std::io::{self, BufRead, BufReader, IsTerminal, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const MAX_LINE: usize = 256;
     // Includes the longest MiniLab OLED packet emitted by the feedback encoder.
     const MAX_FEEDBACK: usize = 128;
     const QUEUE_DEPTH: usize = 256;
 
-    #[derive(Debug, PartialEq)]
-    enum Command {
-        Send(MidiMessage),
-        Wait(Duration),
-        Quit,
-    }
+    /// Keeps timed commands at their distance from the first one, which goes out at once.
+    #[derive(Default)]
+    struct Clock(Option<(Instant, Duration)>);
 
-    fn channel(token: &str) -> Result<u8> {
-        let channel: u8 = token.parse().context("Expected MIDI channel 1–16")?;
-        ensure!((1..=16).contains(&channel), "Expected MIDI channel 1–16");
-        Ok(channel - 1)
-    }
-
-    fn parse(line: &str) -> Result<Command> {
-        let words: Vec<_> = line.split_ascii_whitespace().collect();
-        let message = match words.as_slice() {
-            ["on", ch, note, velocity] => MidiMessage::NoteOn {
-                channel: channel(ch)?,
-                note: note.parse()?,
-                velocity: velocity.parse()?,
-            },
-            ["off", ch, note] => MidiMessage::NoteOff {
-                channel: channel(ch)?,
-                note: note.parse()?,
-            },
-            ["cc", ch, number, value] => MidiMessage::Control {
-                channel: channel(ch)?,
-                controller: number.parse()?,
-                value: value.parse()?,
-            },
-            ["program", ch, number] => MidiMessage::ProgramChange {
-                channel: channel(ch)?,
-                program: number.parse()?,
-            },
-            ["bend", ch, value] => MidiMessage::PitchBend {
-                channel: channel(ch)?,
-                value: value.parse()?,
-            },
-            ["mmc", command] => MidiMessage::Mmc {
-                command: command.parse()?,
-            },
-            ["wait", ms] => {
-                let delay = Duration::from_millis(ms.parse()?);
-                ensure!(
-                    delay <= Duration::from_secs(60),
-                    "Maximum wait is 60,000 ms"
-                );
-                return Ok(Command::Wait(delay));
+    impl Clock {
+        fn wait_for(&mut self, at: Duration) {
+            // One long sleep can overrun by milliseconds, so approach the deadline in steps.
+            const MARGIN: Duration = Duration::from_millis(5);
+            const STEP: Duration = Duration::from_micros(200);
+            let (start, first) = *self.0.get_or_insert_with(|| (Instant::now(), at));
+            let deadline = start + at.saturating_sub(first);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                thread::sleep(if left > MARGIN {
+                    left - MARGIN
+                } else {
+                    left.min(STEP)
+                });
             }
-            ["quit"] => return Ok(Command::Quit),
-            _ => bail!("Invalid command. See cadence-midi --help"),
-        };
-        Ok(Command::Send(message))
+        }
+    }
+
+    /// The next line that is neither blank nor a comment.
+    fn next_line<'a>(input: &mut impl BufRead, line: &'a mut Vec<u8>) -> Result<Option<&'a str>> {
+        loop {
+            match read_bounded_line(input, line, MAX_LINE, true)? {
+                RequestLine::Eof => return Ok(None),
+                RequestLine::Oversized => bail!("Command exceeds {MAX_LINE} bytes"),
+                RequestLine::Complete => {}
+            }
+            let text = std::str::from_utf8(line)?.trim();
+            if !text.is_empty() && !text.starts_with('#') {
+                break;
+            }
+        }
+        Ok(Some(std::str::from_utf8(line)?.trim()))
+    }
+
+    /// Returns false once the script asks to stop.
+    fn perform(port: &mut VirtualController, clock: &mut Clock, command: Command) -> Result<bool> {
+        match command {
+            Command::Send { at, message } => {
+                if let Some(at) = at {
+                    clock.wait_for(at);
+                }
+                port.send(message)?;
+            }
+            Command::Wait(duration) => thread::sleep(duration),
+            Command::Quit => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn play(port: &mut VirtualController, path: &str) -> Result<()> {
+        let file = File::open(path).with_context(|| format!("Opening {path}"))?;
+        let mut input = BufReader::new(file);
+        let mut line = Vec::new();
+        let mut clock = Clock::default();
+        let result = (|| {
+            while let Some(text) = next_line(&mut input, &mut line)? {
+                let command = text.parse().with_context(|| format!("{path}: {text:?}"))?;
+                if !perform(port, &mut clock, command)? {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        port.release_held()?;
+        result
     }
 
     fn commands(port: &mut VirtualController) -> Result<()> {
         let mut input = io::stdin().lock();
         let mut line = Vec::new();
-        loop {
-            match read_bounded_line(&mut input, &mut line, MAX_LINE, true)? {
-                RequestLine::Eof => return Ok(()),
-                RequestLine::Oversized => bail!("Command exceeds {MAX_LINE} bytes"),
-                RequestLine::Complete => {}
-            }
-            let command = std::str::from_utf8(&line)?.trim();
-            if command.is_empty() || command.starts_with('#') {
-                continue;
-            }
-            let result = match parse(command) {
-                Ok(Command::Send(message)) => port.send(message),
-                Ok(Command::Wait(duration)) => {
-                    thread::sleep(duration);
-                    Ok(())
-                }
-                Ok(Command::Quit) => {
-                    writeln!(io::stdout(), "OK")?;
-                    return Ok(());
-                }
-                Err(err) => Err(err),
+        let mut clock = Clock::default();
+        while let Some(text) = next_line(&mut input, &mut line)? {
+            let result = match text.strip_prefix("play ") {
+                Some(path) => play(port, path.trim()).map(|()| true),
+                None => text
+                    .parse()
+                    .and_then(|command| perform(port, &mut clock, command)),
             };
             match result {
-                Ok(()) => writeln!(io::stdout(), "OK")?,
-                Err(err) if input.is_terminal() => eprintln!("{err:#}"),
-                Err(err) => return Err(err).context(format!("Command {command:?}")),
+                Ok(more) => {
+                    writeln!(io::stdout(), "OK")?;
+                    if !more {
+                        return Ok(());
+                    }
+                }
+                Err(err) if io::stdin().is_terminal() => eprintln!("{err:#}"),
+                Err(err) => return Err(err).context(format!("Command {text:?}")),
             }
         }
+        Ok(())
     }
 
     pub(super) fn run(name: &str) -> Result<()> {
@@ -179,38 +195,5 @@ mod controller {
         let count = dropped.load(Ordering::Relaxed);
         ensure!(count == 0, "Dropped {count} MIDI feedback packets");
         Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        #[test]
-        fn commands_use_human_channels_and_signed_bend() {
-            assert_eq!(
-                parse("on 10 36 100").unwrap(),
-                Command::Send(MidiMessage::NoteOn {
-                    channel: 9,
-                    note: 36,
-                    velocity: 100
-                })
-            );
-            assert_eq!(
-                parse("bend 16 -128").unwrap(),
-                Command::Send(MidiMessage::PitchBend {
-                    channel: 15,
-                    value: -128
-                })
-            );
-            for invalid in [
-                "on 0 60 123",
-                "off 17 60",
-                "program 2",
-                "cc 1 32 -1",
-                "wait 60001",
-                "quit now",
-            ] {
-                assert!(parse(invalid).is_err());
-            }
-        }
     }
 }

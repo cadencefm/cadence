@@ -53,19 +53,27 @@ impl VirtualController {
         }
         Ok(())
     }
+
+    /// Release every key that is still down. Reports the first failure after trying them all.
+    pub fn release_held(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        for (channel, mut notes) in self.held.into_iter().enumerate() {
+            while notes != 0 {
+                let released = self.send(MidiMessage::NoteOff {
+                    channel: channel as u8,
+                    note: notes.trailing_zeros() as u8,
+                });
+                result = result.and(released);
+                notes &= notes - 1;
+            }
+        }
+        result
+    }
 }
 
 impl Drop for VirtualController {
     fn drop(&mut self) {
-        for (channel, mut notes) in self.held.into_iter().enumerate() {
-            while notes != 0 {
-                let _ = self.send(MidiMessage::NoteOff {
-                    channel: channel as u8,
-                    note: notes.trailing_zeros() as u8,
-                });
-                notes &= notes - 1;
-            }
-        }
+        let _ = self.release_held();
     }
 }
 

@@ -59,6 +59,11 @@ name = "cadence-midi"
 path = "src/bin/cadence-midi.rs"
 required-features = ["midi"]
 
+[[bin]]
+name = "cadence-midi-log"
+path = "src/bin/cadence-midi-log.rs"
+required-features = ["midi"]
+
 [[example]]
 name = "build-demo"
 path = "examples/demo/build.rs"

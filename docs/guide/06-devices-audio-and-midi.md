@@ -86,6 +86,24 @@ Channels run from 1 to 16. Notes, controllers and program numbers run from 0 to 
 
 For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
 
+### Save a performance from your controller
+
+Keep the exact push and pull of a passage while you decide what to do with it. `cadence-midi-log` listens to your controller alongside Cadence and writes down every key, knob and bend with its original timing.
+
+1. Run `cadence --list-midi` to find your controller’s name.
+2. Run `cadence-midi-log first-idea.txt --midi-in Minilab3`, using part of that name. From the repository, use `cargo run --bin cadence-midi-log -- first-idea.txt --midi-in Minilab3`.
+3. Play. Cadence can stay connected to the same controller, so you hear yourself as usual. Press `Enter` in the terminal when you finish.
+4. To hear it again, start `cadence-midi`, choose its port as Cadence’s MIDI input, then type `play first-idea.txt`. Choose another sound and type it again.
+
+Each line of the file is a time in milliseconds from your first note, followed by a command that `cadence-midi` understands. You can trim or change it in a text editor.
+
+```text
+at 0.000 on 1 60 96
+at 512.250 off 1 60
+```
+
+The file keeps played time. It does not know the song’s tempo or bar lines, and playing it back does not write a phrase. If the controller is unplugged or messages are lost, the recorder says so and keeps what arrived. It never replaces an existing file.
+
 ## Set studio defaults
 
 Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `Cmd/Ctrl+S` in Settings saves the configuration.

@@ -1,0 +1,87 @@
+//! Save what a MIDI controller plays as commands that `cadence-midi` can replay.
+use anyhow::{bail, ensure, Context, Result};
+use cadence::midi_script::Log;
+use cadence_engine::midi::{self, MidiPortWatch};
+use clap::Parser;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(5);
+const PORT_CHECK: Duration = Duration::from_secs(1);
+
+#[derive(Parser)]
+#[command(
+    name = env!("CARGO_BIN_NAME"),
+    version,
+    about = "Save what a MIDI controller plays, with its original timing",
+    after_help = "\
+Cadence can stay connected to the same controller while this runs.
+Run cadence --list-midi to see the available inputs.
+Each line holds a time in milliseconds from the first message, then a command:
+  at 0.000 on 1 60 96
+  at 512.250 off 1 60
+Replay it by typing play FILE in cadence-midi."
+)]
+struct Args {
+    /// New file for the performance. An existing file is left alone.
+    file: PathBuf,
+    /// Input port whose name contains PORT (any port if omitted).
+    #[arg(
+        long,
+        value_name = "PORT",
+        default_value = "",
+        hide_default_value = true
+    )]
+    midi_in: String,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let mut input = midi::connect(&args.midi_in)?;
+    let file = File::create_new(&args.file)
+        .with_context(|| format!("Creating {}", args.file.display()))?;
+    let mut log = Log::new(io::BufWriter::new(file));
+    let watch = MidiPortWatch::new(Some(&input), None);
+    writeln!(
+        io::stdout(),
+        "RECORDING {} · press Enter to stop",
+        input.port
+    )?;
+
+    let (stop, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = io::stdin().read_line(&mut String::new());
+        let _ = stop.send(());
+    });
+    let mut checked = Instant::now();
+    let mut unplugged = false;
+    while !unplugged && stopped.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
+        log.record(input.drain())?;
+        if checked.elapsed() >= PORT_CHECK {
+            unplugged = watch.inputs()?.connection_lost;
+            checked = Instant::now();
+        }
+    }
+    log.record(input.close_and_drain())?;
+
+    writeln!(
+        io::stdout(),
+        "SAVED {} messages over {:.1} s in {}",
+        log.messages(),
+        log.length().as_secs_f64(),
+        args.file.display()
+    )?;
+    ensure!(
+        log.lost() == 0,
+        "{} MIDI messages were lost. Their places are marked in the file",
+        log.lost()
+    );
+    if unplugged {
+        bail!("The MIDI input was disconnected");
+    }
+    Ok(())
+}
