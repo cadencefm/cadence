@@ -945,3 +945,36 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
     }
     assert!(!playing.iter().any(|n| n == "Spare"));
 }
+
+/// Muting, soloing and bypassing follow the card selected in either graph.
+#[test]
+fn graph_keys_act_on_the_selected_card() {
+    let mut app = demo_app();
+    let lane = app.project().lanes[0].clone();
+    let rack = RackRef::Rack(lane.rack);
+    app.apply(Action::AddEffect {
+        rack,
+        kind: "drive".into(),
+    })
+    .unwrap();
+    let insert = app.project().rack_ref(rack).unwrap().chain[0].id;
+    app.open_deck(DeckKind::Graph).unwrap();
+    for mode in [GraphMode::Composition, GraphMode::Signal] {
+        app.set_graph_mode(mode);
+        match mode {
+            GraphMode::Composition => select_composition_node(&mut app, &lane.name),
+            GraphMode::Signal => select_graph_target(&mut app, GraphTarget::Lane(lane.id)),
+        }
+        let before = app.flags().clone();
+        app.press_keys(["w", "s"]).unwrap();
+        assert!(app.flags().lane_muted(lane.id), "{mode:?}");
+        assert!(app.flags().lane_solo(lane.id), "{mode:?}");
+        assert!(!app.flags().rack_solo(rack), "{mode:?}");
+        app.press_keys(["w", "s"]).unwrap();
+        assert_eq!(app.flags(), &before);
+    }
+    select_graph_target(&mut app, GraphTarget::Effect(insert));
+    app.press_keys(["w"]).unwrap();
+    assert!(app.project().device(insert).unwrap().1.bypassed);
+    assert!(!app.flags().rack_muted(rack));
+}

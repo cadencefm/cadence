@@ -9,6 +9,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
+use crate::verbs::ObjectVerb;
 use crate::*;
 use cadence_core::midi_map::{
     FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
@@ -332,8 +333,9 @@ impl App {
                             if let Some(lane) = self.doc().project().lanes.get(pad_idx) {
                                 let lane_id = lane.id;
                                 let lane_name = lane.name.clone();
-                                let muted = !self.effective_lane_muted(lane_id);
-                                let mut out = self.set_lane_muted(lane_id, muted)?;
+                                let switch = ObjectVerb::Switch.on(EntityRef::Lane(lane_id));
+                                let mut out = self.run_object_command(switch)?;
+                                let muted = self.effective_lane_muted(lane_id);
                                 let state = if muted { "MUTED" } else { "ACTIVE" };
                                 self.capture_mut().push_midi_log(
                                     src_text,

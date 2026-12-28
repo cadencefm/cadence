@@ -23,6 +23,18 @@ pub enum GraphTarget {
     Effect(Id),
 }
 
+impl From<GraphTarget> for cadence_core::params::EntityRef {
+    fn from(target: GraphTarget) -> Self {
+        match target {
+            GraphTarget::Node(id) => Self::Node(id),
+            GraphTarget::Lane(id) => Self::Lane(id),
+            GraphTarget::Macro(index) => Self::Macro(index),
+            GraphTarget::Rack(rack) => Self::Rack(rack),
+            GraphTarget::Effect(id) => Self::Effect(id),
+        }
+    }
+}
+
 impl From<super::CompositionTarget> for GraphTarget {
     fn from(target: super::CompositionTarget) -> Self {
         use super::CompositionTarget;

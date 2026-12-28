@@ -1,5 +1,6 @@
 //! MIDI mapping execution: transport, launches, mutes/solos, Project Macros, continuous params, and tap tempo.
 use super::RELATIVE_STEP;
+use crate::verbs::ObjectVerb;
 use crate::*;
 use cadence_core::midi_map::{
     MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiTransportAction, MidiValueMode,
@@ -156,19 +157,18 @@ impl App {
                 };
                 let lane_id = lane.id;
                 let lane_name = lane.name.clone();
-                let next_muted = match mapping.mode {
-                    MidiValueMode::Momentary => raw_u8 > 0,
-                    _ if raw_u8 > 0 => !self.effective_lane_muted(lane_id),
+                let mut out = match mapping.mode {
+                    MidiValueMode::Momentary => self.set_lane_muted(lane_id, raw_u8 > 0)?,
+                    _ if raw_u8 > 0 => {
+                        self.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane_id)))?
+                    }
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.set_lane_muted(lane_id, next_muted)?;
-                let label = format!(
-                    "{lane_name} {}",
-                    if next_muted { "MUTED" } else { "ACTIVE" }
-                );
+                let muted = self.effective_lane_muted(lane_id);
+                let label = format!("{lane_name} {}", if muted { "MUTED" } else { "ACTIVE" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
-                    line2: if next_muted { "Muted" } else { "Unmuted" }.into(),
+                    line2: if muted { "Muted" } else { "Unmuted" }.into(),
                     value_bar: None,
                 });
                 return Ok((out, label));
@@ -179,16 +179,18 @@ impl App {
                 };
                 let lane_id = lane.id;
                 let lane_name = lane.name.clone();
-                let next_solo = match mapping.mode {
-                    MidiValueMode::Momentary => raw_u8 > 0,
-                    _ if raw_u8 > 0 => !self.effective_lane_solo(lane_id),
+                let mut out = match mapping.mode {
+                    MidiValueMode::Momentary => self.set_lane_solo(lane_id, raw_u8 > 0)?,
+                    _ if raw_u8 > 0 => {
+                        self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane_id)))?
+                    }
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.set_lane_solo(lane_id, next_solo)?;
-                let label = format!("{lane_name} {}", if next_solo { "SOLO" } else { "OFF" });
+                let solo = self.effective_lane_solo(lane_id);
+                let label = format!("{lane_name} {}", if solo { "SOLO" } else { "OFF" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
-                    line2: if next_solo { "Solo ON" } else { "Solo OFF" }.into(),
+                    line2: if solo { "Solo ON" } else { "Solo OFF" }.into(),
                     value_bar: None,
                 });
                 return Ok((out, label));

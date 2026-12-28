@@ -167,6 +167,18 @@ pub(crate) enum NormalScope {
 }
 
 impl NormalScope {
+    /// Whether the lens shows a rack's own strip, chain or parts.
+    pub(crate) const fn shows_rack(self) -> bool {
+        matches!(
+            self,
+            Self::Mixer
+                | Self::DetailRackBus
+                | Self::DetailRackPanel
+                | Self::DetailRackPatchbay
+                | Self::DetailRackZones
+        )
+    }
+
     #[cfg(test)]
     pub(crate) const ALL: &'static [NormalScope] = &[
         Self::ArrangePlacements,

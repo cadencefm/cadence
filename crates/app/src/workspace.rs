@@ -286,6 +286,7 @@ impl App {
             Some((DeckKind::Bank, _)) if !self.bank_target_is_material() => {
                 self.bank_slot().map(|slot| EntityRef::Lane(slot.lane))
             }
+            Some((DeckKind::Bank, _)) => self.selected_node().map(EntityRef::Node),
             Some((DeckKind::Rack | DeckKind::Mixer, _)) => Some(
                 self.focused_rack_item()
                     .map_or(EntityRef::Rack(self.selected_rack()), |item| item.object()),
@@ -303,7 +304,12 @@ impl App {
             }
             Some((DeckKind::Effect, Target::Effect(id))) => Some(EntityRef::Effect(id)),
             Some((DeckKind::Macros, _)) => Some(EntityRef::Macro(self.macro_ui().slot())),
-            _ => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Graph, _)) => self.focused_graph_entity().map(EntityRef::from),
+            // A slice, a take bar and a device row are not objects a verb can name.
+            Some((DeckKind::Sample | DeckKind::Take | DeckKind::Midi | DeckKind::Output, _)) => {
+                None
+            }
+            Some((DeckKind::Orbit | DeckKind::Effect, _)) | None => None,
         };
         let step = match kind {
             Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
