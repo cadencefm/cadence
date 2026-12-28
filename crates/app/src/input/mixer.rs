@@ -33,13 +33,21 @@ impl App {
         Some(MixerPoint { tile, row })
     }
 
+    /// Mute, bypass and solo leave focus and selection alone, so a strip can drop out while a
+    /// phrase stays open. Every other verb goes to the strip first, as it does in other lenses.
     pub(super) fn run_verb_at_mixer(
         &mut self,
         point: &MixerPoint,
         verb: ObjectVerb,
     ) -> Result<Outcome> {
         match point.row {
-            Some(row) => self.run_verb_on_rack_item(row, verb),
+            Some(row) => {
+                let stays = matches!(verb, ObjectVerb::Switch | ObjectVerb::Solo);
+                if !stays && self.sync_pointed_object().is_none() {
+                    return Ok(Outcome::default());
+                }
+                self.run_verb_on_rack_item(row, verb)
+            }
             None => {
                 self.set_status("Point at a strip or one of its rows first");
                 Ok(Outcome::default())

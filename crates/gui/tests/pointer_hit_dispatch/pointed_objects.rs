@@ -235,3 +235,34 @@ fn an_orbit_mutes_and_auditions_its_lane_where_the_lane_has_nothing_to_play() {
     app.press_keys(["w", "a"]).unwrap();
     assert!(app.is_any_auditioning(), "{}", app.status());
 }
+
+#[test]
+fn only_mute_and_solo_leave_you_in_the_score_when_you_point_at_a_strip() {
+    for (key, goes) in [
+        ("w", false),
+        ("s", false),
+        ("r", true),
+        ("x", true),
+        ("X", true),
+    ] {
+        let mut app = demo_app("strip_keys");
+        app.press_keys(["z", "d", "3", "1"]).unwrap();
+        let start = app.selected_rack();
+        let (_, dl) = render_frame(&app);
+        let mut strips = dl.hits().entries().iter().filter_map(|e| match e.target {
+            HitTarget::Mixer(MixerHit::Strip(rack @ RackRef::Rack(_))) => Some(rack),
+            _ => None,
+        });
+        let other = strips.find(|rack| *rack != start).expect("another strip");
+        let strip = HitTarget::Mixer(MixerHit::Strip(other));
+        point(&mut app, &mut PointerController::new(), strip);
+        app.press_keys([key]).unwrap();
+        let (deck, rack) = if goes {
+            (DeckKind::Mixer, other)
+        } else {
+            (DeckKind::Arrange, start)
+        };
+        assert_eq!(app.focused_deck_kind(), Some(deck), "{key}");
+        assert_eq!(app.selected_rack(), rack, "{key}");
+    }
+}
