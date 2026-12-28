@@ -113,7 +113,7 @@ impl LensHover {
                     mode,
                     col,
                     row,
-                    crate::workspace::GraphPick::Reveal,
+                    crate::workspace::GraphPick::Point,
                 )?;
             }
             (

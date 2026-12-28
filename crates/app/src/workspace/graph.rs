@@ -4,13 +4,22 @@ use crate::layout::{DeckKind, TileId};
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{GraphMode, Project, RackRef};
 
-/// Hover reveals a position. A click preserves the visible window while
-/// selecting an entity. Opening the entity brings its row into view.
+/// A pointed key moves the graph's cursor and a click also selects. Both leave the
+/// view still, so the card stays under the pointer. Opening brings its row into view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GraphPick {
-    Reveal,
+    Point,
     Select,
     Open,
+}
+
+/// What a graph shows when its cursor moves to another cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GraphView {
+    /// The pointer is on the graph, so everything stays where it is drawn.
+    Still,
+    /// The cell comes into view.
+    Centered,
 }
 
 /// Whole-column anchors sharing an edge and actual row capacity of a rendered graph.
@@ -38,6 +47,9 @@ pub struct GraphViewport {
     pub vertical: f32,
     pub column: Option<usize>,
     pub row: Option<usize>,
+    /// The cell an unscrolled view centers on after the pointer moved the cursor
+    /// away from it. `None` centers on the cursor.
+    pub center: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,11 +78,12 @@ impl Default for GraphViewport {
 }
 
 impl GraphViewport {
-    const FIT: Self = Self {
+    pub const FIT: Self = Self {
         horizontal: 1.0,
         vertical: 1.0,
         column: None,
         row: None,
+        center: None,
     };
 
     pub fn zoom_badge(self) -> Option<String> {
@@ -83,9 +96,10 @@ impl GraphViewport {
         })
     }
 
-    pub(crate) fn center(&mut self) {
+    pub(crate) fn recenter(&mut self) {
         self.column = None;
         self.row = None;
+        self.center = None;
     }
 
     pub(crate) fn zoom(&mut self, change: GraphZoom) -> f32 {
@@ -108,18 +122,21 @@ impl GraphViewport {
                 state::GRAPH_V_ZOOM_MAX,
             ),
         };
-        *scale = state::scaled_zoom(*scale, factor, min, max);
-        *scale
+        let scaled = state::scaled_zoom(*scale, factor, min, max);
+        *scale = scaled;
+        self.center = None;
+        scaled
     }
 
     pub(crate) fn pan(
         &mut self,
-        (col, row): (usize, usize),
+        cursor: (usize, usize),
         lengths: &[usize],
         dx: isize,
         dy: isize,
         window: Option<GraphWindow>,
     ) {
+        let (col, row) = self.center.unwrap_or(cursor);
         let bottom = lengths.iter().copied().max().unwrap_or(0).saturating_sub(1);
         let window = window.unwrap_or_else(|| GraphWindow::measured(0, row, bottom));
         if dx != 0 {
@@ -149,6 +166,8 @@ impl GraphViewport {
 pub(crate) struct GraphPage {
     col: usize,
     row: usize,
+    /// The cursor is on a cable's source, which may be drawn off screen.
+    on_cable: bool,
     viewport: GraphViewport,
 }
 
@@ -156,13 +175,14 @@ impl GraphPage {
     pub(super) const EMPTY: Self = Self {
         col: 0,
         row: 0,
+        on_cable: false,
         viewport: GraphViewport::FIT,
     };
 
     pub(super) fn retarget(mut self) -> Self {
         self.col = 0;
         self.row = 0;
-        self.viewport.center();
+        self.viewport.recenter();
         self
     }
 
@@ -170,16 +190,58 @@ impl GraphPage {
         self.viewport
     }
 
+    /// The view of a graph that follows a choice made elsewhere, drawn at `shown`.
+    pub fn viewport_following(&self, shown: (usize, usize)) -> GraphViewport {
+        let mut view = self.viewport_showing(shown);
+        if self.on_cable {
+            view.center = None;
+        }
+        view
+    }
+
+    /// The view when the graph draws `shown` as its cursor.
+    pub fn viewport_showing(&self, shown: (usize, usize)) -> GraphViewport {
+        GraphViewport {
+            center: self.viewport.center.filter(|_| shown == self.position()),
+            ..self.viewport
+        }
+    }
+
+    /// Take over the cell this graph draws where that isn't its own cursor: it followed a
+    /// choice made elsewhere, or an edit removed the cursor's cell. The picture stays.
+    fn adopt(&mut self, shown: (usize, usize), viewport: GraphViewport) {
+        self.viewport = viewport;
+        (self.col, self.row) = shown;
+    }
+
+    fn adopt_followed(&mut self, shown: (usize, usize)) {
+        self.adopt(shown, self.viewport_following(shown));
+        self.on_cable = false;
+    }
+
     pub fn position(&self) -> (usize, usize) {
         (self.col, self.row)
     }
 
-    pub(super) fn reveal(&mut self, col: usize, row: usize) {
-        if self.col != col {
-            self.viewport.column = None;
+    /// Move the cursor to a cell.
+    pub(super) fn go_to(&mut self, (col, row): (usize, usize), view: GraphView) {
+        self.on_cable = false;
+        if self.position() == (col, row) {
+            return;
         }
-        if self.row != row {
-            self.viewport.row = None;
+        match view {
+            GraphView::Still => {
+                self.viewport.center.get_or_insert((self.col, self.row));
+            }
+            GraphView::Centered => {
+                if self.col != col {
+                    self.viewport.column = None;
+                }
+                if self.row != row {
+                    self.viewport.row = None;
+                }
+                self.viewport.center = None;
+            }
         }
         self.col = col;
         self.row = row;
@@ -211,24 +273,18 @@ impl GraphPage {
     }
 
     pub fn resolve<T>(&self, columns: &[Vec<T>]) -> (usize, usize) {
-        let (col, last) = self.visible_column(columns.len(), |i| columns[i].len());
+        self.drawn_cell(columns.len(), |i| columns[i].len())
+    }
+
+    /// The cell drawn as the cursor: its own, or the nearest that still exists.
+    fn drawn_cell(&self, count: usize, rows: impl Fn(usize) -> usize) -> (usize, usize) {
+        let (col, last) = self.visible_column(count, rows);
         (col, self.row.min(last))
     }
 
     fn edge(&mut self, lengths: &[usize], end: bool) {
         let (col, last) = self.visible_column(lengths.len(), |i| lengths[i]);
-        self.reveal(col, if end { last } else { 0 });
-    }
-
-    fn select(&mut self, col: usize, row: usize) {
-        if self.viewport.horizontal != 1.0 {
-            self.viewport.column.get_or_insert(self.col);
-        }
-        if col != self.col || self.row == 0 {
-            self.viewport.row.get_or_insert(0);
-        }
-        self.col = col;
-        self.row = row;
+        self.go_to((col, if end { last } else { 0 }), GraphView::Centered);
     }
 
     pub(super) fn pan(
@@ -274,6 +330,18 @@ impl GraphLensState {
             GraphMode::Signal => &mut self.signal,
             GraphMode::Composition => &mut self.composition,
         }
+    }
+}
+
+impl GraphLensState {
+    /// Show `mode` for a gesture on it, with its cursor on the cell it draws.
+    fn show(&mut self, project: &Project, mode: GraphMode) -> &mut GraphPage {
+        self.mode = mode;
+        let lengths = mode.lengths(project);
+        let page = self.current_mut();
+        let drawn = page.drawn_cell(lengths.len(), |i| lengths[i]);
+        page.adopt(drawn, page.viewport_showing(drawn));
+        page
     }
 }
 
@@ -338,11 +406,11 @@ impl Workspace {
         let Some(graph) = self.graph_for_gesture(Some(tile)) else {
             return;
         };
-        if let Some((col, row)) = signal {
-            graph.signal.reveal(col, row);
+        if let Some(shown) = signal {
+            graph.signal.adopt_followed(shown);
         }
-        if let Some((col, row)) = composition {
-            graph.composition.reveal(col, row);
+        if let Some(shown) = composition {
+            graph.composition.adopt_followed(shown);
         }
     }
 
@@ -351,16 +419,17 @@ impl Workspace {
         project: &Project,
         target: CompositionTarget,
     ) {
-        if let Some((col, row)) = GraphPage::locate(&CompositionTarget::columns(project), target) {
-            self.active_graph_mut().composition.reveal(col, row);
+        if let Some(cell) = GraphPage::locate(&CompositionTarget::columns(project), target) {
+            let graph = self.active_graph_mut();
+            graph.composition.go_to(cell, GraphView::Centered);
         }
     }
 
-    pub(crate) fn reveal_signal_source(
+    pub(crate) fn point_at_signal_source(
         &mut self,
+        project: &Project,
         tile: Option<TileId>,
-        col: usize,
-        row: usize,
+        cell: (usize, usize),
     ) -> bool {
         let Some(graph) = self.graph_for_gesture(tile) else {
             return false;
@@ -368,8 +437,9 @@ impl Workspace {
         if tile.is_some() && graph.mode != GraphMode::Signal {
             return false;
         }
-        graph.mode = GraphMode::Signal;
-        graph.signal.reveal(col, row);
+        let page = graph.show(project, GraphMode::Signal);
+        page.go_to(cell, GraphView::Still);
+        page.on_cable = true;
         true
     }
 
@@ -383,15 +453,16 @@ impl Workspace {
         pick: GraphPick,
     ) -> Option<GraphTarget> {
         let graph = self.graph_for_gesture(tile)?;
-        if pick == GraphPick::Reveal && graph.mode != mode {
+        if pick == GraphPick::Point && graph.mode != mode {
             return None;
         }
         let target = mode.target(project, col, row)?;
-        graph.mode = mode;
+        let page = graph.show(project, mode);
         match pick {
-            GraphPick::Open | GraphPick::Reveal => graph.current_mut().reveal(col, row),
+            GraphPick::Open => page.go_to((col, row), GraphView::Centered),
+            GraphPick::Point => page.go_to((col, row), GraphView::Still),
             GraphPick::Select => {
-                graph.current_mut().select(col, row);
+                page.go_to((col, row), GraphView::Still);
                 match target {
                     GraphTarget::Node(id) => self.select_node(Some(id)),
                     GraphTarget::Lane(id) => {
