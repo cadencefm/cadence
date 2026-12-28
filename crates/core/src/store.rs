@@ -517,15 +517,16 @@ impl SessionDir {
         bail!("Could not acquire session lock at {}", lock_path.display())
     }
 
-    /// The snapshot of the most recent interrupted session, if any remain.
-    pub fn latest_recovery_path(&self) -> Result<Option<PathBuf>> {
-        Ok(self.latest_recovery()?.map(|(_, path)| path))
+    /// Every recovery snapshot in this session, oldest first.
+    pub fn recovery_paths(&self) -> Result<Vec<PathBuf>> {
+        let numbered = self.numbered_recoveries()?;
+        Ok(numbered.into_iter().map(|(_, path)| path).collect())
     }
 
     /// An unused snapshot path that orders after every snapshot already here:
     /// `recovery.json`, then `recovery-2.json`, `recovery-3.json` and so on.
     pub fn next_recovery_path(&self) -> Result<PathBuf> {
-        let number = match self.latest_recovery()? {
+        let number = match self.numbered_recoveries()?.last() {
             None => return Ok(self.root.join("recovery.json")),
             Some((latest, _)) => latest
                 .checked_add(1)
@@ -534,21 +535,22 @@ impl SessionDir {
         Ok(self.root.join(format!("recovery-{number}.json")))
     }
 
-    fn latest_recovery(&self) -> Result<Option<(u32, PathBuf)>> {
+    fn numbered_recoveries(&self) -> Result<Vec<(u32, PathBuf)>> {
         let reading = || format!("Reading session directory {}", self.root.display());
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(err).with_context(reading),
         };
-        let mut latest = None;
+        let mut found = Vec::new();
         for entry in entries {
             let entry = entry.with_context(reading)?;
             if let Some(number) = recovery_number(&entry.file_name().to_string_lossy()) {
-                latest = latest.max(Some((number, entry.path())));
+                found.push((number, entry.path()));
             }
         }
-        Ok(latest)
+        found.sort();
+        Ok(found)
     }
 
     /// Allocate a unique path for a new auto-recorded session take.
@@ -710,9 +712,10 @@ mod tests {
     fn recovery_paths_never_reuse_a_snapshot_and_order_numerically() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
-        assert_eq!(session.latest_recovery_path().unwrap(), None);
+        assert!(session.recovery_paths().unwrap().is_empty());
 
-        for number in 1..=11 {
+        let mut written = Vec::new();
+        for _ in 1..=11 {
             let path = session.next_recovery_path().unwrap();
             assert!(!path.exists());
             write_atomic(&path, MAX_RECOVERY_BYTES, |buf| {
@@ -720,8 +723,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert_eq!(session.latest_recovery_path().unwrap(), Some(path));
-            assert_eq!(fs::read_dir(session.root()).unwrap().count(), number);
+            written.push(path);
+            assert_eq!(session.recovery_paths().unwrap(), written);
         }
 
         // Removing an older snapshot leaves the order of the others intact.

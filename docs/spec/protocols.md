@@ -36,7 +36,7 @@ The formats crate checks the bounded input's format identity before interpreting
 | **Filter Groove Bank** (`presets/filter_grooves.json`) | Bounded | Sparse-safe external rhythmic filter groove catalog (up to 128 slots, resolutions `8`/`16`/`32`, length `1..=64`) passed explicitly into compilation via `CompileContext`. |
 | **MIDI Profile** (`.json`) | Bounded | Data-driven controller mapping profiles (encoders, pads, soft-pickup, OLED/RGB feedback) with validated non-empty bounded IDs and names (`EntityName`). |
 | **User Config** (`config.json`) | Bounded | Persistent theme, font family, `ui_scale`, audio/MIDI device preferences, asset directories, and workspace defaults. |
-| **Session Recovery** (`<session>/recovery.json`, then `recovery-2.json` and up) | `16 MiB` each | Periodic atomic autosave inside an exclusive PID-locked `SessionDir`. Each session with unsaved work writes its own snapshot beside any left by interrupted sessions. `--recover` restores the newest non-destructively and takes it over. Saving, discarding or undoing back to the saved project ends only the snapshot the running session wrote or restored. |
+| **Session Recovery** (`<session>/recovery.json`, then `recovery-2.json` and up) | `16 MiB` each | Periodic atomic autosave inside an exclusive PID-locked `SessionDir`. Each session with unsaved work writes its own snapshot beside any left by interrupted sessions. `--recover` restores the newest one it can read and takes it over. It leaves an unreadable snapshot in place and names it. A normal launch offers a restore only when one of them can be read. Saving, discarding or undoing back to the saved project ends only the snapshot the running session wrote or restored. |
 
 ### Take persistence and recovery
 

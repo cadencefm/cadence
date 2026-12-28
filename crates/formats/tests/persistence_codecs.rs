@@ -219,9 +219,9 @@ fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknow
     let session = SessionDir::at(dir.path().join("session"));
     assert!(SessionRecovery::restore(&session).unwrap().is_none());
     SessionRecovery::start(&session, &p, &flags).unwrap();
-    let (recovery, rec_proj, rec_flags) = SessionRecovery::restore(&session).unwrap().unwrap();
-    assert_eq!(rec_proj, p);
-    assert_eq!(rec_flags, flags);
+    let (recovery, work) = SessionRecovery::restore(&session).unwrap().unwrap();
+    assert_eq!(work.project, p);
+    assert_eq!(work.flags, flags);
     recovery.remove();
     assert!(SessionRecovery::restore(&session).unwrap().is_none());
 

@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use cadence_app::App;
 use cadence_core::store::SessionDir;
-use cadence_formats::project::SessionRecovery;
+use cadence_formats::project::{InterruptedWork, SessionRecovery};
 use std::time::{Duration, Instant};
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -27,15 +27,36 @@ impl RecoverySync {
         }
     }
 
-    /// Bring the newest snapshot back into `app` and keep it up to date until its
+    /// Bring the newest readable snapshot back into `app` and keep it up to date until its
     /// work is saved or discarded.
     pub fn restore(session: SessionDir, app: &mut App) -> Result<Self> {
-        let (own, project, flags) = SessionRecovery::restore(&session)?
-            .context("No crash-recovery snapshot found for this project")?;
-        app.restore_recovered_snapshot(project, flags)?;
+        let (own, work) = SessionRecovery::restore(&session)?
+            .context("No crash-recovery snapshot found for this song")?;
+        let skipped = skipped_note(&work);
+        app.restore_recovered_snapshot(work.project, work.flags)?;
+        if let Some(note) = skipped {
+            app.prepend_status_warning(note);
+        }
+        for snapshot in work.unreadable {
+            eprintln!("cadence: warning: {:#}", snapshot.into_error());
+        }
         Ok(Self {
             own: Some(own),
             ..Self::new(session)
+        })
+    }
+
+    /// What a launch without `--recover` tells the musician about interrupted work. It
+    /// offers a restore only when [`Self::restore`] would find something to bring back.
+    pub fn notice(session: &SessionDir) -> Option<String> {
+        let work = match SessionRecovery::newest(session) {
+            Ok(work) => work?,
+            Err(error) => return Some(format!("{error:#}")),
+        };
+        let offer = "Crash-recovery snapshot found · restart with --recover to restore";
+        Some(match skipped_note(&work) {
+            Some(note) => format!("{note} · {offer}"),
+            None => offer.to_owned(),
         })
     }
 
@@ -86,6 +107,16 @@ impl RecoverySync {
             own.remove();
         }
     }
+}
+
+/// Name the newest work that cannot be brought back, so it is not mistaken for lost.
+fn skipped_note(work: &InterruptedWork) -> Option<String> {
+    let (newest, others) = work.unreadable.split_first()?;
+    let name = newest.path.file_name()?.to_string_lossy();
+    Some(match others.len() {
+        0 => format!("Could not read the newer {name}"),
+        count => format!("Could not read the newer {name} and {count} more"),
+    })
 }
 
 #[cfg(test)]

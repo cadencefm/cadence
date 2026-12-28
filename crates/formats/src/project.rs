@@ -74,7 +74,12 @@ pub fn parse_project_json(bytes: &[u8]) -> Result<Project> {
 
 /// Load and validate a flat Cadence project document `(Project, LiveFlags)` from disk.
 pub fn load_document(path: &Path) -> Result<(Project, LiveFlags)> {
-    let bytes = read_bounded(path, MAX_PROJECT_BYTES)?;
+    load_playable(path, MAX_PROJECT_BYTES)
+}
+
+/// A document that parses can still fail to compile, and only one that plays can be opened.
+fn load_playable(path: &Path, max_bytes: u64) -> Result<(Project, LiveFlags)> {
+    let bytes = read_bounded(path, max_bytes)?;
     let (project, flags) = parse_document_json(&bytes)?;
     project.compile_with_grooves(
         &flags,
@@ -95,6 +100,32 @@ pub fn save_document(path: &Path, project: &Project, flags: &LiveFlags) -> Resul
     write_atomic(path, MAX_PROJECT_BYTES, |buf| {
         write_document_json(&mut *buf, project, flags)
     })
+}
+
+/// The newest unsaved work an interrupted session left that can still be read.
+#[derive(Debug)]
+pub struct InterruptedWork {
+    pub project: Project,
+    pub flags: LiveFlags,
+    /// Newer snapshots that were skipped, newest first.
+    pub unreadable: Vec<UnreadableSnapshot>,
+}
+
+/// A recovery snapshot this build cannot open, for example one from another project version.
+#[derive(Debug)]
+pub struct UnreadableSnapshot {
+    pub path: PathBuf,
+    error: anyhow::Error,
+}
+
+impl UnreadableSnapshot {
+    /// Where the snapshot is and why it cannot be read.
+    pub fn into_error(self) -> anyhow::Error {
+        self.error.context(format!(
+            "Cannot read recovery snapshot {}",
+            self.path.display()
+        ))
+    }
 }
 
 /// A crash-recovery snapshot that belongs to the running session, which either
@@ -118,16 +149,44 @@ impl SessionRecovery {
         Ok(recovery)
     }
 
-    /// Read the newest snapshot in `session` and take it over. A snapshot that
-    /// cannot be read stays where it is.
-    pub fn restore(session: &SessionDir) -> Result<Option<(Self, Project, LiveFlags)>> {
-        let Some(path) = session.latest_recovery_path()? else {
-            return Ok(None);
-        };
-        let (project, flags) = read_bounded(&path, MAX_RECOVERY_BYTES)
-            .and_then(|bytes| parse_document_json(&bytes))
-            .with_context(|| format!("Cannot restore recovery snapshot {}", path.display()))?;
-        Ok(Some((Self { path }, project, flags)))
+    /// The work [`Self::restore`] would bring back, leaving its snapshot where it is.
+    pub fn newest(session: &SessionDir) -> Result<Option<InterruptedWork>> {
+        Ok(Self::newest_readable(session)?.map(|(_, work)| work))
+    }
+
+    /// Read the newest snapshot in `session` that can be read and take it over. Any other
+    /// snapshot stays where it is.
+    pub fn restore(session: &SessionDir) -> Result<Option<(Self, InterruptedWork)>> {
+        Ok(Self::newest_readable(session)?.map(|(path, work)| (Self { path }, work)))
+    }
+
+    /// Fails with the newest snapshot's error when snapshots exist but none can be read.
+    fn newest_readable(session: &SessionDir) -> Result<Option<(PathBuf, InterruptedWork)>> {
+        let paths = session.recovery_paths()?;
+        let mut unreadable = Vec::new();
+        for path in paths.iter().rev() {
+            match load_playable(path, MAX_RECOVERY_BYTES) {
+                Ok((project, flags)) => {
+                    let work = InterruptedWork {
+                        project,
+                        flags,
+                        unreadable,
+                    };
+                    return Ok(Some((path.clone(), work)));
+                }
+                Err(error) => unreadable.push(UnreadableSnapshot {
+                    path: path.clone(),
+                    error,
+                }),
+            }
+        }
+        unreadable.into_iter().next().map_or(Ok(None), |newest| {
+            let error = newest.into_error();
+            Err(match paths.len() {
+                1 => error,
+                count => error.context(format!("None of {count} recovery snapshots can be read")),
+            })
+        })
     }
 
     /// Atomically replace this snapshot without touching the user's saved project.

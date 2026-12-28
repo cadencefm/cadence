@@ -131,7 +131,7 @@ struct Args {
     /// Validate score and sample readiness; print a summary and fail if required audio is unavailable.
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     check: bool,
-    /// Restore unsaved changes from the newest crash-recovery snapshot (never overwrites the saved project).
+    /// Restore unsaved changes from the newest readable crash-recovery snapshot (never overwrites the saved song).
     #[arg(long, conflicts_with_all = ["write_demo", "render_kit", "list_midi"])]
     recover: bool,
     /// Override the per-project session directory (locks, recovery autosave, auto-recorded takes, default ctl.sock).
@@ -870,8 +870,8 @@ fn run() -> Result<()> {
         if args.recover {
             recovery = host::RecoverySync::restore(dir.clone(), &mut app)?;
         } else {
-            if dir.latest_recovery_path()?.is_some() {
-                app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
+            if let Some(notice) = host::RecoverySync::notice(&dir) {
+                app.set_status(notice);
                 has_custom_status = true;
             }
             recovery = host::RecoverySync::new(dir.clone());
