@@ -2,11 +2,12 @@
 use crate::confirm::ConfirmAction;
 use crate::layout::MaterialEditScope;
 use crate::song_form::SongForm;
-use crate::{App, Outcome};
+use crate::{App, Document, Outcome};
 use anyhow::{Context, Result};
 use cadence_core::material::{Boundary, Edit, Id, Project};
 use cadence_core::mixer::{EffectDevice, EffectKind, RackModKind, RackModulator};
 use cadence_core::score::ScoreWindow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// An object that can take other work with it, so deleting it may ask first.
@@ -128,12 +129,22 @@ impl Removal {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingRemoval {
     removal: Removal,
-    question: String,
+    /// Comparing two songs is slow, so the answer is kept until the song changes.
+    question: RefCell<Question>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Question {
+    text: String,
+    revision: u64,
 }
 
 impl PendingRemoval {
-    fn new(removal: Removal, project: &Project) -> Result<Self> {
-        let question = removal.question(project)?;
+    fn new(removal: Removal, doc: &Document) -> Result<Self> {
+        let question = RefCell::new(Question {
+            text: removal.question(doc.project())?,
+            revision: doc.revision(),
+        });
         Ok(Self { removal, question })
     }
 
@@ -141,15 +152,18 @@ impl PendingRemoval {
         self.removal
     }
 
-    /// What Enter will do to the song as it is now.
-    pub(crate) fn question(&self) -> &str {
-        &self.question
-    }
-
-    /// A controller or a script can change the song while the question is open.
-    pub(crate) fn song_changed(&mut self, project: &Project) {
-        let question = self.removal.question(project);
-        self.question = question.unwrap_or_else(|error| error.to_string());
+    /// What Enter will do to the song as it is now. A controller or a script can change the
+    /// song while the question is open.
+    pub(crate) fn question(&self, doc: &Document) -> String {
+        let mut question = self.question.borrow_mut();
+        if question.revision != doc.revision() {
+            let text = self.removal.question(doc.project());
+            *question = Question {
+                text: text.unwrap_or_else(|error| error.to_string()),
+                revision: doc.revision(),
+            };
+        }
+        question.text.clone()
     }
 }
 
@@ -185,7 +199,7 @@ fn changes(before: &Project, after: &Project) -> Result<Vec<String>> {
         (heard.renoted, "placement", "will play different notes"),
         (heard.reshaped, "placement", "will play differently"),
         (retriggered.count(), "modulator", "will start on any note"),
-        (regrooved.count(), "filter", "will use its built-in rhythm"),
+        (regrooved.count(), "filter", "will use the built-in rhythm"),
     ];
     let mut changes: Vec<String> = counts
         .into_iter()
@@ -463,8 +477,8 @@ fn node_edits(project: &Project, id: Id) -> Result<Vec<Edit>> {
 impl App {
     /// Asks before deleting, and says what else would go.
     pub(crate) fn request_removal(&mut self, removal: Removal) -> Result<Outcome> {
-        let pending = PendingRemoval::new(removal, self.doc().project())?;
-        self.set_status(pending.question.replace('\n', " · "));
+        let pending = PendingRemoval::new(removal, self.doc())?;
+        self.set_status(pending.question(self.doc()).replace('\n', " · "));
         self.open_confirm_overlay(ConfirmAction::Delete(pending));
         Ok(Outcome::default())
     }
@@ -672,7 +686,7 @@ mod tests {
 
         let groove = named(app.project(), "Gate Pulse");
         let question = Removal::Node(groove).question(app.project()).unwrap();
-        let change = "\n1 filter will use its built-in rhythm.";
+        let change = "\n1 filter will use the built-in rhythm.";
         assert!(question.contains(change), "{question}");
     }
 
@@ -771,5 +785,25 @@ mod tests {
                 assert!(shown_elsewhere || app.selected_rack() == rack);
             }
         }
+    }
+
+    #[test]
+    fn an_insert_moved_off_a_deleted_rack_keeps_its_tile() {
+        let mut app = example("demo");
+        let device = app.project().rack(6).unwrap().chain[0].id;
+        app.apply(crate::Action::SelectEffect { device }).unwrap();
+        let mut edits = Removal::Rack(6).edits(app.project()).unwrap();
+        let target_rack = RackRef::Master;
+        edits.insert(
+            0,
+            Edit::MoveEffect {
+                device,
+                target_rack,
+                target_slot: None,
+            },
+        );
+        edit(&mut app, edits);
+        let shown = app.layout().focused().unwrap().target;
+        assert_eq!(shown, Target::Effect(device));
     }
 }

@@ -153,7 +153,7 @@ impl App {
             ConfirmAction::Delete(pending) => plain(
                 "Delete",
                 pending.removal().title(),
-                pending.question().to_owned(),
+                pending.question(self.doc()),
             ),
             ConfirmAction::DiscardTake { .. } => plain(
                 "Discard Take",

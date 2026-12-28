@@ -487,14 +487,6 @@ impl OverlayStack {
         })
     }
 
-    /// The deletion waiting for an answer, even while another overlay is above it.
-    pub(crate) fn pending_removal_mut(&mut self) -> Option<&mut crate::removal::PendingRemoval> {
-        self.stack.iter_mut().find_map(|overlay| match overlay {
-            ActiveOverlay::Confirm(ConfirmAction::Delete(pending)) => Some(pending),
-            _ => None,
-        })
-    }
-
     pub(crate) fn confirm(&self) -> Option<&ConfirmAction> {
         match self.top() {
             Some(ActiveOverlay::Confirm(c)) => Some(c),

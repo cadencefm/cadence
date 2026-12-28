@@ -301,7 +301,8 @@ impl TileWorkspace {
         self.layout.rebind_materials(previous, current);
         let stand_in = |deck: &Deck| {
             let (owner, insert_gone) = match (deck.kind, deck.target) {
-                (_, Target::Effect(id)) => (previous.device(id)?.0, current.device(id).is_none()),
+                (_, Target::Effect(id)) if current.device(id).is_some() => return None,
+                (_, Target::Effect(id)) => (previous.device(id)?.0, true),
                 (_, Target::Sample { rack, .. }) => (RackRef::Rack(rack), false),
                 (DeckKind::Rack, Target::Rack(rack)) => (rack, false),
                 _ => return None,
