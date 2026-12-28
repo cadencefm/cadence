@@ -196,7 +196,7 @@ impl RecoverySync {
         let contains_recovered_work = app.document().contains_recovered_work();
         match &mut self.recovered {
             Some(recovered) if recovered.is_settled(app) => self.end_recovered(),
-            Some(recovered) if !contains_recovered_work => recovered.rewind(),
+            Some(recovered) if !contains_recovered_work || !app.dirty() => recovered.rewind(),
             _ => {}
         }
         // The recovered snapshot takes over again when a redo brings its work back.
@@ -483,6 +483,15 @@ mod tests {
         assert_eq!(snapshots(dir.path()), [163.0]);
         launch.act(Action::Undo);
         launch.act(Action::Undo);
+        launch.quit();
+        assert_eq!(snapshots(dir.path()), [151.0]);
+
+        // Setting the saved tempo by hand leaves nothing unsaved either.
+        let mut launch = Launch::recover(dir.path());
+        let saved = Launch::app(dir.path()).project().bpm.as_f64();
+        launch.set_tempo(163.0);
+        launch.wait_for_autosave();
+        launch.set_tempo(saved);
         launch.quit();
         assert_eq!(snapshots(dir.path()), [151.0]);
     }
