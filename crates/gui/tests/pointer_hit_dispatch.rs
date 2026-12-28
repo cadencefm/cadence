@@ -8,11 +8,20 @@
 #[path = "pointer_hit_dispatch/lens_sources.rs"]
 mod lens_sources;
 
+#[path = "pointer_hit_dispatch/bank_keys.rs"]
+mod bank_keys;
+
 #[path = "pointer_hit_dispatch/mixer_shortcuts.rs"]
 mod mixer_shortcuts;
 
 #[path = "pointer_hit_dispatch/sample_markers.rs"]
 mod sample_markers;
+
+#[path = "pointer_hit_dispatch/pointed_objects.rs"]
+mod pointed_objects;
+
+#[path = "pointer_hit_dispatch/menu_places.rs"]
+mod menu_places;
 
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;

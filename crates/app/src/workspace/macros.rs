@@ -77,7 +77,7 @@ impl MacroUiState {
 impl App {
     pub fn macro_viewport_context(&self, tile: TileId) -> Option<(ListZoom, usize)> {
         let macros = &self
-            .workspace
+            .workspace()
             .lens_at(DeckKind::Macros, Some(tile))?
             .state
             .macros;
@@ -90,7 +90,7 @@ impl App {
         visible_slots: usize,
         visible_bindings: usize,
     ) {
-        if let Some(macros) = self.workspace.macros_at_mut(Some(tile)) {
+        if let Some(macros) = self.workspace_mut().macros_at_mut(Some(tile)) {
             macros.visible_slots = Some(visible_slots.max(1));
             macros.visible_bindings = Some(visible_bindings.max(1));
         }

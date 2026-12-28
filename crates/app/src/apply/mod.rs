@@ -126,7 +126,7 @@ impl App {
     }
 
     pub(crate) fn clear_meters(&mut self, rack: Option<RackRef>) -> Outcome {
-        self.feedback.show(match rack {
+        self.set_status(match rack {
             Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
             None => "Cleared all peak/clip holds".into(),
         });
@@ -138,7 +138,7 @@ impl App {
 
     pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Result<Outcome> {
         self.set_output_visible(visible)?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Output monitor {}",
             if visible { "shown" } else { "hidden" }
         ));
@@ -146,19 +146,19 @@ impl App {
     }
 
     pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
-        self.session.enable_follow(enabled);
+        self.session_mut().enable_follow(enabled);
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_follow(&mut self) -> Outcome {
-        self.session.toggle_follow();
+        self.session_mut().toggle_follow();
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_take_armed(&mut self) -> Result<Outcome> {
-        self.set_take_armed(!self.session.takes().armed)
+        self.set_take_armed(!self.session().takes().armed)
     }
 
     pub(crate) fn undo(&mut self) -> Result<Outcome> {
@@ -170,7 +170,7 @@ impl App {
     }
 
     pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {
-        self.cue_song(self.workspace.arrange().step as usize, play)
+        self.cue_song(self.workspace().arrange().step as usize, play)
     }
 
     fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
@@ -384,7 +384,7 @@ impl App {
             }
             Action::DeleteRack { rack } => self.delete_rack_safe(rack),
             Action::DeleteLane { lane } => self.delete_lane_safe(lane),
-            Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
+            Action::DeletePlacement { placement } => self.delete_placement(placement),
             Action::DeleteSection { section } => self.delete_section_confirmed(section),
             Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
             Action::DeleteDuck { duck } => self.apply_delete_duck(duck),

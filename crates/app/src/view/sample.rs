@@ -167,8 +167,8 @@ impl App {
         sample_loaded: bool,
     ) -> Option<Box<SampleRecordMonitorView>> {
         let inp = snapshot.input;
-        let phase = if self.capture.recording().phase != CapturePhase::Idle {
-            self.capture.recording().phase
+        let phase = if self.capture().recording().phase != CapturePhase::Idle {
+            self.capture().recording().phase
         } else {
             inp.capture_phase
         };
@@ -178,15 +178,15 @@ impl App {
         }
         let sample_rate = inp
             .sample_rate
-            .max(self.capture.recording().input_sample_rate)
-            .max(self.capture.devices().inventory.active_input_sample_rate);
+            .max(self.capture().recording().input_sample_rate)
+            .max(self.capture().devices().inventory.active_input_sample_rate);
         let captured_frames = self
-            .capture
+            .capture()
             .recording()
             .captured_frames
             .max(inp.captured_frames);
         let dropped_frames = self
-            .capture
+            .capture()
             .recording()
             .dropped_frames
             .max(inp.dropped_frames);
@@ -196,12 +196,12 @@ impl App {
             0.0
         };
         let (target_label, target_secs, punch_in_label) =
-            if let Some(req) = &self.capture.recording().active_request {
+            if let Some(req) = &self.capture().recording().active_request {
                 let target_secs = req
                     .punch_out_abs_step
                     .filter(|&end| end > req.punch_in_abs_step)
                     .map(|end| {
-                        let project = self.doc.project();
+                        let project = self.doc().project();
                         let horizon = project.arrangement_steps().max(1) as u64;
                         let span = end - req.punch_in_abs_step;
                         let full_loops = span / horizon;
@@ -232,7 +232,7 @@ impl App {
                 (default_target_label.to_string(), None, None)
             };
         let device_name = self
-            .capture
+            .capture()
             .devices()
             .inventory
             .active_input
@@ -274,7 +274,7 @@ impl App {
             target_secs,
             punch_in_label,
             live_scope: super::instrument::sanitize_wave(&snapshot.input_waveform),
-            recording_peaks: self.capture.recording().live_peaks.clone(),
+            recording_peaks: self.capture().recording().live_peaks.clone(),
         }))
     }
 
@@ -302,12 +302,12 @@ impl App {
         let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
         let bpm = self
             .project()
-            .tempo_at(query_step, self.session.performance().live_values());
+            .tempo_at(query_step, self.session().performance().live_values());
         let steps_per_bar = self.project().time_signature_at(query_step).steps_per_bar() as u8;
         let sample = self.loaded_sample_for(rack_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
-            self.assets
+            self.assets()
                 .issues()
                 .iter()
                 .find(|iss| {
@@ -443,7 +443,7 @@ impl App {
         let (view_start_frame, view_end_frame) = ui.window(total_frames);
 
         let waveform = self
-            .assets
+            .assets()
             .waveform(&sample, view_start_frame..view_end_frame);
 
         let cursor_time_label = format_sample_time(cursor_frame, sample.sample_rate);

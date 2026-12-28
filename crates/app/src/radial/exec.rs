@@ -21,21 +21,20 @@ impl App {
     /// Inspect the active Capsule Radial state when `ActiveOverlay::Radial` is open
     /// (including when `ActiveOverlay::ValueInput` is stacked directly on top of it via `=`).
     pub fn radial(&self) -> Option<&RadialMenuState> {
-        self.overlays.radial()
+        self.overlays().radial()
     }
 
     pub(crate) fn radial_mut(&mut self) -> Option<&mut RadialMenuState> {
-        self.overlays.radial_mut()
+        self.overlays_mut().radial_mut()
     }
 
-    /// Summon the Target/Context Pie (`Q`), targeting whatever entity or parameter knob/bar
-    /// is hovered under the cursor and falling back cleanly to the active deck's selection.
-    pub fn open_radial_from_focus(&mut self) -> Result<Outcome> {
+    /// Open the `Q` menu. Like right-click, it focuses and selects what is under the pointer
+    /// first. With nothing there, it is the menu of the selection.
+    pub fn open_target_radial(&mut self) -> Result<Outcome> {
         let (target, origin) = self.radial_target_from_hover_or_focus();
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
+        if self.sync_pointed_object().is_some() {
+            self.open_radial(target, origin);
         }
-        self.open_radial(target, origin);
         Ok(Outcome::default())
     }
 
@@ -85,13 +84,13 @@ impl App {
             _ => title,
         };
         let state = RadialMenuState::new(target, origin, ring);
-        self.overlays.open_radial(state);
-        self.feedback.show_radial(prompt);
+        self.overlays_mut().open_radial(state);
+        self.feedback_mut().show_radial(prompt);
     }
 
     pub fn close_radial(&mut self) {
-        self.overlays.close_radial();
-        self.feedback.close_radial();
+        self.overlays_mut().close_radial();
+        self.feedback_mut().close_radial();
     }
 
     /// Pop one sub-ring up when nested (`Backspace`), or close the radial if at the root ring.
@@ -184,7 +183,7 @@ impl App {
             if let Some(state) = self.radial_mut() {
                 state.push(bind_ring);
             }
-            self.feedback.show_radial(prompt);
+            self.feedback_mut().show_radial(prompt);
         }
         Ok(Outcome::default())
     }
@@ -201,13 +200,12 @@ impl App {
             ring.hover_active = true;
             ring.petals[index].kind.clone()
         };
-        match kind {
+        match self.in_scope(kind) {
             RadialPetalKind::Sculpt {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before adjusting sample frame bounds".into());
+                    self.set_status("Load a sample first before adjusting sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 self.reset_param_default(address)
@@ -243,8 +241,7 @@ impl App {
             if !repeat {
                 self.close_radial();
                 if in_stage {
-                    self.feedback
-                        .show("Still staging · finish or discard the staged changes".into());
+                    self.set_status("Still staging · finish or discard the staged changes");
                 }
             }
             return Ok(Outcome::default());
@@ -341,7 +338,24 @@ impl App {
             .and_then(RadialMenuState::active_ring)
             .and_then(RadialRing::focused_petal)
             .filter(|p| p.is_sculpt())
-            .map(|p| p.kind.clone())
+            .map(|p| self.in_scope(p.kind.clone()))
+    }
+
+    /// A menu names the stage it was opened on. Its dials read and change the copy that a visit
+    /// or section has of that stage at the moment they are used.
+    fn in_scope(&self, mut kind: RadialPetalKind) -> RadialPetalKind {
+        match &mut kind {
+            RadialPetalKind::Sculpt { address, .. }
+            | RadialPetalKind::Action {
+                command:
+                    RadialCommand::ResetParamDefault { address }
+                    | RadialCommand::ExactParamInput { address },
+                ..
+            } => *address = self.control_in_scope(*address),
+            RadialPetalKind::NoteSculpt { node_id, .. } => *node_id = self.stage_in_scope(*node_id),
+            RadialPetalKind::Action { .. } | RadialPetalKind::SubRing { .. } => {}
+        }
+        kind
     }
 
     fn radial_reset_focused_param(&mut self) -> Result<Outcome> {
@@ -350,8 +364,7 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before adjusting sample frame bounds".into());
+                    self.set_status("Load a sample first before adjusting sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 self.reset_param_default(address)
@@ -369,8 +382,7 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before entering sample frame bounds".into());
+                    self.set_status("Load a sample first before entering sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 self.begin_param_value_input(address, String::new())
@@ -390,8 +402,7 @@ impl App {
                 address, disabled, ..
             }) => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before scrubbing sample frame bounds".into());
+                    self.set_status("Load a sample first before scrubbing sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 self.nudge_param(address, dir, coarse, true)
@@ -419,13 +430,12 @@ impl App {
             ring.hover_active = true;
             ring.petals[index].kind.clone()
         };
-        match kind {
+        match self.in_scope(kind) {
             RadialPetalKind::Sculpt {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before scrubbing sample frame bounds".into());
+                    self.set_status("Load a sample first before scrubbing sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 let key = self.pointer_drag_session().param_key(address);
@@ -438,7 +448,7 @@ impl App {
             } => {
                 let key = self.pointer_drag_session().key(CoalesceKey::NoteSculpt {
                     node: node_id,
-                    scope: self.workspace.pattern_scope(),
+                    scope: self.workspace().pattern_scope(),
                     step,
                     field,
                 });
@@ -465,7 +475,7 @@ impl App {
             ring.petals[index].clone()
         };
 
-        match petal.kind {
+        match self.in_scope(petal.kind) {
             RadialPetalKind::SubRing { title, petals } => {
                 if let Some(state) = self.radial_mut() {
                     let mut child = RadialRing::new(title, None, petals);
@@ -478,8 +488,7 @@ impl App {
                 address, disabled, ..
             } => {
                 if disabled {
-                    self.feedback
-                        .show("Load a sample first before entering sample frame bounds".into());
+                    self.set_status("Load a sample first before entering sample frame bounds");
                     return Ok(Outcome::default());
                 }
                 self.begin_param_value_input(address, String::new())
@@ -511,11 +520,7 @@ impl App {
     pub(crate) fn execute_radial_command(&mut self, command: RadialCommand) -> Result<Outcome> {
         match command {
             // ── Shared Entity Verbs ──
-            RadialCommand::RenameEntity(entity) => self.begin_rename_entity(entity),
-            RadialCommand::DeleteEntity(entity) => self.request_delete_entity(entity),
-            RadialCommand::ToggleEntityBypass(entity) => self.toggle_entity_bypass(entity),
-            RadialCommand::ToggleEntityMute(entity) => self.toggle_entity_mute(entity),
-            RadialCommand::ToggleEntitySolo(entity) => self.toggle_entity_solo(entity),
+            RadialCommand::Object(command) => self.run_object_command(command),
 
             // ── Arrange Placement ──
             RadialCommand::OpenArrangePlacement {
@@ -557,8 +562,12 @@ impl App {
                 placement_id,
                 start_step,
             } => {
-                self.workspace
-                    .focus_score_block(self.doc.project(), placement_id, start_step)?;
+                let owners = self.owners();
+                owners.workspace.focus_score_block(
+                    owners.doc.project(),
+                    placement_id,
+                    start_step,
+                )?;
                 self.own_section_block(Some(placement_id))
             }
             RadialCommand::RevertSectionBlock { placement_id } => {
@@ -573,24 +582,32 @@ impl App {
                 start_step,
             } => {
                 ensure!(
-                    self.workspace
-                        .score_hit(self.doc.project(), lane_id, placement_id, start_step),
+                    self.workspace().score_hit(
+                        self.doc().project(),
+                        lane_id,
+                        placement_id,
+                        start_step
+                    ),
                     "Placement changed"
                 );
-                self.workspace
-                    .focus_score_block(self.doc.project(), placement_id, start_step)?;
-                self.duplicate_selected_placement()
+                let owners = self.owners();
+                owners.workspace.focus_score_block(
+                    owners.doc.project(),
+                    placement_id,
+                    start_step,
+                )?;
+                self.duplicate_placement_to(placement_id, None, None)
             }
             RadialCommand::BounceLane { lane_id } => {
                 self.prepare_bounce(Some(BounceScope::Lane(lane_id)), None, true, None)
             }
 
             // ── Arrange Lane ──
-            RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
-                self.create_and_place_pattern_on_lane(lane_id, self.workspace.arrange().step)
+            RadialCommand::CreateAndPlacePatternOnLane { lane_id, step } => {
+                self.create_and_place_pattern_on_lane(lane_id, step)
             }
-            RadialCommand::PlaceExistingOnLane { lane_id } => {
-                self.open_place_existing_on_lane_picker(lane_id, self.workspace.arrange().step)
+            RadialCommand::PlaceExistingOnLane { lane_id, step } => {
+                self.open_place_existing_on_lane_picker(lane_id, step)
             }
             RadialCommand::AuditionLane { lane_id } => {
                 if let Ok(out) = self.lane_audition(lane_id) {
@@ -631,9 +648,9 @@ impl App {
             RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
                 let lane_id = self
                     .selected_lane()
-                    .or_else(|| self.doc.project().lanes.first().map(|l| l.id))
+                    .or_else(|| self.doc().project().lanes.first().map(|l| l.id))
                     .context("No lane available to place material")?;
-                self.place_existing_node_on_lane(lane_id, node_id, self.workspace.arrange().step)
+                self.place_existing_node_on_lane(lane_id, node_id, self.workspace().arrange().step)
             }
             RadialCommand::AddMaterialToLaunch { node_id } => {
                 let lane = self
@@ -643,7 +660,7 @@ impl App {
                 self.add_launchable(lane, Launchable::new(node_id))
             }
             RadialCommand::EditNodeDefinition { node_id } => {
-                Draft::edit(self.doc.project(), node_id).and_then(|d| self.begin_authoring(d))
+                Draft::edit(self.doc().project(), node_id).and_then(|d| self.begin_authoring(d))
             }
             RadialCommand::PatternTransform { node_id, op } => {
                 self.apply_pattern_quick_transform(node_id, op)
@@ -656,7 +673,7 @@ impl App {
                 let name = source.name_str().map(|orig| {
                     crate::unique_name_in(
                         &format!("{orig} fork"),
-                        self.doc.project().nodes.iter().filter_map(Node::name_str),
+                        self.doc().project().nodes.iter().filter_map(Node::name_str),
                     )
                 });
                 self.apply_fork_node(node_id, name, None)
@@ -710,7 +727,7 @@ impl App {
                 self.edit_rhythm_step(node_id, step, crate::editing::RhythmChange::Clear)
             }
             RadialCommand::NewEuclideanNode => {
-                if let Some(draft) = Draft::new_node_for_key('e', self.doc.project()) {
+                if let Some(draft) = Draft::new_node_for_key('e', self.doc().project()) {
                     self.begin_authoring(draft)
                 } else {
                     self.begin_create()
@@ -720,7 +737,7 @@ impl App {
                 self.set_value_mode(node_id, Some(mode))
             }
             RadialCommand::DeleteValuePoint { node_id, step } => {
-                self.workspace.select_node(Some(node_id));
+                self.workspace_mut().select_node(Some(node_id));
                 self.set_cursor(step);
                 self.delete_value_point()
             }
@@ -730,11 +747,11 @@ impl App {
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             }
             RadialCommand::FreezeNode { node_id } => {
-                self.workspace.select_node(Some(node_id));
+                self.workspace_mut().select_node(Some(node_id));
                 self.freeze_selected_node()
             }
             RadialCommand::InspectNode { node_id } => {
-                self.workspace.select_node(Some(node_id));
+                self.workspace_mut().select_node(Some(node_id));
                 self.open_card_overlay(OverlayCard::Inspect, 0);
                 Ok(Outcome::default())
             }
@@ -757,6 +774,10 @@ impl App {
             RadialCommand::AuditionRack { rack_id } => self.audition_rack_preview(rack_id),
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
+            RadialCommand::BrowseRackSamples { rack_id } => {
+                self.set_selected_rack(RackRef::Rack(rack_id));
+                self.browse_samples()
+            }
             RadialCommand::RackOpenWaveform { rack_id } => self.rack_open_waveform(rack_id),
             RadialCommand::RouteRack { rack_id } => self.open_graph_route_rack_picker(rack_id),
 
@@ -817,7 +838,8 @@ impl App {
                 rack_id,
                 zone_id,
                 module_id,
-            } => self.audition_active_sample_slice(rack_id, zone_id, module_id),
+                slice_index,
+            } => self.audition_sample_slice(rack_id, zone_id, module_id, slice_index),
             RadialCommand::SampleDetectTransients {
                 rack_id,
                 zone_id,
@@ -859,7 +881,7 @@ impl App {
 
             // ── Bank ──
             RadialCommand::BankOpenPattern { lane_idx, slot_idx } => {
-                let Some(lane) = self.doc.project().lanes.get(lane_idx) else {
+                let Some(lane) = self.doc().project().lanes.get(lane_idx) else {
                     return Ok(Outcome::default());
                 };
                 let node_id = slot_idx
@@ -891,8 +913,10 @@ impl App {
 
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::MacroAddBinding { index } => {
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), None);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
                 self.open_macro_bind_picker(index)
             }
             RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
@@ -913,7 +937,7 @@ impl App {
             }
             RadialCommand::UnlinkAllModulations { address } => {
                 let ids: Vec<Id> = self
-                    .doc
+                    .doc()
                     .project()
                     .modulations
                     .iter()
@@ -1008,7 +1032,7 @@ impl App {
             RadialCommand::TogglePatternEditScope => match self.next_pattern_scope() {
                 Some(crate::EditScope::Definition) => {
                     self.set_scope(crate::EditScope::Definition);
-                    self.feedback.show("Scope · Node Definition".into());
+                    self.set_status("Scope · Node Definition");
                     Ok(Outcome::default())
                 }
                 Some(crate::EditScope::Placement(id)) => self.apply_open_local_scope(Some(id)),
@@ -1069,8 +1093,7 @@ impl App {
             RadialCommand::DevicesAudioPanic => self.apply_audio_panic(),
             RadialCommand::DevicesSaveConfig => {
                 self.save_config()?;
-                self.feedback
-                    .show("Saved audio & MIDI configuration".into());
+                self.set_status("Saved audio & MIDI configuration");
                 Ok(Outcome::default())
             }
         }
@@ -1218,6 +1241,7 @@ mod tests {
                 zone_id,
                 module_id: mod_id,
             },
+            RadialTarget::VoiceRack { rack_id },
             RadialTarget::RackZone { rack_id, zone_id },
             RadialTarget::MixerRack { rack },
             RadialTarget::MacroSlot { index: 0 },
@@ -1439,9 +1463,9 @@ mod tests {
         })
         .unwrap();
         app.press_keys(["2", "c"]).unwrap();
-        assert!(app.workspace.bloom().active());
+        assert!(app.workspace().bloom().active());
         app.apply(Action::New { title: None }).unwrap();
         assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
-        assert!(!app.workspace.bloom().active());
+        assert!(!app.workspace().bloom().active());
     }
 }

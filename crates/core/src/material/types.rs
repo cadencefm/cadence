@@ -1657,6 +1657,12 @@ impl Project {
         self.nodes.iter().find(|x| x.id == id)
     }
 
+    /// What to call node `id` in a sentence, including one that has been deleted.
+    pub fn node_name(&self, id: Id) -> String {
+        self.node(id)
+            .map_or_else(|| "node".to_string(), Node::display_name)
+    }
+
     pub fn node_mut(&mut self, id: Id) -> Option<&mut Node> {
         self.nodes.iter_mut().find(|x| x.id == id)
     }

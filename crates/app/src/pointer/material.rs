@@ -214,9 +214,8 @@ impl MaterialOp {
             }
             Self::SetMaterialRackTab { tile, tab } => {
                 app.focus_material_tile(tile)?;
-                app.workspace.set_material_tab(tab);
-                app.feedback
-                    .show(format!("Material Rack → {}", tab.label()));
+                app.workspace_mut().set_material_tab(tab);
+                app.set_status(format!("Material Rack → {}", tab.label()));
                 Ok(Outcome::default())
             }
             Self::SelectMaterialStage {
@@ -233,26 +232,21 @@ impl MaterialOp {
             }
             Self::SetMaterialEditScope { tile, scope } => {
                 app.select_material_scope(tile, scope)?;
-                app.feedback.show(match scope {
-                    crate::layout::MaterialEditScope::SharedSource => {
-                        "Scope → Shared source".into()
-                    }
-                    crate::layout::MaterialEditScope::SharedSection(_) => {
-                        "Scope → Shared section".into()
-                    }
-                    crate::layout::MaterialEditScope::ThisVisit(_) => "Scope → This visit".into(),
-                    crate::layout::MaterialEditScope::PlacementLocal(_) => {
-                        "Scope → Local steps".into()
-                    }
+                app.set_status(match scope {
+                    crate::layout::MaterialEditScope::SharedSource => "Scope → Shared source",
+                    crate::layout::MaterialEditScope::SharedSection(_) => "Scope → Shared section",
+                    crate::layout::MaterialEditScope::ThisVisit(_) => "Scope → This visit",
+                    crate::layout::MaterialEditScope::PlacementLocal(_) => "Scope → Local steps",
                 });
                 Ok(Outcome::default())
             }
             Self::ToggleMaterialTrace { tile } => {
                 app.focus_material_tile(tile)?;
-                app.feedback.show(if app.workspace.toggle_material_trace() {
-                    "Trace step ribbon shown".into()
+                let shown = app.workspace_mut().toggle_material_trace();
+                app.set_status(if shown {
+                    "Trace step ribbon shown"
                 } else {
-                    "Trace step ribbon hidden".into()
+                    "Trace step ribbon hidden"
                 });
                 Ok(Outcome::default())
             }
@@ -301,14 +295,14 @@ impl MaterialOp {
                 match divisor {
                     Some(d @ 2..=5) => app.apply_phrase_tuplet_split(d),
                     _ => {
-                        app.workspace.cancel_tuplet();
-                        app.feedback.show("Cancelled tuplet split".into());
+                        app.workspace_mut().cancel_tuplet();
+                        app.set_status("Cancelled tuplet split");
                         Ok(Outcome::default())
                     }
                 }
             }
             Self::TogglePhraseBloom { tile } => {
-                if !app.overlays.is_empty() {
+                if !app.overlays().is_empty() {
                     return app.dismiss_active_overlay();
                 }
                 if let Some(target_tile) = tile {

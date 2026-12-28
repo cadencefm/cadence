@@ -400,7 +400,7 @@ fn sounding_lanes(
         .iter()
         .filter_map(|lane| {
             let (node, context, owner) = app
-                .session
+                .session()
                 .performance()
                 .lane_state(lane.id)
                 .map(|state| (state.entry.node, ContextMode::Follow, None))
@@ -626,7 +626,7 @@ impl App {
     /// The node under the Composition Graph's cursor.
     pub(crate) fn selected_composition_target(&self) -> Option<CompositionTarget> {
         let columns = CompositionTarget::columns(self.project());
-        let (col, row) = self.workspace.graph().composition().resolve(&columns);
+        let (col, row) = self.workspace().graph().composition().resolve(&columns);
         columns.get(col)?.get(row).copied()
     }
 
@@ -840,7 +840,7 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.session.performance().playing {
+        if self.session().performance().playing {
             let heard = self.song_step_heard();
             for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
             {
@@ -1020,7 +1020,7 @@ impl App {
                         false,
                     );
                 };
-                let live = self.session.performance().lane_state(id).is_some();
+                let live = self.session().performance().lane_state(id).is_some();
                 let badge = if self.flags().lane_muted(id) {
                     "MUTED"
                 } else if live {
@@ -1305,7 +1305,7 @@ mod tests {
             .push(Placement::new(alloc(), bypassed_id, 0, 64));
 
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
-        let view = app.build_composition_view(false, app.workspace.graph().composition());
+        let view = app.build_composition_view(false, app.workspace().graph().composition());
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "RACKS"]);
@@ -1608,7 +1608,7 @@ mod tests {
             .push(SectionInstance::new(alloc(), break_id, 96));
 
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
-        let view = app.build_composition_view(false, app.workspace.graph().composition());
+        let view = app.build_composition_view(false, app.workspace().graph().composition());
 
         let lead_lane_node = view
             .columns
@@ -1639,7 +1639,7 @@ mod tests {
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
-            app.build_composition_view(false, app.workspace.graph().composition())
+            app.build_composition_view(false, app.workspace().graph().composition())
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)

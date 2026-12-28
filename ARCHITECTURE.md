@@ -174,6 +174,8 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 
 Rust module privacy sets the write boundary. Put an owner and its private fields in a dedicated module. A private field on a crate-root type remains accessible to every descendant module. `pub(crate)` protects the crate boundary only. Keep sibling components outside the owner’s module, expose read-only projections, and give callers operations that express intent. A method returning an unrestricted mutable borrow delegates the entire invariant to its caller.
 
+`App` follows the same rule. Its fields are private to `crates/app/src/app.rs`. Other modules read an owner through its accessor and change it only through that owner's own operations. No accessor returns an unrestricted mutable borrow, and no caller can replace an owner. Every change to the song goes through `app/song.rs`, which keeps the document, undo history, playback and the take in agreement. Installing an edit, stepping through history, publishing playback and recording a save are private to it. When changing one owner needs to read another, the session lends the disjoint owners for that operation, with the document read-only.
+
 Each operation has one decision point. The input layer identifies the gesture and subject. The receiving owner resolves validity and policy from its own state. The session coordinates the resulting effects across owners. Renderers display the resulting state. A controller cannot independently infer whether another controller should accept an operation from a copy of its state.
 
 | Decision | Single owner | What a caller supplies |
@@ -232,6 +234,8 @@ The host enumerates hardware away from the GUI and audio callback. Capture owns 
 #### Input and command ownership
 
 A binding maps an input gesture to a semantic action. The binding resolver also answers the inverse query for the current responder. A consumer requests the hint for a verb such as `FocusDeck(DeckKind::Pattern)`. It never needs the character, key code, modifier spelling or radial tag. Contextual hints omit intercepted actions. The palette resolves its invoking context before taking focus. Help names the context it documents. A missing binding yields no label.
+
+A verb on an object is one value, `ObjectCommand`. A key, the target menu, a pointer control and the palette each work out which object they mean, build the command with `ObjectVerb::on` and pass it to `App::run_object_command`. The functions that carry it out are private to `verbs.rs`. To add a verb, extend `ObjectVerb`. To add a surface, resolve its selected row to an `EntityRef`. `RackItem` does this for the Mixer, bus racks and every Sound Rack tab, and gives the reason to show when an item cannot answer a verb.
 
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
 

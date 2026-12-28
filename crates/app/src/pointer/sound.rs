@@ -1,4 +1,6 @@
 use super::*;
+use crate::rack_item::RackItem;
+use crate::verbs::ObjectVerb;
 
 /// Voice operations require the rack and zone captured by [`LensSource`].
 #[derive(Clone, Debug, PartialEq)]
@@ -53,8 +55,9 @@ impl SoundOp {
                 Ok(Outcome::default())
             }
             Self::InspectZone(index) => {
-                app.workspace.select_zone(
-                    app.doc.project(),
+                let owners = app.owners();
+                owners.workspace.select_zone(
+                    owners.doc.project(),
                     rack,
                     crate::workspace::ZoneChoice::Inspect(index),
                     None,
@@ -68,17 +71,15 @@ impl SoundOp {
                 Ok(Outcome::default())
             }
             Self::ToggleRackModuleBypass { module_id } => {
-                let Some(module) = app
-                    .voice_patch(rack)
-                    .and_then(|v| v.zone(zone)?.module(module_id))
-                else {
-                    return Ok(Outcome::default());
+                let object = EntityRef::Module {
+                    rack,
+                    zone,
+                    module: module_id,
                 };
-                if !module.kind.tag().is_bypassable() {
-                    let rack = RackRef::Rack(rack);
-                    return app.set_rack_muted(rack, !app.doc.flags().rack_muted(rack));
+                match RackItem::new(app.project(), RackRef::Rack(rack), object) {
+                    Some(item) => app.run_verb_on_rack_item(item, ObjectVerb::Switch),
+                    None => Ok(Outcome::default()),
                 }
-                app.apply_rack_set_module_bypass(rack, zone, module_id, !module.bypassed)
             }
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
                 let Some(target) = app
@@ -87,18 +88,23 @@ impl SoundOp {
                 else {
                     return Ok(Outcome::default());
                 };
-                if matches!(self, Self::ToggleRackZoneMuted { .. }) {
-                    app.apply_rack_set_zone_muted(rack, target.id, !target.muted)
+                let verb = if matches!(self, Self::ToggleRackZoneMuted { .. }) {
+                    ObjectVerb::Switch
                 } else {
-                    app.apply_rack_set_zone_solo(rack, target.id, !target.solo)
-                }
+                    ObjectVerb::Solo
+                };
+                app.run_object_command(verb.on(EntityRef::Zone {
+                    rack,
+                    zone: target.id,
+                }))
             }
             Self::ToggleRackKitGrid => {
-                if let Some(show) = app.workspace.toggle_kit_grid(app.doc.project()) {
-                    app.feedback.show(if show {
-                        "Kit Zone Grid · click any voice to inspect its circuit".into()
+                let owners = app.owners();
+                if let Some(show) = owners.workspace.toggle_kit_grid(owners.doc.project()) {
+                    app.set_status(if show {
+                        "Kit Zone Grid · click any voice to inspect its circuit"
                     } else {
-                        "Rack Macro Circuit".into()
+                        "Rack Macro Circuit"
                     });
                 }
                 Ok(Outcome::default())
@@ -107,22 +113,28 @@ impl SoundOp {
                 app.open_sample_deck_for(rack, zone, module_id)
             }
             Self::SetRackStripScroll(first) => {
-                app.workspace.set_rack_strip(app.doc.project(), first);
+                let owners = app.owners();
+                owners.workspace.set_rack_strip(owners.doc.project(), first);
                 Ok(Outcome::default())
             }
             Self::SelectRackCable(cable_id) => {
-                if app
-                    .workspace
-                    .select_patchbay_cable(app.doc.project(), rack, zone, cable_id)
-                {
+                let owners = app.owners();
+                if owners.workspace.select_patchbay_cable(
+                    owners.doc.project(),
+                    rack,
+                    zone,
+                    cable_id,
+                ) {
                     app.update_patchbay_status(rack);
                 }
                 Ok(Outcome::default())
             }
             Self::SelectPatchbayNode { col, row, open } => {
+                let owners = app.owners();
                 if let Some(module) =
-                    app.workspace
-                        .select_patchbay_node(app.doc.project(), rack, col, row)
+                    owners
+                        .workspace
+                        .select_patchbay_node(owners.doc.project(), rack, col, row)
                 {
                     if open {
                         app.focus_rack_module_panel(rack, module);
@@ -224,7 +236,7 @@ impl ChainOp {
                     return Ok(Outcome::default());
                 }
                 app.set_selected_rack(rack);
-                app.feedback.show(match focus {
+                app.set_status(match focus {
                     RackChainFocus::Overview => {
                         format!("{} · Chain Overview", app.rack_name(rack))
                     }
@@ -243,9 +255,8 @@ impl ChainOp {
                 });
                 Ok(Outcome::default())
             }
-            Self::ToggleRackModulatorBypass { rack, modulator } => {
-                app.toggle_entity_bypass(EntityRef::RackMod { rack, modulator })
-            }
+            Self::ToggleRackModulatorBypass { rack, modulator } => app
+                .run_object_command(ObjectVerb::Switch.on(EntityRef::RackMod { rack, modulator })),
             Self::CycleRackModulatorTriggerLane { rack, modulator } => {
                 let Some(cur_lane) = app
                     .rack_ref(rack)
@@ -254,7 +265,7 @@ impl ChainOp {
                 else {
                     return Ok(Outcome::default());
                 };
-                let lane_ids: Vec<Id> = app.doc.project().lanes.iter().map(|l| l.id).collect();
+                let lane_ids: Vec<Id> = app.doc().project().lanes.iter().map(|l| l.id).collect();
                 let next_lane = match cur_lane {
                     None => lane_ids.first().copied(),
                     Some(lid) => lane_ids
@@ -268,7 +279,9 @@ impl ChainOp {
                 app.apply_rack_remove_modulator(rack, modulator)
             }
             Self::RemoveRackModLink { rack, link } => app.apply_rack_remove_mod_link(rack, link),
-            Self::ToggleEffectBypass { device_id } => app.toggle_effect_bypass(device_id),
+            Self::ToggleEffectBypass { device_id } => {
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(device_id)))
+            }
             Self::OpenEffectDevice(device_id) => {
                 if app.effect(device_id).is_some() {
                     app.open_effect(device_id)?;
@@ -276,23 +289,10 @@ impl ChainOp {
                 Ok(Outcome::default())
             }
             Self::ToggleFocusedEffectBypass => {
-                if let Detail::Effect(device) = app.detail() {
-                    return app.toggle_effect_bypass(device);
-                }
-                if let Detail::Rack(rack) = app.detail() {
-                    if let RackChainFocus::Effect(device) = app.rack_chain_focus(rack) {
-                        return app.toggle_effect_bypass(device);
-                    }
-                }
-                if app.mixer_canvas_focused() {
-                    app.clamp_mixer_slot();
-                    if let MixerSlot::Insert(idx) = app.mixer_ui().slot() {
-                        if let Some(device) = app.mixer_focused_insert(idx) {
-                            return app.toggle_effect_bypass(device);
-                        }
-                    }
-                }
-                Ok(Outcome::default())
+                let device = app
+                    .focused_effect()
+                    .context("Open an effect to bypass it")?;
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(device)))
             }
         }
     }

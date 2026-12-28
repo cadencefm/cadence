@@ -266,10 +266,10 @@ mod tests {
             app.flags(),
             &[],
             0,
-            Some(app.session.performance().heard_segment()),
+            Some(app.session().performance().heard_segment()),
         )
         .unwrap();
-        app.session.takes.start_recording(journal);
+        app.session_mut().takes.start_recording(journal);
         app.apply(Action::Play { playing: true }).unwrap();
         app.advance(8);
         app
@@ -278,10 +278,10 @@ mod tests {
     #[test]
     fn failed_seal_keeps_every_landed_event_once_until_save_and_rearm() {
         let mut app = recording_on_full_disk();
-        app.session
+        app.session_mut()
             .perf
             .enqueue(8, Change::ReleaseAll, "release".into());
-        app.session.set_clock(12, 12, true);
+        app.session_mut().set_clock(12, 12, true);
         let before = app.config().clone();
         let visible = app.monitor_visible();
         let error = app

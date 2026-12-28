@@ -115,23 +115,27 @@ pub use crate::workspace::ArrangeSelection;
 impl App {
     /// Marquee and anchor belonging to the active Material Rack.
     pub fn pattern_selection(&self) -> &PatternSelection {
-        self.workspace.pattern_selection()
+        self.workspace().pattern_selection()
     }
 
     #[inline]
     pub fn has_pattern_multi_selection(&self) -> bool {
-        self.workspace
+        self.workspace()
             .pattern_selection()
-            .has_multi_selection(self.selected_node(), self.workspace.pattern_scope())
+            .has_multi_selection(self.selected_node(), self.workspace().pattern_scope())
     }
 
     #[inline]
     pub fn has_pattern_notes_multi_selection(&self) -> bool {
-        self.workspace
+        self.workspace()
             .pattern_selection()
-            .matches_context(self.selected_node(), self.workspace.pattern_scope())
-            && (!self.workspace.pattern_selection().selected_notes.is_empty()
-                || self.workspace.pattern_selection().note_box.is_some())
+            .matches_context(self.selected_node(), self.workspace().pattern_scope())
+            && (!self
+                .workspace()
+                .pattern_selection()
+                .selected_notes
+                .is_empty()
+                || self.workspace().pattern_selection().note_box.is_some())
     }
 
     #[inline]
@@ -144,33 +148,41 @@ impl App {
     }
 
     pub fn clear_pattern_multi_selection(&mut self) {
-        self.workspace.clear_pattern_selection();
+        self.workspace_mut().clear_pattern_selection();
     }
 
     pub fn clear_arrange_multi_selection(&mut self) {
-        self.workspace.clear_score_range();
+        self.workspace_mut().clear_score_range();
     }
 
     pub(crate) fn pick_material(&mut self, step: usize, pick: MaterialPick) -> Result<Outcome> {
         self.suspend_follow();
-        self.workspace.pick_material(self.doc.project(), step, pick);
+        let owners = self.owners();
+        owners
+            .workspace
+            .pick_material(owners.doc.project(), step, pick);
         Ok(Outcome::default())
     }
 
     pub(crate) fn select_material_range(&mut self, range: MaterialRange) {
-        if let Some(message) = self
+        let owners = self.owners();
+        if let Some(message) = owners
             .workspace
-            .select_material_range(self.doc.project(), range)
+            .select_material_range(owners.doc.project(), range)
         {
-            self.feedback.show(message);
+            self.set_status(message);
         }
     }
 
     pub(crate) fn select_score_range(&mut self, range: workspace::ScoreRange) {
         let previous = self.selected_node();
-        if let Some(count) = self.workspace.select_score_range(self.doc.project(), range) {
+        let owners = self.owners();
+        if let Some(count) = owners
+            .workspace
+            .select_score_range(owners.doc.project(), range)
+        {
             self.finish_score_selection(previous);
-            self.feedback.show(format!(
+            self.set_status(format!(
                 "Selected {count} placement{}",
                 if count == 1 { "" } else { "s" }
             ));
@@ -195,13 +207,13 @@ impl App {
     ) -> Result<(usize, u8, Vec<CopiedNoteVoice>)> {
         self.selected_node().context("Select a note node")?;
         let len = self.current_length().max(1);
-        let selected = self.workspace.pattern_selection().selected_notes.clone();
+        let selected = self.workspace().pattern_selection().selected_notes.clone();
         let (s0, s1) = self
-            .workspace
+            .workspace()
             .pattern_selection()
             .note_box
             .map(|(sr, _)| sr)
-            .or(self.workspace.pattern_selection().step_range)
+            .or(self.workspace().pattern_selection().step_range)
             .or_else(|| {
                 let min_s = selected.iter().map(|(s, _)| *s).min()?;
                 let max_s = selected.iter().map(|(s, _)| *s).max()?;
@@ -230,19 +242,19 @@ impl App {
             .map(|v| v.midi)
             .min()
             .or_else(|| {
-                self.workspace
+                self.workspace()
                     .pattern_selection()
                     .note_box
                     .map(|(_, (m0, _))| m0)
             })
             .unwrap_or(60);
-        self.workspace.set_paste_anchor(anchor_midi);
+        self.workspace_mut().set_paste_anchor(anchor_midi);
         Ok((span, anchor_midi, voices))
     }
 
     /// Build a multi-lane `Placements` clipboard payload from the active Arrange selection.
     pub(crate) fn build_selected_placements_clip(&self) -> Result<(u32, Vec<CopiedPlacementItem>)> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let raw: Vec<_> = self
             .arrange_selection()
             .blocks(project)
@@ -288,10 +300,10 @@ impl App {
                 self.can_edit_current_node_notes(),
                 "Open a literal note source, variation, or local occurrence first"
             );
-            let selected = self.workspace.pattern_selection().selected_notes.clone();
+            let selected = self.workspace().pattern_selection().selected_notes.clone();
             if selected.is_empty() {
                 self.clear_pattern_multi_selection();
-                self.feedback.show("Cleared empty note selection".into());
+                self.set_status("Cleared empty note selection");
                 return Ok(Outcome::default());
             }
             let mut by_step: BTreeMap<usize, BTreeSet<u8>> = BTreeMap::new();
@@ -324,11 +336,11 @@ impl App {
             return Ok(out);
         }
 
-        let Some((s0, s1)) = self.workspace.pattern_selection().step_range else {
+        let Some((s0, s1)) = self.workspace().pattern_selection().step_range else {
             return Ok(Outcome::default());
         };
         ensure!(
-            self.workspace.pattern_scope() == EditScope::Definition,
+            self.workspace().pattern_scope() == EditScope::Definition,
             "Switch to Definition scope to clear rhythm/value spans"
         );
         let node = self.node(node_id).context("Node missing")?.clone();
@@ -347,8 +359,7 @@ impl App {
                     .collect();
                 self.clear_pattern_multi_selection();
                 if edits.is_empty() {
-                    self.feedback
-                        .show("Selected rhythm steps already clear".into());
+                    self.set_status("Selected rhythm steps already clear");
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
@@ -375,8 +386,7 @@ impl App {
                     .collect();
                 self.clear_pattern_multi_selection();
                 if edits.is_empty() {
-                    self.feedback
-                        .show("No value breakpoints inside selected span".into());
+                    self.set_status("No value breakpoints inside selected span");
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
@@ -406,11 +416,11 @@ impl App {
             let (span, _, voices) = self.build_selected_notes_box_clip()?;
             ensure!(!voices.is_empty(), "No selected notes to duplicate");
             let (_, s1) = self
-                .workspace
+                .workspace()
                 .pattern_selection()
                 .note_box
                 .map(|(sr, _)| sr)
-                .or(self.workspace.pattern_selection().step_range)
+                .or(self.workspace().pattern_selection().step_range)
                 .unwrap_or((self.cursor(), self.cursor() + span.saturating_sub(1)));
             let dest_start = s1 + 1;
             ensure!(
@@ -420,11 +430,11 @@ impl App {
             return self.paste_notes_box_at(dest_start, 0, span, &voices, "Duplicated");
         }
 
-        let Some((s0, s1)) = self.workspace.pattern_selection().step_range else {
+        let Some((s0, s1)) = self.workspace().pattern_selection().step_range else {
             return Ok(Outcome::default());
         };
         ensure!(
-            self.workspace.pattern_scope() == EditScope::Definition,
+            self.workspace().pattern_scope() == EditScope::Definition,
             "Switch to Definition scope to duplicate rhythm/value spans"
         );
         let start = s0.min(len - 1);
@@ -574,8 +584,9 @@ impl App {
         )?;
 
         let end_step = (start + span.saturating_sub(1)).min(len - 1);
-        self.workspace.select_written_notes(
-            self.doc.project(),
+        let owners = self.owners();
+        owners.workspace.select_written_notes(
+            owners.doc.project(),
             new_selected,
             (start, end_step),
             None,
@@ -596,7 +607,7 @@ impl App {
         if !self.can_edit_current_node_notes() {
             return Ok(Outcome::default());
         }
-        let selected = self.workspace.pattern_selection().selected_notes.clone();
+        let selected = self.workspace().pattern_selection().selected_notes.clone();
         let len = self.current_length().max(1);
         let Some((&(min_s, _), &(max_s, _))) = selected.first().zip(selected.last()) else {
             return Ok(Outcome::default());
@@ -694,8 +705,9 @@ impl App {
         };
 
         if let Some((&(first, _), &(last, _))) = new_selected.first().zip(new_selected.last()) {
-            self.workspace.select_written_notes(
-                self.doc.project(),
+            let owners = self.owners();
+            owners.workspace.select_written_notes(
+                owners.doc.project(),
                 new_selected,
                 (first, last),
                 None,
@@ -713,8 +725,7 @@ impl App {
             .collect();
         self.clear_arrange_multi_selection();
         if ids.is_empty() {
-            self.feedback
-                .show("Cleared empty arrangement selection".into());
+            self.set_status("Cleared empty arrangement selection");
             return Ok(Outcome::default());
         }
         let count = ids.len();
@@ -737,7 +748,7 @@ impl App {
     /// the selection's bounding span in 1 atomic undo commit (`D`).
     pub(crate) fn duplicate_arrange_multi_selection(&mut self) -> Result<Outcome> {
         let (span_steps, items) = self.build_selected_placements_clip()?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut min_lane = usize::MAX;
         let mut min_step = u32::MAX;
         for block in self
@@ -769,12 +780,12 @@ impl App {
         items: &[CopiedPlacementItem],
         verb: &str,
     ) -> Result<Outcome> {
-        let lane_ids: Vec<Id> = self.doc.project().lanes.iter().map(|l| l.id).collect();
+        let lane_ids: Vec<Id> = self.doc().project().lanes.iter().map(|l| l.id).collect();
         ensure!(!lane_ids.is_empty(), "Create a lane first");
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
 
         let mut planned: Vec<(Id, Placement)> = Vec::new();
-        let mut max_end_bar = self.doc.project().bars.get();
+        let mut max_end_bar = self.doc().project().bars.get();
         for item in items {
             let dst_lane_isize = target_lane_idx as isize + item.rel_lane_offset;
             if dst_lane_isize < 0 || (dst_lane_isize as usize) >= lane_ids.len() {
@@ -802,8 +813,8 @@ impl App {
             "No placements in clipboard fit on the target lanes"
         );
 
-        let fresh = self.doc.fresh_ids(planned.len())?;
-        let mut staging = self.doc.project().clone();
+        let fresh = self.doc().fresh_ids(planned.len())?;
+        let mut staging = self.doc().project().clone();
         let mut edits = Vec::with_capacity(planned.len() + 1);
         if max_end_bar > staging.bars.get() {
             let set_bars = Edit::SetBars { bars: max_end_bar };
@@ -846,8 +857,9 @@ impl App {
             ),
         )?;
 
-        self.workspace.focus_written_range(
-            self.doc.project(),
+        let owners = self.owners();
+        owners.workspace.focus_written_range(
+            owners.doc.project(),
             Some(new_selected),
             (min_step, max_step),
             first_pair,
@@ -869,7 +881,7 @@ impl App {
             return Ok(Outcome::default());
         }
         self.suspend_follow();
-        let lane_ids: Vec<Id> = self.doc.project().lanes.iter().map(|l| l.id).collect();
+        let lane_ids: Vec<Id> = self.doc().project().lanes.iter().map(|l| l.id).collect();
         if lane_ids.is_empty() {
             return Ok(Outcome::default());
         }
@@ -913,8 +925,8 @@ impl App {
             return self.paste_placements_group_at(dst_lane, dst_step, &copied, "Duplicated");
         }
 
-        let bar_map = self.doc.project().bar_map();
-        let mut staging = self.doc.project().clone();
+        let bar_map = self.doc().project().bar_map();
+        let mut staging = self.doc().project().clone();
         let mut max_end_bar = staging.bars.get();
         let mut edits = Vec::new();
         let mut first_moved: Option<(Id, Id, u32)> = None;
@@ -970,7 +982,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let moved_count = edits.len();
-        if max_end_bar > self.doc.project().bars.get() {
+        if max_end_bar > self.doc().project().bars.get() {
             edits.insert(0, Edit::SetBars { bars: max_end_bar });
         }
         let label = format!(
@@ -981,8 +993,9 @@ impl App {
             Some(key) => self.commit_coalesced(edits, label, key, true)?,
             None => self.commit(edits, label)?,
         };
-        self.workspace.focus_written_range(
-            self.doc.project(),
+        let owners = self.owners();
+        owners.workspace.focus_written_range(
+            owners.doc.project(),
             None,
             (min_dst_step, max_dst_end),
             first_moved,

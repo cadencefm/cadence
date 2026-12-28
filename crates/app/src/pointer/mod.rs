@@ -32,8 +32,10 @@ pub enum HoveredEntity {
         placement_id: Id,
         start_step: u32,
     },
+    /// `step` is where the pointer is along an empty part of the lane. A lane's name has none.
     ArrangeLane {
         lane_id: Id,
+        step: Option<u32>,
     },
     ArrangeSection {
         instance_id: Id,
@@ -45,7 +47,6 @@ pub enum HoveredEntity {
         node_id: Id,
         step: usize,
         voice: usize,
-        midi: u8,
     },
     PatternStep {
         node_id: Id,
@@ -78,6 +79,10 @@ pub enum HoveredEntity {
     Effect {
         rack: RackRef,
         device_id: Id,
+    },
+    RackModulator {
+        rack: RackRef,
+        modulator: u16,
     },
     BankSection {
         index: usize,
@@ -203,23 +208,24 @@ mod tests;
 
 impl App {
     pub fn pointer_drag_session(&self) -> PointerDragSession {
-        self.input.drag()
+        self.input().drag()
     }
 
     /// Begin a new undo group, distinct from any previous drag on the same control.
     pub fn begin_pointer_drag(&mut self) {
-        self.input.begin_drag(self.revision());
-        self.doc.break_coalesce();
+        let revision = self.revision();
+        self.input_mut().begin_drag(revision);
+        self.break_coalesce();
     }
 
     pub fn end_pointer_drag(&mut self) {
-        self.input.end_drag();
-        self.doc.break_coalesce();
+        self.input_mut().end_drag();
+        self.break_coalesce();
     }
 
     /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or capsule radial
     /// is open and must absorb wheel/pinch gestures without leaking into background decks.
     pub fn has_blocking_overlay(&self) -> bool {
-        !self.overlays.is_empty()
+        !self.overlays().is_empty()
     }
 }

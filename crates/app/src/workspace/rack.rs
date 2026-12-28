@@ -661,12 +661,12 @@ mod tests {
         .unwrap();
         let before = app.revision();
         let selected = *app.rack_ui();
-        let missing = app.doc.zone_ids(rack).unwrap().allocate().unwrap();
+        let missing = app.doc().zone_ids(rack).unwrap().allocate().unwrap();
         assert!(app
-            .request_delete_entity(EntityRef::Zone {
+            .run_object_command(crate::verbs::ObjectVerb::Delete.on(EntityRef::Zone {
                 rack,
                 zone: missing
-            })
+            }))
             .is_err());
         assert_eq!(app.revision(), before);
         assert_eq!(app.rack_ui(), &selected);

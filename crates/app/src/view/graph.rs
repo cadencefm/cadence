@@ -293,7 +293,7 @@ impl GraphTarget {
 impl App {
     pub(crate) fn selected_graph_target(&self) -> Option<GraphTarget> {
         let cols = GraphTarget::columns(self.project());
-        let (col, row) = self.workspace.graph().signal().resolve(&cols);
+        let (col, row) = self.workspace().graph().signal().resolve(&cols);
         cols.get(col)?.get(row).copied()
     }
 
@@ -518,7 +518,8 @@ impl App {
         let signal = self.resolve_signal_follow_cell(&GraphTarget::columns(self.project()));
         let composition = self
             .resolve_composition_follow_cell(&super::CompositionTarget::columns(self.project()));
-        self.workspace.seed_graph_cursors(tile, signal, composition);
+        self.workspace_mut()
+            .seed_graph_cursors(tile, signal, composition);
     }
 
     fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
@@ -674,7 +675,7 @@ impl App {
                         let lane = project.lane(id);
                         let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
                         let muted = self.flags().lane_muted(id);
-                        let active = self.session.performance().lane_state(id).is_some();
+                        let active = self.session().performance().lane_state(id).is_some();
                         let badge = if muted {
                             "MUTED"
                         } else if active {
@@ -1182,7 +1183,7 @@ mod tests {
         };
         snap.track_ids[0] = r0_id;
 
-        let view = app.build_graph_view(&snap, false, app.workspace.graph().signal());
+        let view = app.build_graph_view(&snap, false, app.workspace().graph().signal());
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

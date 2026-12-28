@@ -61,7 +61,7 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
 #[test]
 fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     let mut app = demo_app();
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
 
     // Z -> R -> W zooms in Arrange, Ctrl+- zooms out, Ctrl+0 resets.
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
@@ -70,23 +70,23 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     assert!(matches!(fv_menu.overlay, Some(OverlayView::Radial(_))));
 
     app.press_keys(["r", "w"]).unwrap();
-    assert!(app.workspace.score_state().zoom > 1.2);
+    assert!(app.workspace().score_state().zoom > 1.2);
 
     // Ctrl+- zooms back down, Ctrl+0 resets cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-4);
 
     for _ in 0..20 {
         app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
             .unwrap();
     }
-    assert!((app.workspace.score_state().zoom - 16.0).abs() < 1e-4);
+    assert!((app.workspace().score_state().zoom - 16.0).abs() < 1e-4);
     assert_eq!(app.arrange_visible_bars(), 1);
 
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
 
     // Ctrl+= in Arrange Overview & Lane Roll visibly changes page_steps on every press!
     app.apply(crate::Action::SetArrangeView {
@@ -135,8 +135,8 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     app.open_deck(DeckKind::Pattern).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.workspace.pattern_state().pattern_zoom() > 1.2);
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
+    assert!(app.workspace().pattern_state().pattern_zoom() > 1.2);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1902,7 +1902,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 
         app.zoom_view(-1);
         assert_eq!(app.arrange_visible_bars(), song_bars);
-        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
+        assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
         assert!(
             app.status().contains("100%")
                 && app
@@ -1913,17 +1913,17 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         );
 
         let mut prev_bars = song_bars;
-        let mut prev_zoom = app.workspace.score_state().zoom;
+        let mut prev_zoom = app.workspace().score_state().zoom;
         while prev_bars > 1 {
             app.zoom_view(1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars < prev_bars, "zoom in must reduce visible bars");
             assert!(
-                app.workspace.score_state().zoom > prev_zoom,
+                app.workspace().score_state().zoom > prev_zoom,
                 "zoom in must increase zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.workspace.score_state().zoom;
+            prev_zoom = app.workspace().score_state().zoom;
         }
         assert_eq!(prev_bars, 1);
 
@@ -1932,14 +1932,14 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars > prev_bars, "zoom out must increase visible bars");
             assert!(
-                app.workspace.score_state().zoom < prev_zoom,
+                app.workspace().score_state().zoom < prev_zoom,
                 "zoom out must decrease zoom factor"
             );
             prev_bars = cur_bars;
-            prev_zoom = app.workspace.score_state().zoom;
+            prev_zoom = app.workspace().score_state().zoom;
         }
         assert_eq!(prev_bars, song_bars);
-        assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-4);
+        assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-4);
         assert!(app.status().contains("100%") && app.status().contains("full song"));
     }
 
@@ -1961,10 +1961,10 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
             app.zoom_view(-1);
             let cur_bars = app.arrange_visible_bars();
             assert!(cur_bars >= prev_bars);
-            assert!(app.workspace.score_state().zoom <= prev_zoom + 1e-6);
+            assert!(app.workspace().score_state().zoom <= prev_zoom + 1e-6);
             assert_eq!(app.arrange_page_steps(), cur_bars * 16);
             prev_bars = cur_bars;
-            prev_zoom = app.workspace.score_state().zoom;
+            prev_zoom = app.workspace().score_state().zoom;
             if cur_bars == expect_max {
                 break;
             }
@@ -2008,7 +2008,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     assert_eq!(app.pattern_visible_steps(8), 8);
     app.zoom_view(-1);
     assert_eq!(app.pattern_visible_steps(8), 8);
-    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
     assert!(
         app.status().contains("100%") && app.status().contains("full pattern (8 steps)"),
         "unexpected 8-step full pattern status: {}",
@@ -2016,25 +2016,25 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     );
 
     let mut prev_steps = 8;
-    let mut prev_zoom = app.workspace.pattern_state().pattern_zoom();
+    let mut prev_zoom = app.workspace().pattern_state().pattern_zoom();
     while prev_steps > 1 {
         app.zoom_view(1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur < prev_steps);
-        assert!(app.workspace.pattern_state().pattern_zoom() > prev_zoom);
+        assert!(app.workspace().pattern_state().pattern_zoom() > prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.workspace.pattern_state().pattern_zoom();
+        prev_zoom = app.workspace().pattern_state().pattern_zoom();
     }
     assert_eq!(prev_steps, 1);
     while prev_steps < 8 {
         app.zoom_view(-1);
         let cur = app.pattern_visible_steps(8);
         assert!(cur > prev_steps);
-        assert!(app.workspace.pattern_state().pattern_zoom() < prev_zoom);
+        assert!(app.workspace().pattern_state().pattern_zoom() < prev_zoom);
         prev_steps = cur;
-        prev_zoom = app.workspace.pattern_state().pattern_zoom();
+        prev_zoom = app.workspace().pattern_state().pattern_zoom();
     }
-    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-4);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 1.0).abs() < 1e-4);
 
     // 4. Focus gating: zoom keys and helpers must not mutate Arrange/Pattern when other decks are focused.
     let mut app = demo_app();
@@ -2061,11 +2061,11 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
             .unwrap();
         assert!(
-            (app.workspace.score_state().zoom - 2.0).abs() < 1e-6,
+            (app.workspace().score_state().zoom - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate arrange zoom"
         );
         assert!(
-            (app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6,
+            (app.workspace().pattern_state().pattern_zoom() - 2.0).abs() < 1e-6,
             "focus {deck:?} must not mutate pattern zoom"
         );
         assert!(
@@ -2084,24 +2084,24 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     app.zoom_deck_vertical(DeckKind::Graph, 1.4);
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.workspace.graph().current().viewport().horizontal > 1.0);
+    assert!(app.workspace().graph().current().viewport().horizontal > 1.0);
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.workspace.graph().current().viewport().horizontal - 1.0).abs() < 1e-6);
-    assert!((app.workspace.graph().current().viewport().vertical - 1.0).abs() < 1e-6);
-    assert!((app.workspace.score_state().zoom - 2.0).abs() < 1e-6);
-    assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
+    assert!((app.workspace().graph().current().viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace().graph().current().viewport().vertical - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().zoom - 2.0).abs() < 1e-6);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 2.0).abs() < 1e-6);
 
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(crate::RackTab::Patchbay);
     app.zoom_deck_vertical(DeckKind::Rack, 1.4);
     app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
-    assert!(app.workspace.rack_ui().patchbay_viewport().horizontal > 1.0);
+    assert!(app.workspace().rack_ui().patchbay_viewport().horizontal > 1.0);
     app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL))
         .unwrap();
-    assert!((app.workspace.rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
-    assert!((app.workspace.rack_ui().patchbay_viewport().vertical - 1.0).abs() < 1e-6);
+    assert!((app.workspace().rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace().rack_ui().patchbay_viewport().vertical - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -2140,16 +2140,16 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.workspace.arrange().step, 0);
-    assert_eq!(app.workspace.score_state().viewport_start_step, 32);
+    assert_eq!(app.workspace().arrange().step, 0);
+    assert_eq!(app.workspace().score_state().viewport_start_step, 32);
     app.apply_pointer_op(crate::pointer::ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -100.0,
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.workspace.arrange().step, 0);
-    assert_eq!(app.workspace.score_state().viewport_start_step, 0);
+    assert_eq!(app.workspace().arrange().step, 0);
+    assert_eq!(app.workspace().score_state().viewport_start_step, 0);
 }
 
 #[test]
@@ -3145,7 +3145,8 @@ fn sample_window_app() -> (App, cadence_core::rack::ModuleSampleKey) {
         meta: SampleMetadata::default(),
     });
     let key = module_sample_key(rack_id, zone_id, sampler_mod_id);
-    app.assets.install_decoded(key, Arc::clone(&sample_v1));
+    app.assets_mut()
+        .install_decoded(key, Arc::clone(&sample_v1));
     app.open_sample_deck_for(rack_id, zone_id, sampler_mod_id)
         .unwrap();
 
@@ -3217,7 +3218,7 @@ fn sampler_frame_pins_match_the_rack_display_and_visual_across_a_visit() {
         .iter()
         .filter(|c| c.address.is_some_and(ParamRef::is_frame_based))
         .all(|c| c.normalized.is_none()));
-    app.assets
+    app.assets_mut()
         .install_decoded(key, fixture.rack_sample(key).unwrap().clone());
     let revision = app.revision();
     for (step, first, last) in [(3, 120, 800), (4, 1_271, 2_371), (8, 120, 800)] {
@@ -3289,7 +3290,7 @@ fn sample_exact_entry_expires_when_equal_length_audio_is_redecoded() {
         .unwrap();
     app.press_keys([crate::KeyStep::text("12")]).unwrap();
     assert!(app.value_input_view().unwrap().live_preview.is_some());
-    app.assets.install_decoded(key, replacement);
+    app.assets_mut().install_decoded(key, replacement);
     let prompt = app.value_input_view().unwrap();
     assert!(prompt.error.is_some());
     assert!(prompt.live_preview.is_none());
@@ -3469,7 +3470,7 @@ fn sample_deck_projects_rms_envelope_labels_and_caches_waveform() {
         meta: SampleMetadata::default(),
     });
     let source = fv1.lens_source(fv1.focused).unwrap();
-    app.assets.install_decoded(key, sample_v2);
+    app.assets_mut().install_decoded(key, sample_v2);
     let cursor = app.sample_ui().cursor_frame();
     app.apply_pointer_op(
         source.sample(crate::pointer::SampleOp::SetSampleCursor { frame: frames / 2 }),
@@ -3500,14 +3501,15 @@ fn take_deck_caches_summary_replay_across_frames() {
     use cadence_core::take::{Take, TakeHeader};
 
     let mut app = demo_app();
-    app.session.load_take(
+    let project = Box::new(app.project().clone());
+    app.session_mut().load_take(
         Take {
             header: TakeHeader {
                 take: 1,
                 title: "Cache Take".into(),
                 start_step: 0,
                 active: Vec::new(),
-                project: Box::new(app.project().clone()),
+                project,
                 flags: Default::default(),
                 segment: None,
             },
@@ -3531,7 +3533,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert_eq!(tv1.total_bars, 2);
     assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
     let bars_ptr_before = app
-        .session
+        .session()
         .takes()
         .summary_cache
         .borrow()
@@ -3541,7 +3543,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .as_ptr();
 
     // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
-    app.session.move_take_cursor(1);
+    app.session_mut().move_take_cursor(1);
     let fv2 = app.frame_view(&snap, "silent");
     let tv2 = fv2
         .decks
@@ -3553,7 +3555,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .expect("TakeDeckView frame 2");
     assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
     let bars_ptr_after = app
-        .session
+        .session()
         .takes()
         .summary_cache
         .borrow()

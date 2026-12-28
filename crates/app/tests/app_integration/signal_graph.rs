@@ -820,9 +820,9 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     assert!(!in_path("Lead motif") && !in_path("Spare"));
     assert!(view.edges.iter().any(|e| e.highlighted));
 
-    // `e` / `r` opens Draft::edit on the focused transform node to edit its Swing amount cleanly.
+    // `e` opens Draft::edit on the focused transform node to edit its Swing amount cleanly.
     select_composition_node(&mut app, "Lead motif swing");
-    app.press_keys(["r", "Enter", "Enter", "Ctrl+u", "2", "0", "%", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "Ctrl+u", "2", "0", "%", "Enter"])
         .unwrap();
     let swing = app
         .project()

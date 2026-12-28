@@ -337,13 +337,12 @@ struct RadialRayGesture {
 
 impl RadialRayGesture {
     fn begin(
-        app: &mut App,
+        menu: Option<(Outcome, OverlayStamp)>,
         outcome: &mut Outcome,
-        target: RadialTarget,
         trigger: RayTrigger,
         center: [f32; 2],
     ) -> Option<Self> {
-        let (opened, stamp) = app.begin_pointer_radial(target, center).ok()?;
+        let (opened, stamp) = menu?;
         outcome.merge(opened);
         Some(Self {
             stamp,

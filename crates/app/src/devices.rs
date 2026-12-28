@@ -137,35 +137,35 @@ pub(crate) const fn auto_buffer_label() -> &'static str {
 impl App {
     /// Update the discovered OS audio hardware inventory and active stream metadata from the host.
     pub fn set_audio_inventory(&mut self, inv: AudioInventory) {
-        self.capture.update_inventory(inv);
+        self.capture_mut().update_inventory(inv);
     }
 
     /// Update or clear the active MIDI output error diagnostic surfaced on the `Devices · MIDI` tab.
     pub fn set_midi_out_error(&mut self, err: Option<String>) {
-        self.capture.report_midi_out_error(err);
+        self.capture_mut().report_midi_out_error(err);
     }
 
     /// Returns true if `health` has an unobserved overload/failure state transition.
     pub fn audio_health_alert_changed(&self, health: &AudioHealth) -> bool {
-        self.capture.health_changed(health)
+        self.capture().health_changed(health)
     }
 
     /// Report a transition once, leaving later user feedback intact.
     pub fn observe_audio_health(&mut self, health: &AudioHealth) {
-        if let Some(alert) = self.capture.observe_health(health) {
-            self.feedback.show(alert.into());
+        if let Some(alert) = self.capture_mut().observe_health(health) {
+            self.set_status(alert);
         }
     }
 
     /// Resolve the active output [`AudioDeviceInfo`] matching user selection, active OS device, or default.
     pub(crate) fn active_output_device_info(&self) -> Option<&AudioDeviceInfo> {
-        let outputs = &self.capture.devices().inventory.outputs;
+        let outputs = &self.capture().devices().inventory.outputs;
         if let Some(pref) = self.config().audio_output_device.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == pref) {
                 return Some(dev);
             }
         }
-        if let Some(active) = self.capture.devices().inventory.active_output.as_deref() {
+        if let Some(active) = self.capture().devices().inventory.active_output.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == active) {
                 return Some(dev);
             }
@@ -184,8 +184,8 @@ impl App {
         if snapshot_sample_rate > 0 {
             return snapshot_sample_rate;
         }
-        if self.capture.devices().inventory.active_sample_rate > 0 {
-            return self.capture.devices().inventory.active_sample_rate;
+        if self.capture().devices().inventory.active_sample_rate > 0 {
+            return self.capture().devices().inventory.active_sample_rate;
         }
         if let Some(dev) = self.active_output_device_info() {
             if dev.default_sample_rate > 0 {
@@ -237,24 +237,24 @@ impl App {
     }
 
     pub(crate) fn select_devices_tab(&mut self, tab: DevicesTab) {
-        self.capture.select_devices_tab(tab);
+        self.capture_mut().select_devices_tab(tab);
         self.set_control_cursor(0);
-        self.feedback.show(format!("Devices · {}", tab.label()));
+        self.set_status(format!("Devices · {}", tab.label()));
     }
 
     /// Open the unified Devices deck directly on `tab`.
     pub(crate) fn open_devices_deck(&mut self, tab: DevicesTab) {
         match self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi)) {
-            Ok(()) => self.capture.select_devices_tab(tab),
-            Err(error) => self.feedback.show(error.to_string()),
+            Ok(()) => self.capture_mut().select_devices_tab(tab),
+            Err(error) => self.set_status(error.to_string()),
         }
     }
 
     pub(crate) fn set_audio_output_choice(&mut self, next: Option<String>) -> Outcome {
-        self.preferences.audio_output(next.clone());
+        self.preferences_mut().audio_output(next.clone());
         self.maybe_persist_config();
-        self.capture.output_changed();
-        self.feedback.show(match &next {
+        self.capture_mut().output_changed();
+        self.set_status(match &next {
             Some(name) => format!("Audio Output → {name}"),
             None => "Audio Output → System Default".into(),
         });
@@ -268,14 +268,14 @@ impl App {
         &mut self,
         edits: impl IntoIterator<Item = InputEdit>,
     ) -> Result<Outcome> {
-        let Some(update) = self.preferences.configure_input(edits)? else {
+        let Some(update) = self.preferences_mut().configure_input(edits)? else {
             return Ok(Outcome::default());
         };
         self.maybe_persist_config();
         if update.device_changed {
-            self.capture.input_changed();
+            self.capture_mut().input_changed();
         }
-        self.feedback.show(update.message);
+        self.set_status(update.message);
         Ok(Outcome {
             audio_input_reconfigure: update.reconfigure,
             ..Outcome::default()
@@ -283,9 +283,9 @@ impl App {
     }
 
     pub(crate) fn set_audio_sample_rate_choice(&mut self, next: Option<u32>) -> Result<Outcome> {
-        self.preferences.sample_rate(next)?;
+        self.preferences_mut().sample_rate(next)?;
         self.maybe_persist_config();
-        self.feedback.show(match next {
+        self.set_status(match next {
             Some(sr) => format!("Audio Sample Rate → {}", format_sample_rate(sr)),
             None => "Audio Sample Rate → Auto (Device)".into(),
         });
@@ -296,10 +296,10 @@ impl App {
     }
 
     pub(crate) fn set_audio_buffer_size_choice(&mut self, next: Option<u32>) -> Result<Outcome> {
-        self.preferences.buffer_size(next)?;
+        self.preferences_mut().buffer_size(next)?;
         self.maybe_persist_config();
         let sr = self.effective_audio_sample_rate(0);
-        self.feedback.show(match next {
+        self.set_status(match next {
             Some(frames) => {
                 format!("Audio Buffer Size → {}", format_buffer_latency(frames, sr))
             }
@@ -322,20 +322,19 @@ impl App {
             out.merge(stopped);
         }
         out.merge(self.stop_preview_audition_silent());
-        let step = self.session.transport().step;
-        self.session.set_playing(false);
-        if let Some(command) = self.capture.audio_panic() {
+        let step = self.session().transport().step;
+        self.session_mut().set_playing(false);
+        if let Some(command) = self.capture_mut().audio_panic() {
             out.recording_command = Some(command);
         }
         out.transport.push(TransportIntent::Reset { step });
-        self.feedback
-            .show("Audio Panic · silenced all voices & FX tails · overload latch cleared".into());
+        self.set_status("Audio Panic · silenced all voices & FX tails · overload latch cleared");
         Ok(out)
     }
 
     pub(crate) fn apply_restart_audio(&mut self) -> Result<Outcome> {
-        self.capture.restart_audio();
-        self.feedback.show("Restarting audio engine stream…".into());
+        self.capture_mut().restart_audio();
+        self.set_status("Restarting audio engine stream…");
         Ok(Outcome {
             audio_restart: true,
             ..Outcome::default()
@@ -343,8 +342,7 @@ impl App {
     }
 
     pub(crate) fn apply_rescan_audio(&mut self) -> Result<Outcome> {
-        self.feedback
-            .show("Rescanning OS audio & MIDI devices…".into());
+        self.set_status("Rescanning OS audio & MIDI devices…");
         Ok(Outcome {
             audio_rescan: true,
             midi_rescan: true,
@@ -354,7 +352,7 @@ impl App {
 
     /// Reset the focused `Devices · Audio` row to its default configuration.
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
-        match self.capture.selected_audio_row() {
+        match self.capture().selected_audio_row() {
             AudioDeckRow::Output => Ok(self.set_audio_output_choice(None)),
             AudioDeckRow::Input => self.configure_audio_input([InputEdit::Device(None)]),
             AudioDeckRow::InputMode => {
@@ -374,7 +372,7 @@ impl App {
 
     /// Primary `Enter` action on the focused `Devices · Audio` row.
     pub(crate) fn activate_audio_deck_row(&mut self) -> Result<Outcome> {
-        match self.capture.selected_audio_row() {
+        match self.capture().selected_audio_row() {
             AudioDeckRow::Output => self.open_audio_output_picker(),
             AudioDeckRow::Input => self.open_audio_input_picker(),
             AudioDeckRow::InputMode => {

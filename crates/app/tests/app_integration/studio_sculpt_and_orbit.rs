@@ -80,7 +80,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
                     slot: Some(cadence_app::MixerSlot::Fader),
                 },
             ),
-            radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
+            radial_target: Some(RadialTarget::FocusedParam { address: r1_gain }),
         }));
     };
     hover_gain(&mut app);

@@ -49,7 +49,7 @@ struct CommittedSelection {
     rack: Option<RackRef>,
     lane: Option<Id>,
     placement: Option<Id>,
-    section_start: Option<u32>,
+    section: Option<(Id, u32)>,
 }
 
 struct PlanBuilder {
@@ -193,7 +193,7 @@ impl App {
                     Some(raw) if !raw.trim().is_empty() => {
                         let clean = validate_printable_name("Node", &raw, MAX_NAME_LEN)?;
                         ensure!(
-                            !self.doc.project().nodes.iter().any(|n| n
+                            !self.doc().project().nodes.iter().any(|n| n
                                 .name_str()
                                 .is_some_and(|s| s.eq_ignore_ascii_case(&clean))),
                             "Node '{clean}' already exists"
@@ -208,7 +208,7 @@ impl App {
                 _ => bail!("Wrap submission must be a transform or variation node"),
             }
             let mut ids = self
-                .doc
+                .doc()
                 .fresh_ids(1 + submission.inline_sides.len())?
                 .into_iter();
             let mut edits = Vec::with_capacity(2 + submission.inline_sides.len());
@@ -233,11 +233,11 @@ impl App {
             edits.push(self.chain_site_edit(site, main_id)?);
             let out = self.commit(edits, label)?;
             if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
-                self.workspace.select_node(Some(main_id));
+                self.workspace_mut().select_node(Some(main_id));
             }
             self.sync_view();
             self.focus_chain_row(main_id);
-            if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
+            if self.graph_focused() && self.workspace().graph().mode() == GraphMode::Composition {
                 self.focus_composition_target(crate::view::CompositionTarget::Node(main_id));
             }
             return Ok(out);
@@ -247,7 +247,7 @@ impl App {
             let existing = self.node(id).context("The edited node no longer exists")?;
             if submission.inline_sides.is_empty() {
                 if existing.name == submission.name && existing.body == submission.body {
-                    self.feedback.show("Material unchanged".into());
+                    self.set_status("Material unchanged");
                     return Ok(Outcome::default());
                 }
                 return self.commit_material_edit(Edit::PutNode {
@@ -259,7 +259,7 @@ impl App {
                 });
             }
             let mut ids = self
-                .doc
+                .doc()
                 .fresh_ids(submission.inline_sides.len())?
                 .into_iter();
             let mut edits = Vec::with_capacity(1 + submission.inline_sides.len());
@@ -287,7 +287,7 @@ impl App {
             return self.apply_create_node(submission.name, submission.body, None);
         }
 
-        let project = self.doc.project();
+        let project = self.doc().project();
         let resolved_name = match submission.name {
             Some(raw) if !raw.trim().is_empty() => {
                 let clean = validate_printable_name("Node", &raw, MAX_NAME_LEN)?;
@@ -313,7 +313,7 @@ impl App {
             }
         };
         let mut ids = self
-            .doc
+            .doc()
             .fresh_ids(1 + submission.inline_sides.len())?
             .into_iter();
         let mut edits = Vec::with_capacity(1 + submission.inline_sides.len());
@@ -344,7 +344,7 @@ impl App {
                 | DeckKind::Sample
                 | DeckKind::Pattern
                 | DeckKind::Graph,
-            ) => self.workspace.track_rack(self.project(), || graph),
+            ) => self.workspace().track_rack(self.project(), || graph),
             _ => Some(self.selected_rack()),
         };
         let mut ctx = WorkflowContext {
@@ -355,7 +355,7 @@ impl App {
             macro_slot: self.macros_focused().then_some(self.macro_ui().slot()),
             mod_target: None,
             send_target: None,
-            arrange_step: self.workspace.arrange().step,
+            arrange_step: self.workspace().arrange().step,
         };
         if let Some(target) = graph {
             use crate::view::GraphTarget;
@@ -390,19 +390,7 @@ impl App {
             if let Some(ParamRef::Send { target, .. }) = ctx.mod_target {
                 ctx.send_target = Some(target);
             }
-            if self.mixer_canvas_focused() {
-                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                    ctx.effect = self.mixer_focused_insert(idx);
-                }
-            } else if let Detail::Effect(device) = self.detail() {
-                ctx.effect = Some(device);
-            } else if ctx.mod_target.is_none() {
-                if let Some(ControlTarget::Effect(device)) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    ctx.effect = Some(device);
-                }
-            }
+            ctx.effect = self.focused_effect().or(ctx.effect);
         }
         ctx
     }
@@ -444,11 +432,11 @@ impl App {
     }
 
     pub(super) fn choose_creation(&mut self, choice: char) {
-        let origin = self.overlays.take_top_origin();
+        let origin = self.overlays_mut().take_top_origin();
         let material = if choice == 'a' {
             Some(Draft::derive(self.selected_node()))
         } else {
-            Draft::new_node_for_key(choice, self.doc.project())
+            Draft::new_node_for_key(choice, self.doc().project())
         };
         if let Some(draft) = material {
             self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
@@ -469,7 +457,7 @@ impl App {
             };
             let draft = WorkflowDraft::new(
                 kind,
-                self.doc.project(),
+                self.doc().project(),
                 self.workflow_context(),
                 self.presets(),
             );
@@ -482,7 +470,7 @@ impl App {
         self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::for_workflow(
             draft, origin,
         )));
-        self.feedback.show(status);
+        self.set_status(status);
     }
 
     pub(crate) fn begin_workflow(&mut self, kind: WorkflowKind) -> Result<Outcome> {
@@ -497,20 +485,19 @@ impl App {
     ) -> Result<Outcome> {
         self.clear_entry_state();
         let origin = Some(self.navigation());
-        let draft = WorkflowDraft::new(kind, self.doc.project(), ctx, self.presets());
+        let draft = WorkflowDraft::new(kind, self.doc().project(), ctx, self.presets());
         self.open_workflow_draft(draft, origin);
         Ok(self.release_held())
     }
 
     pub(crate) fn cancel_workflow_origin(&mut self) {
-        let origin = self.overlays.take_top_origin();
-        self.overlays.close_properties();
+        let origin = self.overlays_mut().take_top_origin();
+        self.overlays_mut().close_properties();
 
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
-        self.feedback
-            .show("Creation cancelled · musical state unchanged".into());
+        self.set_status("Creation cancelled · musical state unchanged");
     }
 
     pub(crate) fn apply_workflow_outcome(&mut self, outcome: WorkflowOutcome) -> Result<Outcome> {
@@ -522,7 +509,7 @@ impl App {
             }
             WorkflowOutcome::ChooseSample => self.begin_sample_browser(BrowserTarget::Workflow),
             WorkflowOutcome::BrowseFolder => {
-                self.feedback.show("Opening native folder picker…".into());
+                self.set_status("Opening native folder picker…");
                 Ok(Outcome {
                     file_dialog: Some(FileDialogRequest::PickWorkflowSampleFolder),
                     ..Outcome::default()
@@ -536,7 +523,7 @@ impl App {
                     }
                     None => {
                         let template = self
-                            .overlays
+                            .overlays()
                             .workflow()
                             .and_then(WorkflowDraft::sound)
                             .context("Sound Rack draft missing")?
@@ -548,7 +535,7 @@ impl App {
                     }
                 };
                 let (midi, velocity) = rack
-                    .preview_note(self.doc.project().root_midi, 0.8)
+                    .preview_note(self.doc().project().root_midi, 0.8)
                     .context("No audible zone in this preset")?;
                 self.toggle_rack_preview(
                     preview::PreviewAuditionTarget::WorkflowPreset { preset_id, midi },
@@ -562,10 +549,10 @@ impl App {
                 Ok(outcome) => Ok(outcome),
                 Err(error) => {
                     let message = format!("{error:#}");
-                    if let Some(draft) = self.overlays.workflow_mut() {
+                    if let Some(draft) = self.overlays_mut().workflow_mut() {
                         draft.set_error(message.clone());
                     }
-                    self.feedback.show(message);
+                    self.set_status(message);
                     Ok(Outcome::default())
                 }
             },
@@ -576,7 +563,7 @@ impl App {
     /// folder dialog selection.
     pub fn apply_workflow_sample_folder(&mut self, path: PathBuf) -> Result<Outcome> {
         let draft = self
-            .overlays
+            .overlays_mut()
             .workflow_mut()
             .context("No active workflow draft awaiting a sample folder")?;
         let display = path.to_string_lossy().into_owned();
@@ -585,7 +572,7 @@ impl App {
             "Active workflow field is not SampleFolder"
         );
         draft.set_sample_folder(display.clone());
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Selected sample folder: {display} · ready to import"
         ));
         Ok(Outcome::default())
@@ -597,20 +584,20 @@ impl App {
             outcome.merge(restored);
         }
         outcome.merge(self.stop_preview_audition_silent());
-        self.overlays.close_properties();
+        self.overlays_mut().close_properties();
         Ok(outcome)
     }
 
     fn commit_workflow(&mut self, plan: &WorkflowPlan) -> Result<Outcome> {
-        plan.validate(self.doc.project())?;
+        plan.validate(self.doc().project())?;
         let mut builder = PlanBuilder {
-            ids: self.doc.fresh_ids(plan.new_object_count())?.into_iter(),
+            ids: self.doc().fresh_ids(plan.new_object_count())?.into_iter(),
             edits: Vec::new(),
             selected: CommittedSelection::default(),
         };
         let label: String = match plan {
             WorkflowPlan::EditLaunchable { lane, entry } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.add_launchable(*lane, *entry)?;
@@ -621,7 +608,7 @@ impl App {
                     .lane(*lane)
                     .map_or("Lane", |l| l.name.as_str())
                     .to_string();
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Updated '{node_name}' on '{lane_name}' ({:?}, {:+} steps)",
                     entry.phase, entry.offset_steps
                 ));
@@ -633,14 +620,14 @@ impl App {
                 start,
                 length,
             } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply_freeze_node(*node, Some(name.clone()), *start, *length)?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Effect { rack, kind } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply_add_effect(*rack, kind.slug().into())?;
@@ -651,14 +638,14 @@ impl App {
                 target: ReturnChoice::Existing(ret_id),
                 amount,
             } if *amount <= 0.0001 => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply_set_rack_send(*source, *ret_id, None)?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::ZoneImportFolder { rack, folder } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply_zone_import_folder(Some(*rack), folder.clone())?;
@@ -669,12 +656,12 @@ impl App {
                 name,
                 category,
             } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let slug = crate::bounce::slugify_bounce(name);
                 let path = self
-                    .doc
+                    .doc()
                     .asset_base()
                     .join("presets")
                     .join(format!("{slug}.preset.json"));
@@ -687,7 +674,7 @@ impl App {
                 create_lane,
                 target,
             } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.prepare_bounce(
@@ -705,7 +692,7 @@ impl App {
                 place_in_arrange,
                 target,
             } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
+                if let Some(origin) = self.overlays_mut().take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.start_audio_recording(crate::recording::StartRecordingOpts {
@@ -741,7 +728,7 @@ impl App {
                 // Editing a section keeps its section values and items while updating name,
                 // length, and ConductorSlots (key, harmony, tempo, feel).
                 let carried = id.and_then(|edited| {
-                    self.doc
+                    self.doc()
                         .project()
                         .sections
                         .iter()
@@ -759,7 +746,7 @@ impl App {
                 });
                 // An instance that is moved keeps what it plays of its own.
                 let moved = instance.and_then(|moved| {
-                    self.doc
+                    self.doc()
                         .project()
                         .instances
                         .iter()
@@ -774,7 +761,7 @@ impl App {
                     None => SectionInstance::new(builder.id()?, sec_id, *start_step),
                 };
                 builder.edits.push(Edit::PutInstance { instance: placed });
-                builder.selected.section_start = Some(*start_step);
+                builder.selected.section = Some((sec_id, *start_step));
                 if id.is_some() {
                     format!("Updated section {name}")
                 } else {
@@ -894,8 +881,8 @@ impl App {
             outcome.merge(restored);
         }
         outcome.merge(self.stop_preview_audition_silent());
-        let origin = self.overlays.take_top_origin();
-        self.overlays.close_properties();
+        let origin = self.overlays_mut().take_top_origin();
+        self.overlays_mut().close_properties();
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
@@ -915,17 +902,16 @@ impl App {
             if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
                 if let Some(node) = selected.node {
                     self.select_node(node)?;
-                    self.feedback
-                        .show("Lane created · click or drag to write notes".into());
+                    self.set_status("Lane created · click or drag to write notes");
                 }
             }
         } else if let Some(id) = selected.lane {
             self.open_lane(id)?;
         } else if let Some(rack_ref) = selected.rack {
             self.open_rack(rack_ref)?;
-        } else if let Some(start_step) = selected.section_start {
+        } else if let Some((section, start_step)) = selected.section {
             self.show_workspace(Workspace::Arrange);
-            self.move_score_cursor(None, start_step);
+            self.address_section(section, start_step);
         }
         Ok(outcome)
     }
@@ -968,7 +954,7 @@ mod tests {
         app.open_bounce_dialog().unwrap();
         assert_eq!(app.mode_name(), "WORKFLOW");
         assert_eq!(
-            app.overlays.workflow().map(|w| w.kind()),
+            app.overlays().workflow().map(|w| w.kind()),
             Some(WorkflowKind::Bounce)
         );
         let bounce = app.authoring_view().unwrap();
@@ -985,7 +971,7 @@ mod tests {
         app.open_record_dialog().unwrap();
         assert_eq!(app.mode_name(), "WORKFLOW");
         assert_eq!(
-            app.overlays.workflow().map(|w| w.kind()),
+            app.overlays().workflow().map(|w| w.kind()),
             Some(WorkflowKind::Record)
         );
         let record = app.authoring_view().unwrap();
@@ -1061,13 +1047,13 @@ mod tests {
         use crate::{Action, ChainSite, KeyCode, KeyEvent, KeyModifiers, NodeBody, TransformOp};
 
         let mut app = App::new_in_memory(Project::demo(), "author-commit.json".into()).unwrap();
-        let placement_id = app.doc.project().lanes[0].placements[0].id;
-        let orig_node = app.doc.project().lanes[0].placements[0].node;
+        let placement_id = app.doc().project().lanes[0].placements[0].id;
+        let orig_node = app.doc().project().lanes[0].placements[0].node;
         let site = ChainSite::Placement(placement_id);
 
         // 1. Wrap Placement with Control + newly allocated inline Values curve in one transaction.
         let mut draft = Draft::wrap_control(
-            app.doc.project(),
+            app.doc().project(),
             site,
             orig_node,
             "Placement".into(),
@@ -1075,12 +1061,12 @@ mod tests {
         );
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         // Move to "+ New inline control curve" (last reference candidate) and submit.
-        let count = draft.view(app.doc.project()).candidates.len();
+        let count = draft.view(app.doc().project()).candidates.len();
         for _ in 0..count {
-            draft.handle_key(app.doc.project(), key(KeyCode::Down));
+            draft.handle_key(app.doc().project(), key(KeyCode::Down));
         }
         let DraftOutcome::Submit(sub) = draft.handle_key(
-            app.doc.project(),
+            app.doc().project(),
             KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         ) else {
             panic!("Control wrap submission failed: {:?}", draft.input.error);
@@ -1088,11 +1074,11 @@ mod tests {
         assert_eq!(sub.name, None);
         assert_eq!(sub.inline_sides.len(), 1);
 
-        let before_nodes = app.doc.project().nodes.len();
+        let before_nodes = app.doc().project().nodes.len();
         app.commit_authoring(sub).unwrap();
         // Both unnamed Control stage AND unnamed side Values curve survive GC at 1 pointer each.
-        assert_eq!(app.doc.project().nodes.len(), before_nodes + 2);
-        let new_head = app.doc.project().lanes[0].placements[0].node;
+        assert_eq!(app.doc().project().nodes.len(), before_nodes + 2);
+        let new_head = app.doc().project().lanes[0].placements[0].node;
         assert_ne!(new_head, orig_node);
         let head_node = app.node(new_head).expect("new Control node exists");
         assert!(head_node.name.is_none());
@@ -1114,14 +1100,14 @@ mod tests {
 
         // Single Undo removes both unnamed nodes and restores the original placement head.
         app.apply(Action::Undo).unwrap();
-        assert_eq!(app.doc.project().lanes[0].placements[0].node, orig_node);
-        assert_eq!(app.doc.project().nodes.len(), before_nodes);
+        assert_eq!(app.doc().project().lanes[0].placements[0].node, orig_node);
+        assert_eq!(app.doc().project().nodes.len(), before_nodes);
 
         // 2. Wrap Placement with an unnamed inline Variation node.
-        let mut var_draft = Draft::wrap(app.doc.project(), site, orig_node, "Placement".into());
-        var_draft.handle_key(app.doc.project(), key(KeyCode::Char('a')));
+        let mut var_draft = Draft::wrap(app.doc().project(), site, orig_node, "Placement".into());
+        var_draft.handle_key(app.doc().project(), key(KeyCode::Char('a')));
         let DraftOutcome::Submit(var_sub) = var_draft.handle_key(
-            app.doc.project(),
+            app.doc().project(),
             KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         ) else {
             panic!(
@@ -1131,7 +1117,7 @@ mod tests {
         };
         assert_eq!(var_sub.name, None);
         app.commit_authoring(var_sub).unwrap();
-        let var_head = app.doc.project().lanes[0].placements[0].node;
+        let var_head = app.doc().project().lanes[0].placements[0].node;
         let var_node = app.node(var_head).expect("Variation node survived GC");
         assert!(var_node.name.is_none());
         assert!(matches!(
@@ -1210,12 +1196,12 @@ mod tests {
         let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
 
         // 1. PlacedLane creates an unnamed inline Notes node + lane + placement and stays in modeless STUDIO.
-        let lanes_before = app.doc.project().lanes.len();
+        let lanes_before = app.doc().project().lanes.len();
         app.begin_workflow(WorkflowKind::PlacedLane).unwrap();
         app.handle_property_sheet(ctrl_enter).unwrap();
-        assert_eq!(app.doc.project().lanes.len(), lanes_before + 1);
+        assert_eq!(app.doc().project().lanes.len(), lanes_before + 1);
         assert_eq!(app.mode_name(), "STUDIO");
-        let new_lane = app.doc.project().lanes.last().unwrap();
+        let new_lane = app.doc().project().lanes.last().unwrap();
         assert_eq!(new_lane.placements.len(), 1);
         let inline_notes = app
             .node(new_lane.placements[0].node)
@@ -1224,7 +1210,7 @@ mod tests {
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
         app.set_arrange_cursor(None, next_free_step);
-        let sections_before = app.doc.project().sections.len();
+        let sections_before = app.doc().project().sections.len();
         app.begin_workflow(WorkflowKind::Section).unwrap();
         // Step through Name -> Start -> Duration -> SectionKey -> SectionHarmony -> SectionTempo -> SectionFeel.
         for _ in 0..3 {
@@ -1244,12 +1230,12 @@ mod tests {
         }
         app.handle_property_sheet(ctrl_enter).unwrap();
         assert_eq!(
-            app.doc.project().sections.len(),
+            app.doc().project().sections.len(),
             sections_before + 1,
             "Section commit failed: {}",
             app.status()
         );
-        let sec = app.doc.project().sections.last().unwrap().clone();
+        let sec = app.doc().project().sections.last().unwrap().clone();
         assert_eq!(sec.conductor.key.as_ref().map(|k| k.root_midi), Some(65));
         assert_eq!(sec.conductor.tempo, Some(132.0));
         assert!(sec.conductor.feel.is_some_and(|f| (f - 0.15).abs() < 1e-4));
@@ -1258,21 +1244,21 @@ mod tests {
         app.begin_workflow(WorkflowKind::EditSection(sec.id))
             .unwrap();
         app.handle_property_sheet(ctrl_enter).unwrap();
-        let edited = app.doc.project().section(sec.id).unwrap();
+        let edited = app.doc().project().section(sec.id).unwrap();
         assert_eq!(edited.conductor, sec.conductor);
 
         // 3. Duck commits cleanly with `source_lane`.
-        let ducks_before = app.doc.project().ducks.len();
+        let ducks_before = app.doc().project().ducks.len();
         app.begin_workflow(WorkflowKind::Duck).unwrap();
         app.handle_property_sheet(ctrl_enter).unwrap();
-        assert_eq!(app.doc.project().ducks.len(), ducks_before + 1);
-        let duck = app.doc.project().ducks.last().unwrap();
+        assert_eq!(app.doc().project().ducks.len(), ducks_before + 1);
+        let duck = app.doc().project().ducks.last().unwrap();
         assert!(app.lane(duck.source_lane).is_some());
 
         // 4. Modulation commits a Score `ParamRef::Lane` target atomically.
-        let mods_before = app.doc.project().modulations.len();
+        let mods_before = app.doc().project().modulations.len();
         let lane_target = ParamRef::Lane {
-            lane: app.doc.project().lanes[0].id,
+            lane: app.doc().project().lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };
         let mut ctx = app.workflow_context();
@@ -1280,9 +1266,9 @@ mod tests {
         app.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             .unwrap();
         app.handle_property_sheet(ctrl_enter).unwrap();
-        assert_eq!(app.doc.project().modulations.len(), mods_before + 1);
+        assert_eq!(app.doc().project().modulations.len(), mods_before + 1);
         assert_eq!(
-            app.doc.project().modulations.last().unwrap().target,
+            app.doc().project().modulations.last().unwrap().target,
             lane_target
         );
     }

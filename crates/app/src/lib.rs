@@ -39,6 +39,7 @@ pub use cadence_core::params::{
 };
 
 mod action;
+mod app;
 mod apply;
 mod arrangement;
 mod bounce;
@@ -49,7 +50,7 @@ pub(crate) mod commands;
 mod confirm;
 mod controls;
 mod devices;
-mod document;
+pub(crate) use app::document;
 pub mod drafts;
 mod editing;
 mod feedback;
@@ -79,11 +80,13 @@ mod preset_browser;
 mod preview;
 mod preview_browser;
 pub mod rack;
+mod rack_item;
 pub mod radial;
 mod recording;
 mod sample_deck;
 mod sections;
 pub mod selection;
+mod song_form;
 mod song_props;
 mod state;
 mod transport;
@@ -95,6 +98,7 @@ pub use workspace::{ArrangeUiState, BankUiState, MixerUiState};
 mod zones;
 
 pub use action::{Action, ChainSite, PlacedSound, SampleEditOp};
+pub use app::App;
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserAction, BrowserEntryView, BrowserView};
@@ -415,20 +419,6 @@ impl Outcome {
 
 use state::{SettingsCoreRow, SettingsDirKind, SettingsRowTarget};
 
-/// Public session facade. Each field owns its transitions behind a module boundary.
-pub struct App {
-    doc: Document,
-    io: Arc<dyn HostIo>,
-    input: Input,
-    workspace: WorkspaceController,
-    overlays: OverlayStack,
-    preferences: preferences::Preferences,
-    session: LiveSession,
-    capture: CaptureSession,
-    feedback: feedback::Feedback,
-    assets: AssetCatalogs,
-}
-
 impl App {
     /// Construct a pure in-memory session backed by [`MemoryHostIo`] with zero OS filesystem reads.
     pub fn new_in_memory(project: Project, save_path: PathBuf) -> Result<Self> {
@@ -492,78 +482,30 @@ impl App {
         Self::initialize(project, flags, DocumentPath::Native(save_path), library, io)
     }
 
-    fn initialize(
-        project: Project,
-        flags: LiveFlags,
-        save_path: DocumentPath,
-        library: SampleLibrary,
-        io: Arc<dyn HostIo>,
-    ) -> Result<Self> {
-        let project_for_live = project.clone();
-        let flags_for_live = flags.clone();
-        let asset_base = match library.project_directory() {
-            Some(dir) => PathBuf::from(dir),
-            None => io.current_dir()?,
-        };
-        let preferences = preferences::Preferences::default();
-        let assets = AssetCatalogs::discover(
-            library,
-            io.as_ref(),
-            save_path.path(),
-            &asset_base,
-            preferences.get(),
-        );
-        let groove_bank = assets.filter_grooves().compiled_bank();
-        let doc = Document::new(
-            project,
-            flags,
-            save_path,
-            asset_base,
-            Arc::clone(&groove_bank),
-        )?;
-        let mut live =
-            cadence_core::live::Performance::new_with_flags(&project_for_live, flags_for_live);
-        let audio_score =
-            live.compile_with_grooves(doc.project(), doc.flags(), None, groove_bank)?;
-        let workspace = WorkspaceController::new(doc.project());
-        let mut app = Self {
-            doc,
-            io,
-            input: Input::default(),
-            workspace,
-            overlays: OverlayStack::default(),
-            session: LiveSession::new(live, audio_score, preferences.get().auto_record_takes),
-            preferences,
-            capture: CaptureSession::default(),
-            feedback: Default::default(),
-            assets,
-        };
-        app.sync_loaded_samples();
-        app.normalize_focus();
-        app.select_at_cursor();
-        Ok(app)
-    }
     /// Authoritative `RackUiState` for Voice Rack `rack_id`, read directly from the owning tile.
     pub(crate) fn rack_ui_for(&self, rack_id: Id) -> &RackUiState {
-        self.workspace.rack_ui_for_rack(rack_id)
+        self.workspace().rack_ui_for_rack(rack_id)
     }
 
     pub fn mixer_ui(&self) -> &MixerUiState {
-        self.workspace.mixer()
+        self.workspace().mixer()
     }
 
     pub fn mixer_viewport_context(&self, tile: layout::TileId) -> Option<(view::ListZoom, usize)> {
-        let deck = self.workspace.lens_at(DeckKind::Mixer, Some(tile))?;
-        Some((deck.state.mixer.zoom(), self.doc.project().racks.len() + 1))
+        let deck = self.workspace().lens_at(DeckKind::Mixer, Some(tile))?;
+        Some((
+            deck.state.mixer.zoom(),
+            self.doc().project().racks.len() + 1,
+        ))
     }
 
     pub fn set_mixer_viewport(&mut self, tile: layout::TileId, capacity: view::MixerCapacity) {
-        self.workspace.update_mixer_viewport(tile, capacity);
+        self.workspace_mut().update_mixer_viewport(tile, capacity);
     }
 
     /// Reconcile cursor windows once all visible tiles have received their dimensions.
     pub fn sync_viewport_metrics(&mut self) {
-        self.workspace.invalidate_score_page();
+        self.workspace_mut().invalidate_score_page();
         let page_steps = self.arrange_page_steps();
         self.set_arrange_page_size(page_steps);
         self.sync_viewports();
@@ -576,135 +518,131 @@ impl App {
 
     /// Publish a transient message from the host.
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.feedback.show(msg.into());
+        self.feedback_mut().show(msg.into());
     }
 
     pub fn status(&self) -> &str {
-        self.feedback.status(&self.capture, self.takes())
+        self.feedback().status(self.capture(), self.takes())
     }
 
     pub fn prepend_status_warning(&mut self, warning: impl Into<String>) {
-        self.feedback.prepend_warning(warning.into());
+        self.feedback_mut().prepend_warning(warning.into());
     }
 
     pub fn config(&self) -> &cadence_core::config::UserConfig {
-        self.preferences.get()
+        self.preferences().get()
     }
 
     pub fn transport(&self) -> &Transport {
-        self.session.transport()
+        self.session().transport()
     }
 
     pub fn live(&self) -> &cadence_core::live::Performance {
-        self.session.performance()
+        self.session().performance()
     }
 
     pub fn from_here(&self) -> bool {
-        self.session.is_from_here_armed()
+        self.session().is_from_here_armed()
     }
 
     pub fn set_from_here(&mut self, enabled: bool) {
-        self.session.set_from_here(enabled);
+        self.session_mut().set_from_here(enabled);
     }
 
     pub fn last_export_summary(&self) -> Option<&ExportSummary> {
-        self.session.last_export()
+        self.session().last_export()
     }
 
     pub fn devices(&self) -> &AudioDevicesState {
-        self.capture.devices()
+        self.capture().devices()
     }
 
     pub fn recording(&self) -> &RecordingState {
-        self.capture.recording()
+        self.capture().recording()
     }
 
     pub fn midi(&self) -> &MidiState {
-        self.capture.midi()
+        self.capture().midi()
     }
 
     /// Publish the actual connection, including a failed or closed input.
     #[must_use = "release the previous input's sounding notes on the audio engine"]
     pub fn replace_midi_input(&mut self, port: MidiPort) -> Vec<RackNoteOff> {
-        self.doc.break_coalesce();
-        self.capture.replace_midi_input(port)
+        self.break_coalesce();
+        self.capture_mut().replace_midi_input(port)
     }
 
     pub fn set_midi_out_port(&mut self, port: MidiPort) {
-        self.capture.connect_midi_output(port);
+        self.capture_mut().connect_midi_output(port);
     }
 
     pub fn takes(&self) -> &TakeSession {
-        self.session.takes()
-    }
-
-    pub fn assets(&self) -> &AssetCatalogs {
-        &self.assets
+        self.session().takes()
     }
 
     pub fn settings_ui(&self) -> &SettingsUiState {
-        self.overlays.settings()
+        self.overlays().settings()
     }
 
     pub fn help_ui(&self) -> &HelpUiState {
-        self.overlays.help()
+        self.overlays().help()
     }
 
     pub fn rack_ui(&self) -> &RackUiState {
-        self.workspace.rack_ui()
+        self.workspace().rack_ui()
     }
 
     pub fn sample_ui(&self) -> &SampleDeckUiState {
-        self.workspace.sample()
+        self.workspace().sample()
     }
 
     pub fn score_viewport(&self) -> &layout::ScoreLensState {
-        self.workspace.score_state()
+        self.workspace().score_state()
     }
 
     pub fn arrange_ui(&self) -> &ArrangeUiState {
-        self.workspace.arrange()
+        self.workspace().arrange()
     }
 
     pub fn detail(&self) -> Detail {
-        self.workspace.detail()
+        self.workspace().detail()
     }
 
     pub fn scope(&self) -> EditScope {
-        self.workspace.pattern_scope()
+        self.workspace().pattern_scope()
     }
 
     pub fn set_scope(&mut self, scope: EditScope) {
-        self.workspace.set_pattern_scope(scope);
+        self.workspace_mut().set_pattern_scope(scope);
     }
 
     pub fn selected_node(&self) -> Option<Id> {
-        self.workspace.selection().node()
+        self.workspace().selection().node()
     }
 
     pub fn selected_lane(&self) -> Option<Id> {
-        self.workspace.selection().lane()
+        self.workspace().selection().lane()
     }
 
     pub fn selected_placement(&self) -> Option<Id> {
-        self.workspace.selection().placement()
+        self.workspace().selection().placement()
     }
 
     pub fn selected_rack(&self) -> RackRef {
-        self.workspace.selection().rack()
+        self.workspace().selection().rack()
     }
 
     pub(crate) fn set_selected_rack(&mut self, rack: RackRef) {
-        self.workspace.select_rack(rack);
+        self.workspace_mut().select_rack(rack);
         self.sync_mixer_scroll();
     }
 
     pub fn selected_voice_rack_id(&self) -> Option<Id> {
-        self.workspace.selection().voice_rack(self.project())
+        self.workspace().selection().voice_rack(self.project())
     }
 
     pub fn cursor(&self) -> usize {
-        self.workspace.pattern_state().position.step()
+        self.workspace().pattern_state().position.step()
     }
 
     pub fn set_cursor(&mut self, step: usize) {
@@ -712,12 +650,14 @@ impl App {
     }
 
     pub(crate) fn focus_material_voice(&mut self, step: usize, voice: usize) {
-        self.workspace
-            .move_material_cursor(self.doc.project(), step, voice);
+        let owners = self.owners();
+        owners
+            .workspace
+            .move_material_cursor(owners.doc.project(), step, voice);
     }
 
     pub fn note_voice(&self) -> usize {
-        self.workspace.pattern_state().position.voice()
+        self.workspace().pattern_state().position.voice()
     }
 
     pub fn set_note_voice(&mut self, voice: usize) {
@@ -725,21 +665,24 @@ impl App {
     }
 
     pub fn control_cursor(&self) -> usize {
-        self.workspace.control_cursor()
+        self.workspace().control_cursor()
     }
 
     pub fn set_control_cursor(&mut self, control_cursor: usize) {
-        self.workspace
-            .focus_control(&self.control_descriptors(), control_cursor);
+        let controls = self.control_descriptors();
+        self.workspace_mut()
+            .focus_control(&controls, control_cursor);
     }
 
     pub fn source_cursor(&self) -> usize {
-        self.workspace.pattern_state().position.source()
+        self.workspace().pattern_state().position.source()
     }
 
     pub fn set_source_cursor(&mut self, source_cursor: usize) {
-        self.workspace
-            .select_source(self.doc.project(), source_cursor);
+        let owners = self.owners();
+        owners
+            .workspace
+            .select_source(owners.doc.project(), source_cursor);
     }
 
     pub fn query(&self) -> &str {
@@ -747,21 +690,22 @@ impl App {
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
-        self.workspace.accept_material_query(query.into().into());
+        self.workspace_mut()
+            .accept_material_query(query.into().into());
     }
 
     /// Configure a directory for streaming auto-recorded session take journals.
     /// When unset (default for pure/headless runs), takes record in memory only.
     pub fn set_session_takes_dir(&mut self, dir: PathBuf) {
-        self.session.set_takes_dir(dir);
+        self.session_mut().set_takes_dir(dir);
     }
     /// Snapshot of the currently rolling take, or the most recently sealed take.
     pub fn current_take(&self) -> Option<cadence_core::take::Take> {
-        self.session.current_take()
+        self.session().current_take()
     }
     /// Disk path of the currently open session take journal, if disk-backed.
     pub fn active_take_path(&self) -> Option<&Path> {
-        self.session
+        self.session()
             .takes()
             .active
             .as_ref()
@@ -769,23 +713,25 @@ impl App {
     }
     /// Disk path of the most recently sealed session take journal, if disk-backed.
     pub fn last_sealed_take_path(&self) -> Option<&Path> {
-        self.session.takes().last_sealed_path.as_deref()
+        self.session().takes().last_sealed_path.as_deref()
     }
     /// Read-only access to the injected [`HostIo`] implementation.
     pub fn host_io(&self) -> &dyn HostIo {
-        self.io.as_ref()
+        self.io().as_ref()
     }
 
     /// Update the recent-project list through the host's path and preferences policy.
     /// The in-memory change remains available for a manual save after an I/O error.
     pub fn record_recent_project(&mut self, path: &Path) -> Result<()> {
         let canonical = self
-            .io
+            .io()
             .canonicalize(path)
             .unwrap_or_else(|_| path.to_path_buf());
-        self.preferences.record_recent(canonical);
-        self.preferences
-            .persist_if_enabled(self.io.as_ref())
+        self.preferences_mut().record_recent(canonical);
+        let owners = self.owners();
+        owners
+            .preferences
+            .persist_if_enabled(owners.io)
             .context("Could not save recent project to config")
     }
 
@@ -799,60 +745,69 @@ impl App {
 
     /// Export the current (or most recently sealed) take to `path`.
     pub fn save_take(&mut self, path: &Path) -> Result<cadence_core::take::Take> {
-        self.session.save_take(self.io.as_ref(), path)
+        let owners = self.owners();
+        owners.session.save_take(owners.io, path)
     }
     /// The authored project. Changes go through actions and commands.
     pub fn project(&self) -> &Project {
-        self.doc.project()
+        self.doc().project()
+    }
+
+    /// Where the sections lie on the song as it is written.
+    pub(crate) fn song_form(&self) -> song_form::SongForm<'_> {
+        song_form::SongForm::new(self.doc().project())
     }
     /// Live mute and solo flags (saved with the project, outside undo).
     pub fn flags(&self) -> &LiveFlags {
-        self.doc.flags()
+        self.doc().flags()
     }
     /// Increases with every recorded change, undo and redo.
     pub fn revision(&self) -> u64 {
-        self.doc.revision()
+        self.doc().revision()
     }
     pub fn document(&self) -> &Document {
-        &self.doc
+        self.doc()
     }
     pub fn compiled_project(&self) -> &ScoreWindow {
-        self.doc.compiled()
+        self.doc().compiled()
     }
     pub fn performance(&self) -> &ScoreWindow {
         self.compiled_project()
     }
     /// The compiled ring score currently heard by the audio engine.
     pub fn audio_project(&self) -> &ScoreWindow {
-        self.session.audio_score()
+        self.session().audio_score()
     }
     /// The compiled ring window (score + provenance + required instruments).
     pub fn audio_compiled(&self) -> &ScoreWindow {
-        self.session.audio_score()
+        self.session().audio_score()
     }
     pub fn audition(&self) -> Option<Audition> {
-        self.session.performance().audition
+        self.session().performance().audition
     }
     pub fn is_auditioning(&self) -> bool {
-        self.session.performance().audition.is_some()
+        self.session().performance().audition.is_some()
     }
     pub fn has_preview_audition(&self) -> bool {
-        self.session.preview_audition().is_some()
+        self.session().preview_audition().is_some()
     }
     pub fn is_any_auditioning(&self) -> bool {
-        self.session.has_any_audition()
+        self.session().has_any_audition()
     }
     pub fn has_pending_or_active_audition(&self) -> bool {
         self.is_any_auditioning()
-            || self.assets.pending_preset().is_some()
+            || self.assets().pending_preset().is_some()
             || (self.is_sample_browser()
-                && self.assets.pending_sample_action() == Some(state::SampleIntent::Audition))
+                && self.assets().pending_sample_action() == Some(state::SampleIntent::Audition))
     }
     pub fn is_solo_auditioning(&self) -> bool {
-        self.session.performance().audition.is_some_and(|a| a.solo)
+        self.session()
+            .performance()
+            .audition
+            .is_some_and(|a| a.solo)
     }
     pub fn audition_node(&self) -> Option<Id> {
-        self.session.performance().audition.map(|a| a.node)
+        self.session().performance().audition.map(|a| a.node)
     }
     pub fn scope_rack(&self) -> Option<Id> {
         self.detail_voice_rack_id()
@@ -862,20 +817,21 @@ impl App {
                     .then(|| self.focused_sample_target().map(|(id, _, _)| id))
                     .flatten()
             })
-            .or_else(|| self.session.performance().audition.map(|a| a.rack))
+            .or_else(|| self.session().performance().audition.map(|a| a.rack))
             .or_else(|| self.preview_audition_rack())
             .or_else(|| self.selected_voice_rack_id())
     }
     pub fn sync_loaded_samples(&mut self) {
-        self.assets
-            .sync_score(self.doc.compiled(), self.io.as_ref());
+        let owners = self.owners();
+        owners.assets.sync_score(owners.doc.compiled(), owners.io);
     }
 
     pub fn prepare_take_samples(
         &mut self,
         scores: &[(u64, ScoreWindow)],
     ) -> Result<Vec<SampleBank>> {
-        let report = self.assets.take_samples(scores, self.io.as_ref());
+        let owners = self.owners();
+        let report = owners.assets.take_samples(scores, owners.io);
         report
             .ensure_ready()
             .context("Take needs unavailable samples. Open it with --project in its folder")?;
@@ -883,20 +839,21 @@ impl App {
     }
 
     pub(crate) fn resolve_library_sample_path(&self, locator: &str) -> Option<PathBuf> {
-        self.assets.resolve_sample_path(self.io.as_ref(), locator)
+        self.assets()
+            .resolve_sample_path(self.io().as_ref(), locator)
     }
     pub fn sample_bank(&self) -> SampleBank {
-        self.assets.bank()
+        self.assets().bank()
     }
     pub fn sample_issues(&self) -> &[SampleIssue] {
-        self.assets.issues()
+        self.assets().issues()
     }
     pub fn required_sample_issues(&self) -> Vec<&SampleIssue> {
-        self.assets
+        self.assets()
             .issues()
             .iter()
             .filter(|s| {
-                self.doc
+                self.doc()
                     .compiled()
                     .required_rack_ids()
                     .contains(&s.key.rack_id)
@@ -914,46 +871,46 @@ impl App {
         &self,
         sample_key: cadence_core::rack::ModuleSampleKey,
     ) -> Option<&Arc<SampleData>> {
-        self.assets.sample(sample_key)
+        self.assets().sample(sample_key)
     }
     pub fn dirty(&self) -> bool {
-        match self.overlays.preview_document(&self.doc) {
-            Some(base) => self.doc.dirty_for(&base.project),
-            None => self.doc.dirty(),
+        match self.overlays().preview_document(self.doc()) {
+            Some(base) => self.doc().dirty_for(&base.project),
+            None => self.doc().dirty(),
         }
     }
     pub(crate) fn has_preview_browser(&self) -> bool {
-        self.overlays.is_preview_browser()
+        self.overlays().is_preview_browser()
     }
     pub(crate) fn cancel_active_preview_browser(&mut self) -> Result<Outcome> {
-        match self.overlays.take_preview() {
+        match self.overlays_mut().take_preview() {
             Some(ActiveOverlay::PresetBrowser(pb)) => self.restore_preset_preview(*pb),
             Some(ActiveOverlay::GrooveBrowser(gb)) => self.restore_groove_preview(*gb),
             _ => Ok(Outcome::default()),
         }
     }
     pub fn command_line(&self) -> Option<&str> {
-        self.overlays.palette().map(|p| p.list.query.as_str())
+        self.overlays().palette().map(|p| p.list.query.as_str())
     }
     pub fn authoring_view(&self) -> Option<DraftView> {
-        self.overlays
+        self.overlays()
             .properties()
-            .map(|sheet| sheet.view(self.doc.project()))
+            .map(|sheet| sheet.view(self.doc().project()))
     }
     pub fn is_authoring(&self) -> bool {
-        self.overlays.properties().is_some()
+        self.overlays().properties().is_some()
     }
     pub fn is_value_input(&self) -> bool {
-        self.overlays.value_input().is_some()
+        self.overlays().value_input().is_some()
     }
     pub fn search_line(&self) -> Option<&str> {
-        self.overlays
+        self.overlays()
             .search_query()
             .map(input::MaterialQuery::as_str)
     }
     pub fn show_help(&self) -> bool {
         matches!(
-            self.overlays.top(),
+            self.overlays().top(),
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
@@ -961,43 +918,43 @@ impl App {
         )
     }
     pub fn show_settings(&self) -> bool {
-        matches!(self.overlays.top(), Some(ActiveOverlay::Settings))
+        matches!(self.overlays().top(), Some(ActiveOverlay::Settings))
     }
     #[inline]
     pub fn is_compose_halo_active(&self) -> bool {
-        self.overlays.is_empty()
-            && self.input.mode() == WorkspaceMode::Normal
-            && self.workspace.bloom().active()
+        self.overlays().is_empty()
+            && self.input().mode() == WorkspaceMode::Normal
+            && self.workspace().bloom().active()
             && self.normal_scope() == commands::NormalScope::PatternNotes
     }
     #[inline]
     pub fn is_normal(&self) -> bool {
-        self.overlays.is_empty() && self.input.mode() == WorkspaceMode::Normal
+        self.overlays().is_empty() && self.input().mode() == WorkspaceMode::Normal
     }
     #[inline]
     pub fn hovered_context(&self) -> Option<pointer::HoveredContext> {
-        self.workspace.hovered_context()
+        self.workspace().hovered_context()
     }
     #[inline]
     /// Returns whether projected content needs a refresh, independent of pointer halos.
     pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) -> bool {
-        self.workspace.set_hover(hovered)
+        self.workspace_mut().set_hover(hovered)
     }
     #[inline]
     pub fn is_hover_suppressed_until_move(&self) -> bool {
-        self.workspace.hover_suppressed()
+        self.workspace().hover_suppressed()
     }
     #[inline]
     pub fn clear_hover_suppression(&mut self) {
-        self.workspace.allow_hover();
+        self.workspace_mut().allow_hover();
     }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
                 view::UiModeKind::Jam
             }
             Some(_) => view::UiModeKind::Overlay,
-            None => match self.input.mode() {
+            None => match self.input().mode() {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => view::UiModeKind::Compose,
                 WorkspaceMode::Normal => view::UiModeKind::Normal,
                 WorkspaceMode::Jam => view::UiModeKind::Jam,
@@ -1006,7 +963,7 @@ impl App {
     }
     pub fn show_inspection(&self) -> bool {
         matches!(
-            self.overlays.top(),
+            self.overlays().top(),
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Inspect | OverlayCard::Assets,
                 ..
@@ -1015,7 +972,7 @@ impl App {
     }
     pub fn show_assets(&self) -> bool {
         matches!(
-            self.overlays.top(),
+            self.overlays().top(),
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Assets,
                 ..
@@ -1023,7 +980,7 @@ impl App {
         )
     }
     pub fn in_confirm_mode(&self) -> bool {
-        self.overlays.confirm().is_some()
+        self.overlays().confirm().is_some()
     }
     pub fn is_transport_prefix(&self) -> bool {
         self.radial()
@@ -1050,10 +1007,10 @@ impl App {
     }
     /// Currently held MIDI notes across keyboard Jam + hardware MIDI (for Jam keyboard HUD).
     pub fn held_midi_notes(&self) -> Vec<u8> {
-        self.capture.held_pitches()
+        self.capture().held_pitches()
     }
     fn release_all_notes(&mut self) -> Outcome {
-        self.capture.release_all_notes()
+        self.capture_mut().release_all_notes()
     }
     pub fn deck_focused(&self) -> bool {
         self.layout().focused().is_some_and(|d| d.kind.is_object())
@@ -1084,13 +1041,13 @@ impl App {
         self.bank_visible_nodes(self.bank_ui(), true)
     }
     pub fn node(&self, id: Id) -> Option<&Node> {
-        self.doc.project().node(id)
+        self.doc().project().node(id)
     }
     pub fn rack(&self, id: Id) -> Option<&Rack> {
-        self.doc.project().rack(id)
+        self.doc().project().rack(id)
     }
     pub fn rack_ref(&self, rack: RackRef) -> Option<&Rack> {
-        self.doc.project().rack_ref(rack)
+        self.doc().project().rack_ref(rack)
     }
     pub fn voice_rack(&self, id: Id) -> Option<&Rack> {
         self.rack(id).filter(|r| r.is_voice())
@@ -1099,7 +1056,7 @@ impl App {
         self.rack(id).and_then(|r| r.voice_patch())
     }
     pub fn lane(&self, id: Id) -> Option<&Lane> {
-        self.doc.project().lane(id)
+        self.doc().project().lane(id)
     }
     /// The placement with `id` on any sheet, as it lies on the song, with its lane.
     /// Returns `None` for missing IDs or explicit silence blocks.
@@ -1131,7 +1088,7 @@ impl App {
         offset_steps: i32,
     ) -> Result<Edit> {
         let block = self.block(id).context("Placement missing")?;
-        self.doc
+        self.doc()
             .project()
             .put_block_clock(&block, phase, offset_steps)
             .context("A placement on the song reads the song's clock or restarts · phase is song or restart")
@@ -1143,7 +1100,7 @@ impl App {
         lane: Id,
         placement: Placement,
     ) -> Result<Edit> {
-        self.doc
+        self.doc()
             .project()
             .put_block(home, lane, placement)
             .context("The section this block belongs to is gone")
@@ -1158,16 +1115,16 @@ impl App {
         self.rack_ref(self.selected_rack())
     }
     pub fn resolve_node(&self, id: Id, time: i64) -> Result<NodeValue> {
-        self.doc.project().evaluate_node(id, time)
+        self.doc().project().evaluate_node(id, time)
     }
     pub fn node_period(&self, id: Id) -> usize {
-        self.doc.project().node_period(id).unwrap_or(1) as usize
+        self.doc().project().node_period(id).unwrap_or(1) as usize
     }
     pub fn consumers(&self, id: Id) -> Vec<Consumer> {
-        self.doc.project().consumers(id)
+        self.doc().project().consumers(id)
     }
     pub(crate) fn material_context(&self) -> workspace::MaterialContext<'_> {
-        self.workspace.material_context(self.doc.project())
+        self.workspace().material_context(self.doc().project())
     }
     pub fn current_length(&self) -> usize {
         self.material_context().length()
@@ -1185,7 +1142,7 @@ impl App {
         self.reload_presets();
         let total = self.presets().entries().len();
         let grooves = self.filter_grooves().len();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Reloaded {total} Rack preset{} · {grooves} filter groove{}",
             if total == 1 { "" } else { "s" },
             if grooves == 1 { "" } else { "s" }
@@ -1194,10 +1151,11 @@ impl App {
     }
 
     pub(crate) fn reload_sample_library_from_config(&mut self) {
-        self.assets.rediscover_samples(
-            self.io.as_ref(),
-            self.doc.save_path(),
-            self.preferences.get(),
+        let owners = self.owners();
+        owners.assets.rediscover_samples(
+            owners.io,
+            owners.doc.save_path(),
+            owners.preferences.get(),
         );
         self.sync_loaded_samples();
     }
@@ -1206,7 +1164,7 @@ impl App {
     pub(crate) fn dismiss_transient_modals(&mut self) {
         self.stop_pending_browser_audition();
         self.clear_entry_state();
-        self.overlays.clear();
+        self.overlays_mut().clear();
     }
 
     /// Single authoritative dirty-checked quit flow shared by Action Palette,
@@ -1219,12 +1177,12 @@ impl App {
         };
         self.dismiss_transient_modals();
         out.merge(self.release_held());
-        if let Err(error) = self.session.takes().require_saved_recovery() {
-            self.feedback.show(format!("{error:#}"));
+        if let Err(error) = self.session().takes().require_saved_recovery() {
+            self.set_status(format!("{error:#}"));
         } else if self.dirty() {
             self.open_confirm_overlay(ConfirmAction::Quit);
         } else if let Err(error) = self.finish_take_for_exit() {
-            self.feedback.show(format!("{error:#}"));
+            self.set_status(format!("{error:#}"));
         } else {
             out.quit = true;
         }
@@ -1233,28 +1191,25 @@ impl App {
 
     /// Open a destructive confirmation modal on [`OverlayStack`].
     pub(crate) fn open_confirm_overlay(&mut self, action: ConfirmAction) {
-        self.overlays.open_confirm(action);
+        self.overlays_mut().open_confirm(action);
     }
 
     /// Present a sheet and its opening message together.
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
         match &overlay {
-            ActiveOverlay::Properties(sheet) => self.feedback.show(sheet.mode_name().into()),
-            ActiveOverlay::Search { .. } => self.feedback.show("Filter material".into()),
+            ActiveOverlay::Properties(sheet) => self.set_status(sheet.mode_name()),
+            ActiveOverlay::Search { .. } => self.set_status("Filter material"),
             _ => {}
         }
-        self.overlays.open_sheet(overlay);
+        self.overlays_mut().open_sheet(overlay);
     }
 
     pub(crate) fn open_card_overlay(&mut self, kind: OverlayCard, scroll: usize) {
-        self.feedback.show(
-            match kind {
-                OverlayCard::Help => "Help",
-                OverlayCard::Inspect => "Material dependencies",
-                OverlayCard::Assets => "Sample readiness",
-            }
-            .into(),
-        );
+        self.set_status(match kind {
+            OverlayCard::Help => "Help",
+            OverlayCard::Inspect => "Material dependencies",
+            OverlayCard::Assets => "Sample readiness",
+        });
         self.open_sheet_overlay(ActiveOverlay::Card { kind, scroll });
     }
 

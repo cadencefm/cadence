@@ -94,7 +94,11 @@ impl LensHover {
         app.focus_tile(self.source.tile);
         match (self.source.subject, self.item) {
             (Subject::Mixer(_), HoverItem::Mixer { rack, slot }) => {
-                if !app.workspace.select_mixer_strip(app.doc.project(), rack) {
+                let owners = app.owners();
+                if !owners
+                    .workspace
+                    .select_mixer_strip(owners.doc.project(), rack)
+                {
                     return None;
                 }
                 if let Some(slot) = slot {
@@ -102,8 +106,9 @@ impl LensHover {
                 }
             }
             (Subject::Graph { mode, .. }, HoverItem::GraphNode { col, row }) => {
-                app.workspace.pick_graph_node(
-                    app.doc.project(),
+                let owners = app.owners();
+                owners.workspace.pick_graph_node(
+                    owners.doc.project(),
                     tile,
                     mode,
                     col,
@@ -131,7 +136,7 @@ impl LensHover {
                 HoverItem::SampleSlice(index),
             ) => app.seek_sample_slice((rack, zone, module), index),
             (Subject::Sample { .. }, HoverItem::SampleToolbar(index)) => {
-                app.workspace.select_sample_field(index)?;
+                app.workspace_mut().select_sample_field(index)?;
             }
             _ => return None,
         }
@@ -167,14 +172,14 @@ impl FrameView {
 impl LensSource {
     pub(crate) fn project(app: &App, tile: TileId, view: &DeckView) -> Option<Self> {
         let subject = match view {
-            DeckView::Mixer(_) => Subject::Mixer(app.doc.generation()),
+            DeckView::Mixer(_) => Subject::Mixer(app.doc().generation()),
             DeckView::Graph(_) | DeckView::Composition(_) => Subject::Graph {
                 mode: if matches!(view, DeckView::Graph(_)) {
                     GraphMode::Signal
                 } else {
                     GraphMode::Composition
                 },
-                document: app.doc.generation(),
+                document: app.doc().generation(),
             },
             DeckView::Rack(view) => {
                 let RackLensVisualView::Voice(voice) = &view.visual else {
@@ -186,7 +191,7 @@ impl LensSource {
                     rack,
                     zone,
                     tab: voice.active_tab,
-                    identity: app.doc.zone_identity(rack, zone)?,
+                    identity: app.doc().zone_identity(rack, zone)?,
                 }
             }
             DeckView::Sample(view) => {
@@ -225,7 +230,7 @@ impl LensSource {
         tile: TileId,
         (rack, zone, module): (Id, u16, u16),
     ) -> Option<Self> {
-        let identity = app.doc.zone_identity(rack, zone)?;
+        let identity = app.doc().zone_identity(rack, zone)?;
         let buffer = app
             .loaded_sample_for(rack, zone, module)
             .map(|sample| Buffer(Arc::downgrade(&sample)));
@@ -260,13 +265,13 @@ impl LensSource {
         let tile = Some(self.tile);
         match &self.subject {
             Subject::Mixer(document) => {
-                app.doc.generation() == *document
-                    && app.workspace.lens_at(DeckKind::Mixer, tile).is_some()
+                app.doc().generation() == *document
+                    && app.workspace().lens_at(DeckKind::Mixer, tile).is_some()
             }
             Subject::Graph { mode, document } => {
-                app.doc.generation() == *document
+                app.doc().generation() == *document
                     && app
-                        .workspace
+                        .workspace()
                         .lens_at(DeckKind::Graph, tile)
                         .is_some_and(|deck| deck.state.graph.mode() == *mode)
             }
@@ -276,9 +281,9 @@ impl LensSource {
                 tab,
                 identity,
             } => {
-                app.doc.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                app.doc().zone_identity(*rack, *zone).as_ref() == Some(identity)
                     && app
-                        .workspace
+                        .workspace()
                         .lens_at(DeckKind::Rack, tile)
                         .is_some_and(|deck| {
                             deck.target == crate::layout::Target::Rack(RackRef::Rack(*rack))
@@ -293,7 +298,7 @@ impl LensSource {
                 identity,
                 buffer,
             } => {
-                app.doc.zone_identity(*rack, *zone).as_ref() == Some(identity)
+                app.doc().zone_identity(*rack, *zone).as_ref() == Some(identity)
                     && app.sample_target_at(tile) == Some((*rack, *zone, *module))
                     && app
                         .loaded_sample_for(*rack, *zone, *module)
