@@ -10,7 +10,7 @@ pub(crate) enum ConfirmAction {
     Quit,
     Project(ProjectRequest),
     LoadTake { path: PathBuf, generation: u64 },
-    Delete { removal: Removal, question: String },
+    Delete(Removal),
     DiscardTake { generation: u64 },
     ClearMidiMappings,
     SwitchMidiProfile(String),
@@ -150,8 +150,10 @@ impl App {
             ConfirmAction::LoadTake { .. } => {
                 plain("Load Take", "LOAD TAKE", "Load the selected take?".into())
             }
-            ConfirmAction::Delete { removal, question } => {
-                plain("Delete", removal.title(), question.clone())
+            ConfirmAction::Delete(removal) => {
+                let question = removal.question(self.doc().project());
+                let question = question.unwrap_or_else(|error| error.to_string());
+                plain("Delete", removal.title(), question)
             }
             ConfirmAction::DiscardTake { .. } => plain(
                 "Discard Take",
@@ -246,7 +248,7 @@ impl App {
                 self.overlays_mut().take_file_hub();
                 Ok(out)
             }
-            ConfirmAction::Delete { removal, .. } => self.remove(removal),
+            ConfirmAction::Delete(removal) => self.remove(removal),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
