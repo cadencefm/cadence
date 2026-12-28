@@ -13,6 +13,15 @@ pub(crate) enum GraphPick {
     Open,
 }
 
+/// What a graph shows when its cursor moves to another cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GraphView {
+    /// The pointer is on the graph, so everything stays where it is drawn.
+    Still,
+    /// The cell comes into view.
+    Centered,
+}
+
 /// Whole-column anchors sharing an edge and actual row capacity of a rendered graph.
 /// The controller receives logical limits, independent of pixel geometry and scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +96,7 @@ impl GraphViewport {
         })
     }
 
-    pub(crate) fn center(&mut self) {
+    pub(crate) fn recenter(&mut self) {
         self.column = None;
         self.row = None;
         self.center = None;
@@ -113,8 +122,10 @@ impl GraphViewport {
                 state::GRAPH_V_ZOOM_MAX,
             ),
         };
-        *scale = state::scaled_zoom(*scale, factor, min, max);
-        *scale
+        let scaled = state::scaled_zoom(*scale, factor, min, max);
+        *scale = scaled;
+        self.center = None;
+        scaled
     }
 
     pub(crate) fn pan(
@@ -168,7 +179,7 @@ impl GraphPage {
     pub(super) fn retarget(mut self) -> Self {
         self.col = 0;
         self.row = 0;
-        self.viewport.center();
+        self.viewport.recenter();
         self
     }
 
@@ -176,19 +187,44 @@ impl GraphPage {
         self.viewport
     }
 
+    /// The view when the graph draws `shown` as its cursor. A graph that follows a choice made
+    /// elsewhere centers on that choice.
+    pub fn viewport_showing(&self, shown: (usize, usize)) -> GraphViewport {
+        GraphViewport {
+            center: self.viewport.center.filter(|_| shown == self.position()),
+            ..self.viewport
+        }
+    }
+
+    /// Take over the cell this graph drew while it followed a choice made elsewhere. The
+    /// picture stays as it was.
+    fn keep_followed(&mut self, shown: (usize, usize)) {
+        self.viewport = self.viewport_showing(shown);
+        (self.col, self.row) = shown;
+    }
+
     pub fn position(&self) -> (usize, usize) {
         (self.col, self.row)
     }
 
-    pub(super) fn reveal(&mut self, col: usize, row: usize) {
-        if self.col != col {
-            self.viewport.column = None;
+    /// Move the cursor to a cell.
+    pub(super) fn go_to(&mut self, (col, row): (usize, usize), view: GraphView) {
+        if self.position() == (col, row) {
+            return;
         }
-        if self.row != row {
-            self.viewport.row = None;
-        }
-        if self.position() != (col, row) {
-            self.viewport.center = None;
+        match view {
+            GraphView::Still => {
+                self.viewport.center.get_or_insert((self.col, self.row));
+            }
+            GraphView::Centered => {
+                if self.col != col {
+                    self.viewport.column = None;
+                }
+                if self.row != row {
+                    self.viewport.row = None;
+                }
+                self.viewport.center = None;
+            }
         }
         self.col = col;
         self.row = row;
@@ -226,16 +262,7 @@ impl GraphPage {
 
     fn edge(&mut self, lengths: &[usize], end: bool) {
         let (col, last) = self.visible_column(lengths.len(), |i| lengths[i]);
-        self.reveal(col, if end { last } else { 0 });
-    }
-
-    /// Move the cursor to a cell the pointer is on, without moving the view.
-    pub(super) fn point(&mut self, col: usize, row: usize) {
-        if self.position() != (col, row) {
-            self.viewport.center.get_or_insert((self.col, self.row));
-        }
-        self.col = col;
-        self.row = row;
+        self.go_to((col, if end { last } else { 0 }), GraphView::Centered);
     }
 
     pub(super) fn pan(
@@ -345,11 +372,11 @@ impl Workspace {
         let Some(graph) = self.graph_for_gesture(Some(tile)) else {
             return;
         };
-        if let Some((col, row)) = signal {
-            graph.signal.reveal(col, row);
+        if let Some(shown) = signal {
+            graph.signal.keep_followed(shown);
         }
-        if let Some((col, row)) = composition {
-            graph.composition.reveal(col, row);
+        if let Some(shown) = composition {
+            graph.composition.keep_followed(shown);
         }
     }
 
@@ -358,8 +385,9 @@ impl Workspace {
         project: &Project,
         target: CompositionTarget,
     ) {
-        if let Some((col, row)) = GraphPage::locate(&CompositionTarget::columns(project), target) {
-            self.active_graph_mut().composition.reveal(col, row);
+        if let Some(cell) = GraphPage::locate(&CompositionTarget::columns(project), target) {
+            let graph = self.active_graph_mut();
+            graph.composition.go_to(cell, GraphView::Centered);
         }
     }
 
@@ -376,7 +404,7 @@ impl Workspace {
             return false;
         }
         graph.mode = GraphMode::Signal;
-        graph.signal.point(col, row);
+        graph.signal.go_to((col, row), GraphView::Still);
         true
     }
 
@@ -396,10 +424,10 @@ impl Workspace {
         let target = mode.target(project, col, row)?;
         graph.mode = mode;
         match pick {
-            GraphPick::Open => graph.current_mut().reveal(col, row),
-            GraphPick::Point => graph.current_mut().point(col, row),
+            GraphPick::Open => graph.current_mut().go_to((col, row), GraphView::Centered),
+            GraphPick::Point => graph.current_mut().go_to((col, row), GraphView::Still),
             GraphPick::Select => {
-                graph.current_mut().point(col, row);
+                graph.current_mut().go_to((col, row), GraphView::Still);
                 match target {
                     GraphTarget::Node(id) => self.select_node(Some(id)),
                     GraphTarget::Lane(id) => {

@@ -961,7 +961,7 @@ impl App {
         });
 
         GraphDeckView {
-            viewport: page.viewport(),
+            viewport: page.viewport_showing((sel_col, sel_row)),
             columns,
             edges,
             selected_col: sel_col,
