@@ -195,7 +195,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     record_selected(&app, &mut seen_tags);
 
-    // 5. SeededValues Normalized (`Ctrl+N -> s`) + in-place `r` edit (starts on ValueUnit!)
+    // 5. SeededValues Normalized (`Ctrl+N -> s`) + in-place `e` edit (starts on ValueUnit!)
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::text("sSeedNorm"),
@@ -252,7 +252,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 6. SeededValues Degrees (`Ctrl+N -> g`) + in-place `r` edit (starts on ValueUnit!)
+    // 6. SeededValues Degrees (`Ctrl+N -> g`) + in-place `e` edit (starts on ValueUnit!)
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::text("gSeedDeg"),
@@ -294,7 +294,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 7. Euclidean (`Ctrl+N -> e`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
+    // 7. Euclidean (`Ctrl+N -> e`) + in-place `e` edit (starts on Period -> Pulses -> Rotation!)
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::text("eEuclid5"),
@@ -331,7 +331,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     // Select BaseNotes before deriving so note-source pickers preselect it cleanly.
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
 
-    // 8. Follow (`Shift+D` -> 'l') + in-place `r` (starts on Operation!)
+    // 8. Follow (`Shift+D` -> 'l') + in-place `e` (starts on Operation!)
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerFollow"),
@@ -352,7 +352,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["e", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 9. Mask (`Shift+D` -> 'm') + in-place `r`
+    // 9. Mask (`Shift+D` -> 'm') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -374,7 +374,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["e", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 10. Transpose (`Shift+D` -> 't') + in-place `r`
+    // 10. Transpose (`Shift+D` -> 't') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -404,7 +404,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 11. Velocity (`Shift+D` -> 'y') + in-place `r`
+    // 11. Velocity (`Shift+D` -> 'y') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -440,7 +440,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (scale - 0.65).abs() < 1e-3
     ));
 
-    // 12. Control (`Shift+D` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `r`
+    // 12. Control (`Shift+D` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -481,7 +481,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if target == "resonance"
     ));
 
-    // 13. NotesFromValues (`Shift+D` -> 'f') + in-place `r`
+    // 13. NotesFromValues (`Shift+D` -> 'f') + in-place `e`
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
         cadence_app::KeyStep::text("DerFromVal"),
@@ -538,7 +538,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 14. TimeScale (`Shift+D` -> 'x') + in-place `r`
+    // 14. TimeScale (`Shift+D` -> 'x') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -570,7 +570,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 15. Swing (`Shift+D` -> 'w', amount 0..=45%) + in-place `r`
+    // 15. Swing (`Shift+D` -> 'w', amount 0..=45%) + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -602,7 +602,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (amount - 0.18).abs() < 1e-3
     ));
 
-    // 16. Ratchet (`Shift+D` -> 'r') + in-place `r`
+    // 16. Ratchet (`Shift+D` -> 'r') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -632,7 +632,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 17. Shift (`Shift+D` -> 'h') + in-place `r`
+    // 17. Shift (`Shift+D` -> 'h') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -663,7 +663,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 18. Reverse (`Shift+D` -> 'v') + in-place `r`
+    // 18. Reverse (`Shift+D` -> 'v') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -684,7 +684,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["e", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 19. Chance (`Shift+D` -> 'c') + in-place `r`
+    // 19. Chance (`Shift+D` -> 'c') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -721,7 +721,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (probability - 0.85).abs() < 1e-3
     ));
 
-    // 20. Every (`Shift+D` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
+    // 20. Every (`Shift+D` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -754,7 +754,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 21. Arp (`Shift+D` -> 'p', ArpMode: u/d/p/r) + in-place `r`
+    // 21. Arp (`Shift+D` -> 'p', ArpMode: u/d/p/r) + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -791,7 +791,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 22. RangeFold (`Shift+D` -> 'o') + in-place `r`
+    // 22. RangeFold (`Shift+D` -> 'o') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -831,7 +831,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 23. Concat (`Shift+D` -> 'n') + in-place `r` appending a 3rd node via ExtraNodes picker!
+    // 23. Concat (`Shift+D` -> 'n') + in-place `e` appending a 3rd node via ExtraNodes picker!
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -875,7 +875,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 2
     ));
 
-    // 24. Stack (`Shift+D` -> 's') + in-place `r`
+    // 24. Stack (`Shift+D` -> 's') + in-place `e`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),
@@ -902,7 +902,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         .unwrap();
     assert!(!app.is_authoring());
 
-    // 25. Shape (`Ctrl+N -> a` via Create menu -> 'g') + in-place `r` adding optional Gate!
+    // 25. Shape (`Ctrl+N -> a` via Create menu -> 'g') + in-place `e` adding optional Gate!
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
@@ -944,7 +944,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 2
     ));
 
-    // 26. Variation (`Shift+D` -> 'a') + in-place `r` (starts on Operation -> Notes, matching Apply)
+    // 26. Variation (`Shift+D` -> 'a') + in-place `e` (starts on Operation -> Notes, matching Apply)
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("D"),

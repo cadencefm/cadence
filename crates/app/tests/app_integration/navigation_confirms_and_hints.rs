@@ -649,7 +649,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(app.hints().iter().any(|(k, _)| k == "Bksp"));
     app.press_keys(["Esc"]).unwrap();
 
-    // 7. `?` Help documents left-hand rename (`R rename/props`) cleanly.
+    // 7. `?` Help documents left-hand rename (`R rename`) cleanly.
     app.press_keys(["?"]).unwrap();
     let Some(OverlayView::Help(help)) = app.frame_view(&AudioSnapshot::default(), "").overlay
     else {
@@ -658,7 +658,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(help
         .entries
         .iter()
-        .any(|e| e.category == "LEFT-HAND CLUSTER" && e.keys.contains("R rename/props")));
+        .any(|e| e.category == "LEFT-HAND CLUSTER" && e.keys.contains("R rename ")));
 }
 
 #[test]

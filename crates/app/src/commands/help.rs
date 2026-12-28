@@ -131,7 +131,7 @@ impl ShortcutIndex {
                 "Left-Click/Drag/Double-Click · Shift+Drag 10× fine · Alt+Click reset · Alt+Drag dup · Middle-Drag pan · Middle-Click · Right-Hold ray · Wheel · Shift+Wheel · Cmd/Ctrl+Wheel · Alt+Wheel · Pinch".into(),
                 "Left-Click selects or re-anchors an open radial. (dx - dy) Left-Drag turns knobs and faders. Middle-Click toggles Phrase Bloom or the Target Pie. Shift+Wheel scrolls horizontally. Pinch zooms in time. Alt+Pinch zooms vertically."),
             row(Navigate, "LEFT-HAND CLUSTER",
-                format!("{mute} mute/byp · {solo} solo · {} exact · {reset} reset · {rename} rename/props · {audition} audition · {duplicate} dup/fork · {fit} fit · {delete} del · {clear} del container · {create} compose/add · {play} · {play_from}",
+                format!("{mute} mute/byp · {solo} solo · {} exact · {reset} reset · {rename} rename · {audition} audition · {duplicate} dup/fork · {fit} fit · {delete} del · {clear} del container · {create} compose/add · {play} · {play_from}",
                     self.keys(N::ExactValueEntry).collect::<Vec<_>>().join("/")),
                 "Point at a control or object before pressing a key. Away from a target, these actions use the active lens selection."),
             row(Navigate, "CUA SHORTCUTS", standard,
