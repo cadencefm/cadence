@@ -748,13 +748,13 @@ impl App {
         let owners = self.owners();
         owners.session.save_take(owners.io, path)
     }
-    /// The song as it sounds, including a preset or groove being tried out in a browser.
+    /// The song on screen, including a preset or groove being tried out in a browser.
     /// Changes go through actions and commands.
     pub fn project(&self) -> &Project {
         self.doc().project()
     }
 
-    /// The song without a sound being tried out. Anything written to disk comes from here.
+    /// The song without a sound being tried out. Saving, bundling and recovery keep this one.
     pub fn committed_project(&self) -> &Project {
         self.overlays()
             .preview_document(self.doc())
