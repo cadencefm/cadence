@@ -103,7 +103,7 @@ The scope controls appear when the selected placement and stage support them.
 | **Visit** | Uses of the stage during this one instance of the section |
 | **Local** | Step exceptions on the selected placement |
 
-Local changes only the placement’s steps. Choose Source, Section or Visit before changing stage properties, bypass or side inputs. A local step exception on a shared section placement can recur with the section. Choose **Visit** when the distinction is *which pass* of the section you hear. **Pin** in a tile header keeps the editor pointed at its subject. A monitor pin keeps a preview visible. Neither changes edit scope.
+Local changes only the placement’s steps. Choose Source, Section or Visit before changing stage properties, bypass or side inputs, or before recording notes from a MIDI keyboard. A local step exception on a shared section placement can recur with the section. Choose **Visit** when the distinction is *which pass* of the section you hear. **Pin** in a tile header keeps the editor pointed at its subject. A monitor pin keeps a preview visible. Neither changes edit scope.
 
 **Try a change in the second Build.** Select **Arp 32nd Lift** at bar 41 in Afterglow. Choose **Visit** and adjust the velocity stage. Compare the result with the first Build at bar 17 and the next Drop at bar 49, which also uses Arp 32nd Lift. Editing **Chord Cell** for this visit can change the pad as well, because both branches use that source. Use **Reset** on an overridden stage to inherit the underlying version again. **Fork Visit** and **Fork Sec** make an explicit copy in the selected scope. Check the scope and visit label before changing shared material.
 

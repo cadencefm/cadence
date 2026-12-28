@@ -257,17 +257,12 @@ impl App {
         Ok((out, short_name, val_str))
     }
 
-    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
-    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
-    pub(super) fn record_midi_note(
-        &mut self,
-        midi: u8,
-        vel: Velocity,
-    ) -> Result<(Outcome, String)> {
+    /// The phrase a played key records into: the focused Material Rack's, or the selected lane's.
+    fn midi_record_target(&self) -> Result<Id> {
         let is_recordable_notes =
             |body: &NodeBody| matches!(body, NodeBody::Notes { .. } | NodeBody::Variation { .. });
 
-        let node_id = if self.pattern_canvas_focused() {
+        if self.pattern_canvas_focused() {
             let id = self
                 .selected_node()
                 .context("Select a literal Notes or Variation node for MIDI recording")?;
@@ -278,7 +273,7 @@ impl App {
                 node.display_name(),
                 kind_label(&node.body)
             );
-            id
+            Ok(id)
         } else {
             self.selected_node()
                 .filter(|&id| self.node(id).is_some_and(|n| is_recordable_notes(&n.body)))
@@ -304,9 +299,22 @@ impl App {
                     }
                     None
                 })
-                .context("Select a literal Notes or Variation node for MIDI recording")?
-        };
+                .context("Select a literal Notes or Variation node for MIDI recording")
+        }
+    }
 
+    /// Record a live MIDI NoteOn into the active literal `Notes` or `Variation` node
+    /// (step-entry when stopped, quantized live recording with polyphonic chord stacking when playing).
+    pub(super) fn record_midi_note(
+        &mut self,
+        midi: u8,
+        vel: Velocity,
+    ) -> Result<(Outcome, String)> {
+        ensure!(
+            self.workspace().phrase_scope().local_placement().is_none(),
+            "Choose Source, Section or Visit to record notes"
+        );
+        let node_id = self.midi_record_target()?;
         let is_variation = match &self.node(node_id).context("Node missing")?.body {
             NodeBody::Notes { .. } => false,
             NodeBody::Variation { .. } => true,
@@ -384,7 +392,15 @@ impl App {
                 events: step_events,
             }
         };
-        let mut out = self.commit_edit(edit)?;
+        let mut out = self.commit_material_edit(edit)?;
+        // The first key can give a section or visit its own copy. The rest of the chord joins it.
+        let recorded_step = match recorded_step {
+            Some(step) => Some(MidiRecordingStep {
+                node: self.midi_record_target()?,
+                ..step
+            }),
+            None => None,
+        };
         self.capture_mut().record_midi_step(recorded_step);
         self.set_status(label.clone());
         out.midi_feedback.push(MidiFeedback::Display {

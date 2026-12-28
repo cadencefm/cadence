@@ -1460,7 +1460,7 @@ impl App {
             "Quantized {changed} note{} ({kind_lbl})",
             if changed == 1 { "" } else { "s" }
         );
-        let out = self.commit(
+        let out = self.commit_material(
             vec![Edit::PutNode {
                 node: Node {
                     id: node.id,

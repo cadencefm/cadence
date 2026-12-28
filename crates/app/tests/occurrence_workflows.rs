@@ -13,7 +13,7 @@ use cadence_core::{
     music::{ChordTone, NoteEvent, Pitch},
     params::ValueMode,
     rack::RackPatch,
-    runtime::AudioSnapshot,
+    runtime::{AudioSnapshot, MidiMessage},
 };
 fn shared_chord_two_visit_project() -> Project {
     let mut p = Project::empty();
@@ -652,6 +652,96 @@ fn upstream_note_edit_reaches_only_the_selected_visit_and_survives_reset() {
     .unwrap();
     assert_eq!(velocities(&app), baseline);
     assert_eq!(material_rack(&app).uses_count, 4);
+}
+
+/// Select the shared phrase in the second visit's Material Rack and edit that visit alone.
+fn edit_second_visit(app: &mut App) {
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: Some(0),
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+}
+
+#[test]
+fn quantizing_a_visit_leaves_the_shared_phrase_alone() {
+    let mut project = shared_chord_two_visit_project();
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+        unreachable!()
+    };
+    events[0].gate = NoteGate::new(1.3).unwrap();
+    let mut app = App::new_in_memory(project, "build.json".into()).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+        WorkspacePreset::Compose,
+    ))
+    .unwrap();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.press_keys(["q", "s", "q", "q"]).unwrap();
+    assert_eq!(app.node(1), Some(&shared));
+    let NodeBody::Notes { events, .. } =
+        &app.node(material_rack(&app).focused_stage_id).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(events[0].gate, NoteGate::new(1.5).unwrap());
+}
+
+#[test]
+fn a_recorded_key_lands_in_the_visit_being_edited() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.toggle_midi_record();
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note: 67,
+        velocity: 100,
+    })
+    .unwrap();
+    assert_eq!(app.node(1), Some(&shared));
+    let visit = material_rack(&app).focused_stage_id;
+    assert_ne!(visit, 1);
+    assert_ne!(app.node(visit).unwrap().body, shared.body);
+}
+
+#[test]
+fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    for note in [60, 64, 67] {
+        app.handle_midi(MidiMessage::NoteOn {
+            channel: 0,
+            note,
+            velocity: 100,
+        })
+        .unwrap();
+    }
+    assert_eq!(app.node(1), Some(&shared));
+    let NodeBody::Notes { events, .. } =
+        &app.node(material_rack(&app).focused_stage_id).unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].chord.len(), 2);
 }
 
 #[test]
