@@ -310,7 +310,8 @@ impl MaterialEditScope {
         let mut current = id;
         for _ in 0..cadence_core::material::MAX_DEPTH {
             let Some(&(source, _)) = bindings.clone().find(|&&(source, replacement)| {
-                replacement == current && (is_effective_for(source) || is_only_a_copy(project, id))
+                replacement == current
+                    && (is_effective_for(source) || is_only_a_copy(project, current))
             }) else {
                 break;
             };
@@ -1810,6 +1811,42 @@ mod tests {
             scope.authored_stage_id(&project, section_copy),
             section_copy
         );
+    }
+
+    #[test]
+    fn a_stage_under_one_added_for_a_visit_keeps_its_own_identity() {
+        use cadence_core::material::{Node, NodeBody, Project, TransformOp};
+        let mut project = Project::demo();
+        let stage = project
+            .node(project.lanes[0].placements[0].node)
+            .unwrap()
+            .clone();
+        let [section_copy, visit_copy, added] = [9001, 9002, 9003];
+        for id in [section_copy, visit_copy] {
+            project.nodes.push(Node {
+                id,
+                ..stage.clone()
+            });
+        }
+        project.nodes.push(Node {
+            id: added,
+            body: NodeBody::Apply {
+                op: TransformOp::Reverse,
+                bypassed: false,
+                main: section_copy,
+                side: vec![],
+            },
+            ..stage.clone()
+        });
+        let (visit, section) = (project.instances[0].id, project.instances[0].section);
+        let owner = project.sections.iter_mut().find(|s| s.id == section);
+        owner.unwrap().node_overrides.push((stage.id, section_copy));
+        let own = &mut project.instances[0].node_overrides;
+        own.extend([(stage.id, added), (section_copy, visit_copy)]);
+
+        let scope = MaterialEditScope::ThisVisit(visit);
+        assert_eq!(scope.authored_stage_id(&project, visit_copy), section_copy);
+        assert_eq!(scope.authored_stage_id(&project, added), stage.id);
     }
 
     #[test]
