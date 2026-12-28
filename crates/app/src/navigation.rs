@@ -773,17 +773,25 @@ impl App {
             .track_rack(self.project(), || self.focused_graph_entity())
     }
 
-    /// The rack that plays `node`: for the phrase open in a Material Rack, where that rack
-    /// inspects it.
+    /// The rack that plays `node`. A Material Rack answers for the phrase it has open and every
+    /// stage that feeds it, since the same stage can feed other lanes too.
     pub(crate) fn rack_that_plays(&self, node: Id) -> Option<Id> {
-        let workspace = self.workspace();
-        let open = self.pattern_canvas_focused() && self.selected_node() == Some(node);
-        let (scope, material) = if open {
-            (workspace.pattern_scope(), Some(workspace.material_state()))
-        } else {
-            (EditScope::Definition, None)
-        };
-        workspace.rack_that_plays(self.project(), node, scope, material)
+        let (workspace, project) = (self.workspace(), self.project());
+        let pointed = self.hover_context();
+        let tile = pointed.entity.and(pointed.tile);
+        let tile = tile.unwrap_or(self.layout().focus());
+        let material = self
+            .layout()
+            .deck(tile)
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .filter(|deck| {
+                deck.target == crate::layout::Target::Node(node)
+                    || deck.state.material.shows(project, node)
+            })
+            .map(|deck| &deck.state.material);
+        let local = material.and_then(|material| material.edit_scope.local_placement());
+        let scope = local.map_or(EditScope::Definition, EditScope::Placement);
+        workspace.rack_that_plays(project, node, scope, material)
     }
 
     pub(crate) fn node_rack_id(&self, node: Id, scope: EditScope) -> Option<Id> {

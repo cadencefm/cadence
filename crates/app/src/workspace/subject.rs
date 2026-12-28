@@ -5,7 +5,7 @@ use crate::editing::{step_voices_sorted_in_key, StepVoiceInfo};
 use crate::{view::GraphTarget, BankPane, RackRef};
 use crate::{Edit, EditScope, NodeBody, NodeType, NodeValue, NoteEvent, Project, StepCondition};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::material::{Block, Id, Lane};
+use cadence_core::material::{Block, Id, Lane, NodeOverrideScope};
 
 #[derive(Clone, Copy)]
 pub(crate) struct MaterialContext<'a> {
@@ -161,7 +161,28 @@ impl Workspace {
                 .min_by_key(|lane| Some(lane.rack) != selected)
                 .map(|lane| lane.rack)
         }
-        preferred(project, selected, reads).or_else(|| preferred(project, selected, derives))
+        // A copy plays where its section or visit puts it in place of the original.
+        let uses = |copies: &[(Id, Id)]| {
+            let mut copies = copies.iter();
+            copies.any(|&(_, copy)| project.contains_material(copy, node, None))
+        };
+        let sections = project.sections.iter().filter(|s| uses(&s.node_overrides));
+        let visits = project.instances.iter();
+        let visits = visits.filter(|visit| uses(&visit.node_overrides));
+        let scopes: Vec<_> = sections
+            .map(|section| NodeOverrideScope::Section(section.id))
+            .chain(visits.map(|visit| NodeOverrideScope::Instance(visit.id)))
+            .collect();
+        let copied = |lane: &Lane| {
+            let mut nodes = project.lane_nodes(lane);
+            nodes.any(|played| {
+                let mut scopes = scopes.iter();
+                scopes.any(|&scope| project.contains_material(played, node, Some(scope)))
+            })
+        };
+        preferred(project, selected, reads)
+            .or_else(|| preferred(project, selected, derives))
+            .or_else(|| preferred(project, selected, copied))
     }
 
     pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {
