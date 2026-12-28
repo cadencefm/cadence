@@ -40,7 +40,7 @@ Cadence is structured as **six orthogonal systems** with strict one-way dependen
 
 ```mermaid
 flowchart TD
-    S1["1. Authored Song Domain\nPure algebraic Project · Unified Rack-as-Channel\nEntityRef · ParamRef & ParamSpec · Atomic Edit batches"]
+    S1["1. Authored Song Domain\nPure algebraic Project · Unified Rack-as-Channel\nEntityRef · ParamRef & ParamSpec · Atomic EditTx"]
     S2["2. Evaluation, Compilation & RT Audio\nStateless Evaluator · ScoreWindow · Pure DSP\nLock-free Sub-block Engine · PDC · 32-bit Float"]
     S3["3. Live Performance, Audition & Capture\nSingle-Clock Transport · Overrides & Staging\nUnified Audition · Armed Takes · MIDI & Audio Capture"]
     S4["4. Workspace, Lenses & Interaction\nSelf-Contained Lenses · Focus/Hover Context\nComposable OverlayStack · Pure Commands & PointerOps"]
@@ -163,7 +163,7 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | Sub-Controller | Exclusive Ownership |
 | :--- | :--- |
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
-| **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (music from the Score or a sound on its own), and armed `TakeSession`. |
+| **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
 | **`CaptureSession`** | MIDI connection state per direction, held notes and their original destinations across Jam keys and MIDI channels, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, tile-local selection, measured viewport capacity, hover lifetime, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
@@ -251,10 +251,10 @@ A step query borrows the song and the musical context of the addressed Lens. Cop
 The header has two stable rows. Navigation history occupies a fixed region of the footer. Direct lens keys keep their meaning independently of the workspace presets. The detailed interaction rules live in [Lenses and interaction](docs/spec/lenses-and-interaction.md) and [Design system](docs/spec/design-system.md). Active audio metadata comes from the running device and snapshot. Only the engine reports stateful modulator signals, callback load and overruns. A stopped score preview can predict a deterministic curve without claiming a measured value.
 
 ### 3.3 Composable `OverlayStack` Primitives (Zero Bespoke Modal Loops)
-Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, a compact single-line name entry). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
+Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, compact single-line `InlineRename`). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
 
 1. **`FilterPicker<T>`:** Searchable filter list with category tabs, keyboard + wheel/pointer scroll, and optional revision-guarded **`PreviewSession`** (transactional live audio preview with guaranteed zero-trace rollback on cancel, rejecting stale rollback if revision diverged). Powers Action Palette, Preset Browser, Groove Browser, Sample Browser, Entity/Param Pickers, and File Hub browsing.
-2. **`PropertySheet` / `ValueInput`:** Driven directly by `ParamSpec` / typed field descriptors (scalar, toggle, choice, entity reference, validated text) — sharing the exact same parsing, validation, and formatting rules as inline controls. Powers Song Properties, Settings, inline exact value/rename entry, and compact configuration sheets (e.g., Export/Bounce/Record).
+2. **`PropertySheet` / `InlineEntry`:** Driven directly by `ParamSpec` / typed field descriptors (scalar, toggle, choice, entity reference, validated text) — sharing the exact same parsing, validation, and formatting rules as inline controls. Powers Song Properties, Settings, inline exact value/rename entry, and compact configuration sheets (e.g., Export/Bounce/Record).
 3. **`OverlayCard` / `Confirm`:** Lightweight non-scrolling cards (`Confirm` with target-aware save/discard actions — distinguishing project saves from take saves — `Help`, `Inspect`, and `Radial` marking menus).
 
 ### 3.4 Complete `Theme` Token Surface & Shared Scene Primitives (`cadence-gui`)

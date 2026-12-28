@@ -189,7 +189,7 @@ Mute and solo belong to a part, so `W` and `S` on a placement act on its lane. A
 | **Paint & resize Note** | **Click-drag** empty Piano Roll paints a step-quantized note; **dragging the right-edge gate dot** snaps gate to grid increments (`0.25` / `0.5` / `1.0` step); hold `Alt` (or `Shift` `0.1×` fine) for free continuous gate. | `Q` Note Pie → `Gate` sculpt / `=` exact |
 | **Resize selected notes** | Dragging a selected gate edge or velocity stem applies one common delta to the selected voices. Clamp that delta to the intersection of all allowed ranges. Keep the selection and commit the gesture as one undo entry. | An unselected handle edits its own voice. |
 | **Quantize Notes** | **`Q` / `Right-Click`** in `Notes` editor → **`Quantize`** (`Snap Start`, `Snap Gate`, `Quantize Both`) on hovered note, marquee selection, or whole stage. | Action Palette `Quantize` |
-| **Rename or edit an object** | Press **`R`** (or the radial's `Rename` or `Edit Section`) → a single-line name entry with the text selected (`Enter` commits, `Esc` cancels). See [what a verb acts on](#what-a-verb-acts-on). | Action Palette |
+| **Rename any entity** | Press **`R`** (or radial `Rename`) → single-line `InlineRename` popover with select-all highlight (`Enter` commits, `Esc` cancels). See [what a verb acts on](#what-a-verb-acts-on). | Action Palette |
 | **Patch / Bind Control** | Drag from any output port to an input port in `Patchbay`, or cross-tile from a Macro, `Values` material, or Sound Rack `LFO`/`Env` onto any target dial/fader → atomic link/cable commit. | `Q` / `Right-Click` any control → `Bind` sub-ring |
 
 ---
@@ -213,9 +213,9 @@ Toggled via the `Notes` stage toolbar **`[Bloom]`** pill or `Middle-Click` on ed
 
 All overlays live on one ordered **`OverlayStack`** (depth `1..=3`) composed from **three reusable primitives** — never separate per-modal input/scroll engines or giant flattened creation wizards:
 
-1. **Tier 1 — Transient Pointer & Micro-Popovers (`OverlayCard` / `ValueInput`):**
+1. **Tier 1 — Transient Pointer & Micro-Popovers (`OverlayCard` / `InlineEntry`):**
    - **`Radial`** (marking & sculpt pie)
-   - **`ValueInput`** (exact values and `Rename`, a single-line entry backed directly by `ParamSpec::parse` / `EntityName` validation)
+   - **`InlineEntry`** (`ValueInput` & `InlineRename` — single-line entry backed directly by `ParamSpec::parse` / `EntityName` validation)
    - **`Picker`** (`FilterPicker` compact contextual choice list, including `Replace…` material/stage picker and `Uses` consumer jump list)
    - **`Confirm`** (target-aware confirmation guard: distinguishes **unsaved Project** save/discard/cancel from **unsaved Take** seal/save/discard/cancel)
 2. **Tier 2 — Command & Inspection Popovers:**
@@ -238,7 +238,7 @@ All overlays live on one ordered **`OverlayStack`** (depth `1..=3`) composed fro
 **Retrospective MIDI.** For enabled inputs, Capture retains a bounded recent history of notes and controls with their original timing and destinations. Expose the available interval and any input gaps. Review is read-only until the musician chooses what to retain. Changing projects retires the history. This buffer is independent of microphone recording, MIDI overdub and take arming.
 
 - **Live performance layer:** Universal `Alt` live performance bindings (`Alt+1..0` sections, `Alt+q..p` lanes, `Alt+m/s/x/c` mute/solo/release/keep, `Alt+Enter` stage/fire) operate consistently in Base Modes without preempting text input inside open overlays.
-- **Unified `Audition` state machine:** One mutually exclusive controller owns both kinds of audition: music from the Score (solo or live-join material, stage or placement) and a sound on its own (Sound Rack pad, sample slice, preset or file preview), guaranteeing consistent `Space` stop, `A` toggle/retrigger, `Esc` cancel, generation-matched telemetry, and post-mute Cue bus routing.
+- **Unified `Audition` state machine:** One mutually exclusive controller owns both `ScoreAudition` (solo or live-join material/stage/placement audition) and `VoiceAudition` (Sound Rack pad, sample slice, preset/file preview), guaranteeing consistent `Space` stop, `A` toggle/retrigger, `Esc` cancel, generation-matched telemetry, and post-mute Cue bus routing.
 - **MIDI port lifecycle.** Devices, the header and feedback show the actual connections. Keep input and output independent. Refresh inventory in the background and on rescan. A failed scan preserves the last complete inventory. Losing the input releases held hardware notes and clears pickup and CC state. Reconnect a missing direction only when its exact name is unique. An explicit Off stays off during refresh. Republish display, transport and pad state when the controller returns.
 - **MIDI event gaps.** Release held hardware destinations before processing the next retained input. Clear pending pickup and CC gestures. Preserve unrelated Jam-key holds. Keep an incomplete-recording warning visible across later incoming events.
 - **Hardware MIDI symmetry:** 1-key `MidiLearn` (`M`), live Note/CC/Macro recording (**Toggle MIDI Note + CC Recording**), soft-pickup takeover, and focused Smart Macro auto-mapping cover **all** automatable `ParamRef` families symmetrically (Sound Rack, Zone, Module, Cable, Out strip, Send, Material Node, Lane, Placement, Song, Section, Macro).

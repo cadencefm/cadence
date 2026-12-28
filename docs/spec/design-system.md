@@ -100,7 +100,7 @@ Give the navigation breadcrumbs, status text and **Palette** button distinct reg
 Strict 5-slot budget:
 1. `3px` semantic accent stripe.
 2. `[Lens ▾]` pill opening the Lens switcher (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`, plus utility Lenses).
-3. **Target Name & Context** (e.g., `Build II · Arp Shimmer` or `Lead Synth · Macro Circuit`, at most one compact semantic tag; `R` opens a single-line name entry).
+3. **Target Name & Context** (e.g., `Build II · Arp Shimmer` or `Lead Synth · Macro Circuit`, at most one compact semantic tag; `R` opens single-line `InlineRename`).
 4. Optional single lens-specific view toggle (e.g., `[§ Form]` on Score, `[Panel | Patchbay]` on Racks).
 5. Right tile controls: `[Pin | Follow]` · `[+]` split · `[×]` close.
 

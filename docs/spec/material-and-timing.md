@@ -143,7 +143,7 @@ Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(
 
 ## 3. Atomic Transactions & Reference Integrity
 
-All persistent document edits execute as atomic transactions (one batch of up to `MAX_TRANSACTION_EDITS` `Edit`s) against a candidate `Project` snapshot; any failure discards the candidate completely:
+All persistent document edits execute as atomic transactions (`EditTx`, up to `MAX_TRANSACTION_EDITS`) against a candidate `Project` snapshot; any failure discards the candidate completely:
 
 1. **Monotonic stable IDs:** Entity IDs (`Id = u64`) are monotonically allocated and never recycled across undo/redo.
 2. **Centralized reference pruning:** Removing or replacing *any* entity (`Node`, `Lane`, `Section`, `SectionInstance`, `Rack`, `Zone`, `Module`, `Cable`) runs one centralized pruning pass that cleans dangling `panel_pins`, `modulations`, `section.values`, `instance.values`, `macros[*].bindings`, `placement` references, and `ContextMode::Instance` anchors, followed by fixed-point unnamed-node GC.
@@ -157,7 +157,7 @@ All persistent document edits execute as atomic transactions (one batch of up to
 - **Single monotonic clock (`Timeline`):** An ordered non-empty list of `Segment { from, song, region, end }` maps transport steps onto song steps in O(log n) for arrangement playback, looping sections, `EndRule::{Loop, Stop, Continue}`, and unbounded `Keep` extensions.
 - **Quantized `Boundary` & late tolerance:** Live changes (`Song`, `Flags`, `Launch`, `Timeline`, `Release`, `ReleaseAll`) land on `Now`, `Beat`, `Bar`, `Bars(1..=64)`, or `Cycle(node)` using `BarMap` meters. When playing, late-tolerance snapping (`0..=4` steps) catches just-late presses onto the preceding boundary; `LiveValue` rides take effect immediately.
 - **Staging & sliding ring:** `StagedChange` batches launches, releases, mutes/solos, and section jumps onto one boundary. Live playback compiles a rolling `LIVE_RING_STEPS` (`1024`) horizon and extends smoothly ahead of playback or on rewind.
-- **Explicit inputs:** Compilation takes the project, the performance state and the active `FilterGrooveCatalog` as arguments, with zero global state or empty fallback stubs.
+- **Explicit `CompileContext`:** Compilation takes explicit `(Project, PerformanceState, &CompileContext)` (carrying the active external `FilterGrooveCatalog` — zero global state or empty fallback stubs).
 
 ### Keeping a performance
 
