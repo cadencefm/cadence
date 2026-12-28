@@ -161,6 +161,7 @@ pub struct Document {
     history: History,
     saved: Project,
     saved_flags: LiveFlags,
+    recoveries_settled: u64,
 }
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
@@ -218,6 +219,7 @@ impl Document {
             identities: Identities::new(&project),
             saved: project.clone(),
             saved_flags: flags.clone(),
+            recoveries_settled: 0,
             project,
             flags,
             compiled,
@@ -262,11 +264,19 @@ impl Document {
     pub fn asset_base(&self) -> &PathBuf {
         &self.asset_base
     }
-    pub fn dirty(&self) -> bool {
-        self.dirty_for(&self.project)
-    }
+    /// [`App::dirty`] supplies the song without any sound being tried out.
     pub(crate) fn dirty_for(&self, project: &Project) -> bool {
         *project != self.saved || self.flags != self.saved_flags
+    }
+    /// Changes each time recovered work in the song is saved, or goes because another song
+    /// replaces it. While the recovery is undone, saving or replacing the song leaves it alone.
+    pub fn recoveries_settled(&self) -> u64 {
+        self.recoveries_settled
+    }
+    /// Whether the song still holds the work [`App::restore_recovered_snapshot`] brought
+    /// back. Undoing the recovery takes that work out and redoing it puts it back.
+    pub fn contains_recovered_work(&self) -> bool {
+        self.history.contains_recovery()
     }
     pub(crate) fn identity(&self) -> u64 {
         self.identity
@@ -573,7 +583,7 @@ impl Document {
     }
 
     pub(super) fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
-        self.history.record(&self.project, None, None);
+        self.history.record_recovery(&self.project);
         self.flags = prepared.flags;
         self.install(PreparedEdit {
             retired: vec![Retirement::Snapshot],
@@ -596,6 +606,8 @@ impl Document {
             .checked_add(1)
             .context("Project identity exhausted")?;
         next.revision = self.revision.checked_add(1).context("Revision exhausted")?;
+        next.recoveries_settled = self.recoveries_settled;
+        next.recoveries_settled += u64::from(self.contains_recovered_work());
         next.high_water = next.high_water.max(self.high_water);
         Ok(next)
     }

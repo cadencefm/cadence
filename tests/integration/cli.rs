@@ -2,9 +2,10 @@ use crate::common;
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
 use cadence_core::mixer::LiveFlags;
+use cadence_core::store::SessionDir;
 use cadence_core::take::{Take, TakeChange};
 use cadence_engine::audio::{render_schedule_pcm, RenderReport};
-use cadence_formats::project::{load_document, load_project, save_document};
+use cadence_formats::project::{load_document, load_project, save_document, SessionRecovery};
 use cadence_formats::take::load_take;
 use serde_json::{json, Value};
 use std::{
@@ -80,8 +81,13 @@ fn assert_success(output: &Output) {
 }
 
 fn stdio(directory: &Path, input: Vec<u8>) -> Output {
+    stdio_with(directory, &[], input)
+}
+
+fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
     let mut child = cadence(directory)
         .args(["--stdio", "--silent"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -144,6 +150,186 @@ fn unsupported_project_is_rejected_before_replacing_the_session() {
         assert_eq!(rows[1][key], rows[3][key], "{key}");
     }
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+/// A saved song whose session folder holds what interrupted sessions left behind.
+struct InterruptedSong {
+    dir: tempfile::TempDir,
+    song: std::path::PathBuf,
+    session: SessionDir,
+}
+
+impl InterruptedSong {
+    /// Each tempo is the unsaved work of one interrupted session, oldest first.
+    fn with_tempos(tempos: &[f64]) -> Self {
+        let dir = tempdir().unwrap();
+        let song = dir.path().join("song.json");
+        save(&exported_demo(), &song);
+        let session = SessionDir::at(dir.path().join("session"));
+        for &bpm in tempos {
+            let mut project = exported_demo();
+            project.bpm = cadence_core::domain::Bpm::new(bpm).unwrap();
+            SessionRecovery::open(session.acquire_lock().unwrap())
+                .unwrap()
+                .start(&project, &LiveFlags::default())
+                .unwrap();
+        }
+        Self { dir, song, session }
+    }
+
+    /// Leave a snapshot written by a build with a later project version.
+    fn add_unreadable(&self) -> std::path::PathBuf {
+        let path = self.session.next_recovery_path().unwrap();
+        fs::create_dir_all(self.session.root()).unwrap();
+        fs::write(&path, r#"{"version":9999}"#).unwrap();
+        path
+    }
+
+    fn run(&self, extra: &[&str], actions: &[Value]) -> Output {
+        let mut args = vec!["--project", "song.json", "--session-dir", "session"];
+        args.extend(extra);
+        let input = actions
+            .iter()
+            .chain([&json!({"op":"get_state"})])
+            .flat_map(|action| format!("{}\n", json!({"action":action})).into_bytes())
+            .collect();
+        stdio_with(self.dir.path(), &args, input)
+    }
+
+    /// The state after `actions`, or the state at launch without any.
+    fn launch(&self, extra: &[&str], actions: &[Value]) -> Value {
+        let output = self.run(extra, actions);
+        assert_success(&output);
+        responses(&output).pop().unwrap()
+    }
+}
+
+fn status(state: &Value) -> &str {
+    state["status"].as_str().unwrap()
+}
+
+#[test]
+fn recovery_notice_holds_until_recovered_work_is_saved() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+
+    let state = work.launch(&[], &[]);
+    assert!(status(&state).contains("--recover"), "{}", status(&state));
+    assert_eq!(state["dirty"], false);
+
+    let state = work.launch(&["--recover"], &[]);
+    assert_eq!(state["project"]["bpm"], 151.0);
+    assert_eq!(state["dirty"], true);
+    assert!(status(&work.launch(&[], &[])).contains("--recover"));
+
+    let state = work.launch(&["--recover"], &[json!({"op":"undo"})]);
+    assert_eq!(state["dirty"], false);
+    assert!(status(&work.launch(&[], &[])).contains("--recover"));
+
+    work.launch(&["--recover"], &[json!({"op":"save","path":work.song})]);
+    assert_eq!(load_project(&work.song).unwrap().bpm.as_f64(), 151.0);
+    let state = work.launch(&[], &[]);
+    assert!(!status(&state).contains("--recover"), "{}", status(&state));
+}
+
+#[test]
+fn a_script_that_saves_recovered_work_ends_its_notice() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let script = work.dir.path().join("save.jsonl");
+    let save = json!({"action":{"op":"save","path":work.song}});
+    write_script(&script, &[save]);
+    let output = example_command(work.dir.path())
+        .args(["--project", "song.json", "--session-dir", "session"])
+        .args(["--recover", "--script", "save.jsonl"])
+        .output();
+    assert_success(&output.unwrap());
+    assert_eq!(load_project(&work.song).unwrap().bpm.as_f64(), 151.0);
+    let state = work.launch(&[], &[]);
+    assert!(!status(&state).contains("--recover"), "{}", status(&state));
+}
+
+#[test]
+fn recovered_status_tells_what_each_way_of_keeping_the_work_does() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let saved = fs::read(&work.song).unwrap();
+    let state = work.launch(&["--recover"], &[]);
+    for promise in [
+        "Save replaces the saved song",
+        "Save As keeps both",
+        "Undo reverts",
+    ] {
+        assert!(status(&state).contains(promise), "{}", status(&state));
+    }
+
+    let beside = work.dir.path().join("recovered.json");
+    let state = work.launch(&["--recover"], &[json!({"op":"save","path":beside})]);
+    assert_eq!(state["dirty"], false);
+    assert_eq!(load_project(&beside).unwrap().bpm.as_f64(), 151.0);
+    assert_eq!(fs::read(&work.song).unwrap(), saved);
+}
+
+#[test]
+fn recovery_brings_back_the_newest_snapshot_it_can_read_and_names_the_one_it_skips() {
+    let work = InterruptedSong::with_tempos(&[163.0, 151.0]);
+    let skipped = work.add_unreadable();
+    let bytes = fs::read(&skipped).unwrap();
+    let name = skipped.file_name().unwrap().to_str().unwrap();
+
+    let state = work.launch(&[], &[]);
+    assert!(status(&state).contains("--recover"), "{}", status(&state));
+    assert!(status(&state).contains("3 crash-recovery snapshots found"));
+    assert!(status(&state).contains(name), "{}", status(&state));
+
+    let output = work.run(&["--recover"], &[]);
+    assert_success(&output);
+    let state = responses(&output).pop().unwrap();
+    assert_eq!(state["project"]["bpm"], 151.0);
+    assert!(status(&state).contains(name), "{}", status(&state));
+    assert!(status(&state).contains("1 earlier snapshot remains"));
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("Unsupported project version 9999"), "{log}");
+    assert_eq!(fs::read(&skipped).unwrap(), bytes);
+}
+
+#[test]
+fn recovery_counts_the_interrupted_sessions_still_waiting() {
+    let work = InterruptedSong::with_tempos(&[163.0, 151.0, 157.0]);
+    let state = work.launch(&[], &[]);
+    assert!(status(&state).contains("3 crash-recovery snapshots found"));
+
+    for (bpm, remaining) in [
+        (157.0, Some("2 earlier snapshots remain")),
+        (151.0, Some("1 earlier snapshot remains")),
+        (163.0, None),
+    ] {
+        let state = work.launch(&["--recover"], &[]);
+        assert_eq!(state["project"]["bpm"], bpm);
+        let told = status(&state).split(" · ").find(|s| s.contains("earlier"));
+        assert_eq!(told, remaining, "{}", status(&state));
+        let kept = work.dir.path().join(format!("kept-{bpm}.json"));
+        work.launch(&["--recover"], &[json!({"op":"save","path":kept})]);
+        assert_eq!(load_project(&kept).unwrap().bpm.as_f64(), bpm);
+    }
+}
+
+#[test]
+fn unreadable_snapshots_are_reported_instead_of_promised() {
+    let work = InterruptedSong::with_tempos(&[]);
+    work.add_unreadable();
+    let newest = work.add_unreadable();
+    let shown = newest.strip_prefix(work.dir.path()).unwrap();
+    let names_the_newest = |text: &str| {
+        assert!(text.contains(shown.to_str().unwrap()), "{text}");
+        assert!(text.contains("Unsupported project version 9999"), "{text}");
+    };
+
+    let state = work.launch(&[], &[]);
+    names_the_newest(status(&state));
+    assert!(!status(&state).contains("--recover"), "{}", status(&state));
+
+    let output = work.run(&["--recover"], &[]);
+    assert!(!output.status.success());
+    names_the_newest(&String::from_utf8_lossy(&output.stderr));
+    assert!(newest.is_file());
 }
 
 #[test]

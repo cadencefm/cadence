@@ -131,7 +131,7 @@ struct Args {
     /// Validate score and sample readiness; print a summary and fail if required audio is unavailable.
     #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     check: bool,
-    /// Restore unsaved changes from the session crash-recovery snapshot (never overwrites disk).
+    /// Restore unsaved changes from the newest readable crash-recovery snapshot (never overwrites the saved song).
     #[arg(long, conflicts_with_all = ["write_demo", "render_kit", "list_midi"])]
     recover: bool,
     /// Override the per-project session directory (locks, recovery autosave, auto-recorded takes, default ctl.sock).
@@ -857,23 +857,23 @@ fn run() -> Result<()> {
             }
         }
     }
-    let mut session_lock = None;
     let mut session_dir = None;
+    let mut recovery = host::RecoverySync::default();
     if interactive || args.recover || args.session_dir.is_some() {
         let dir = match &args.session_dir {
             Some(path) => cadence_core::store::SessionDir::at(path.clone()),
             None => cadence_core::store::SessionDir::for_project(&save_path)?,
         };
-        session_lock = Some(dir.acquire_lock()?);
+        let lock = dir.acquire_lock()?;
         app.set_session_takes_dir(dir.takes_dir());
         if args.recover {
-            let (rec_project, rec_flags) =
-                cadence_formats::project::load_session_recovery(&dir)?
-                    .context("No crash-recovery snapshot found for this project")?;
-            app.restore_recovered_snapshot(rec_project, rec_flags)?;
-        } else if dir.has_recovery() {
-            app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
-            has_custom_status = true;
+            recovery = host::RecoverySync::restore(lock, &mut app)?;
+        } else {
+            recovery = host::RecoverySync::new(lock)?;
+            if let Some(notice) = recovery.notice() {
+                app.set_status(notice);
+                has_custom_status = true;
+            }
         }
         session_dir = Some(dir);
     }
@@ -885,7 +885,6 @@ fn run() -> Result<()> {
             has_custom_status = true;
         }
     }
-    let _session_lock = session_lock;
     if let Some(path) = &args.script {
         let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_BYTES)
             .with_context(|| format!("reading script {}", path.display()))?;
@@ -1011,6 +1010,7 @@ fn run() -> Result<()> {
         );
     }
     if batch_mode {
+        recovery.finish(&app);
         return Ok(());
     }
 
@@ -1031,6 +1031,7 @@ fn run() -> Result<()> {
             Some(&mut engine),
         );
         engine.shutdown();
+        recovery.finish(&app);
         return result;
     }
     if let Some(warning) = warning {
@@ -1080,7 +1081,7 @@ fn run() -> Result<()> {
             &mut engine,
             args.midi_in.as_deref(),
             args.midi_out.as_deref(),
-            session_dir,
+            recovery,
             ctl_server,
         );
         engine.shutdown();

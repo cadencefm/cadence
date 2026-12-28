@@ -151,7 +151,10 @@ impl App {
         if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
-        self.set_status("Recovered unsaved changes · Save to keep or undo to revert");
+        self.set_status(
+            "Recovered unsaved changes · Save replaces the saved song · Save As keeps both · \
+             Undo reverts",
+        );
         Ok(())
     }
 

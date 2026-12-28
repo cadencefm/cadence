@@ -21,6 +21,7 @@ impl Document {
         self.save_path = DocumentPath::Native(path);
         self.saved = self.project.clone();
         self.saved_flags = self.flags.clone();
+        self.recoveries_settled += u64::from(self.contains_recovered_work());
         self.history.break_coalesce();
     }
 }
@@ -68,10 +69,7 @@ impl App {
     }
 
     fn saved_project(&self, parent: &Path) -> (Project, SampleRelocation) {
-        let source = self
-            .overlays()
-            .preview_document(self.doc())
-            .map_or_else(|| self.doc().project(), |base| &base.project);
+        let source = self.committed_project();
         let mut paths = SampleRelocation::default();
         paths.include(source, |key, locator| {
             self.relativize_sample_locator(key, locator, parent)

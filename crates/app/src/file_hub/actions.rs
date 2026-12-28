@@ -11,18 +11,17 @@ use std::collections::HashMap;
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
-        let preview = self.overlays().preview_document(self.doc());
         let resolved: HashMap<_, _>;
-        let (project, paths) = if let Some(base) = preview {
-            (&base.project, &base.samples)
+        let paths = if let Some(original) = self.overlays().preview_document(self.doc()) {
+            &original.samples
         } else {
             resolved = self.assets().sample_paths();
-            (self.doc().project(), &resolved)
+            &resolved
         };
         let report = self.assets().save_bundle(
             self.io().as_ref(),
             self.doc(),
-            project,
+            self.committed_project(),
             paths,
             target_dir,
         )?;

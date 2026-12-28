@@ -45,8 +45,7 @@ use cadence_formats::midi_profile::{
 use cadence_formats::presets::{discover_from_roots, load_preset, parse_preset_json, save_preset};
 use cadence_formats::preview::peek_json_summary;
 use cadence_formats::project::{
-    load_document, load_session_recovery, parse_document_json, save_document, write_document_json,
-    write_session_recovery,
+    load_document, parse_document_json, save_document, write_document_json, SessionRecovery,
 };
 use cadence_formats::take::{
     load_take, load_take_recover, open_disk_journal_sink, open_disk_journal_sink_with_limit,
@@ -216,12 +215,16 @@ fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknow
     assert_eq!(parsed, p);
     assert_eq!(parsed_flags, flags);
 
-    // SessionDir recovery roundtrip.
+    // Recovery snapshot roundtrip.
     let session = SessionDir::at(dir.path().join("session"));
-    write_session_recovery(&session, &p, &flags).unwrap();
-    let (rec_proj, rec_flags) = load_session_recovery(&session).unwrap().unwrap();
-    assert_eq!(rec_proj, p);
-    assert_eq!(rec_flags, flags);
+    let open = || SessionRecovery::open(session.acquire_lock().unwrap()).unwrap();
+    assert!(open().restore().unwrap().is_none());
+    open().start(&p, &flags).unwrap();
+    let (snapshot, work) = open().restore().unwrap().unwrap();
+    assert_eq!(work.project, p);
+    assert_eq!(work.flags, flags);
+    snapshot.remove();
+    assert!(open().restore().unwrap().is_none());
 
     // Stale flags referencing deleted lanes are pruned on write and rejected on read.
     let mut raw: Value = serde_json::from_str(&raw_text).unwrap();
