@@ -218,6 +218,10 @@ fn recovery_notice_holds_until_recovered_work_is_saved() {
     assert_eq!(state["dirty"], true);
     assert!(status(&work.launch(&[], &[])).contains("--recover"));
 
+    let state = work.launch(&["--recover"], &[json!({"op":"undo"})]);
+    assert_eq!(state["dirty"], false);
+    assert!(status(&work.launch(&[], &[])).contains("--recover"));
+
     work.launch(&["--recover"], &[json!({"op":"save","path":work.song})]);
     assert_eq!(load_project(&work.song).unwrap().bpm.as_f64(), 151.0);
     let state = work.launch(&[], &[]);

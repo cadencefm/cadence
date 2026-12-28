@@ -13,9 +13,24 @@ const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub struct RecoverySync {
     session: Option<SessionDir>,
-    own: Option<SessionRecovery>,
-    last_revision: Option<u64>,
+    recovered: Option<Recovered>,
+    /// Unsaved work that began in this session.
+    own: Option<Snapshot>,
     last_write: Option<Instant>,
+}
+
+/// Work an interrupted session left, back in the song or waiting behind an undo. Only
+/// saving the song, replacing it or discarding ends it.
+struct Recovered {
+    snapshot: Snapshot,
+    /// The [`cadence_app::Document::saved_version`] it was restored over.
+    saved_version: u64,
+}
+
+/// A snapshot on disk and the revision of the song it holds.
+struct Snapshot {
+    file: SessionRecovery,
+    revision: Option<u64>,
 }
 
 impl RecoverySync {
@@ -30,7 +45,7 @@ impl RecoverySync {
     /// Bring the newest readable snapshot back into `app` and keep it up to date until its
     /// work is saved or discarded.
     pub fn restore(session: SessionDir, app: &mut App) -> Result<Self> {
-        let (own, work) = SessionRecovery::restore(&session)?
+        let (file, work) = SessionRecovery::restore(&session)?
             .context("No crash-recovery snapshot found for this song")?;
         let skipped = skipped_note(&work);
         app.restore_recovered_snapshot(work.project, work.flags)?;
@@ -41,7 +56,13 @@ impl RecoverySync {
             eprintln!("cadence: warning: {:#}", snapshot.into_error());
         }
         Ok(Self {
-            own: Some(own),
+            recovered: Some(Recovered {
+                snapshot: Snapshot {
+                    file,
+                    revision: None,
+                },
+                saved_version: app.document().saved_version(),
+            }),
             ..Self::new(session)
         })
     }
@@ -64,47 +85,75 @@ impl RecoverySync {
     /// stop autosaving.
     pub fn discard(&mut self) {
         self.session = None;
-        self.end_snapshot();
+        self.end_recovered();
+        self.end_own();
     }
 
     pub fn sync(&mut self, app: &App) {
-        if !app.dirty() {
-            self.end_snapshot();
-            return;
-        }
-        let Some(session) = &self.session else {
+        self.finish(app);
+        let Some(session) = self.session.as_ref().filter(|_| app.dirty()) else {
             return;
         };
         let revision = app.revision();
-        if self.last_revision == Some(revision)
+        // Once the recovery is undone, the song no longer holds that work, so later edits
+        // must not overwrite it.
+        let snapshot = match &mut self.recovered {
+            Some(recovered) if app.document().contains_recovered_work() => {
+                Some(&mut recovered.snapshot)
+            }
+            _ => self.own.as_mut(),
+        };
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.revision == Some(revision))
             || self
                 .last_write
                 .is_some_and(|at| at.elapsed() < AUTOSAVE_INTERVAL)
         {
             return;
         }
-        let written = match &self.own {
-            Some(own) => own.update(app.project(), app.flags()),
-            None => SessionRecovery::start(session, app.project(), app.flags())
-                .map(|own| self.own = Some(own)),
+        let written = match snapshot {
+            Some(snapshot) => snapshot
+                .file
+                .update(app.project(), app.flags())
+                .map(|()| snapshot.revision = Some(revision)),
+            None => SessionRecovery::start(session, app.project(), app.flags()).map(|file| {
+                self.own = Some(Snapshot {
+                    file,
+                    revision: Some(revision),
+                });
+            }),
         };
         if written.is_ok() {
-            self.last_revision = Some(revision);
             self.last_write = Some(Instant::now());
         }
     }
 
-    /// End this session's snapshot unless unsaved work still depends on it.
+    /// End each of this session's snapshots whose work no longer depends on it.
     pub fn finish(&mut self, app: &App) {
-        if !app.dirty() {
-            self.end_snapshot();
+        let document = app.document();
+        if self
+            .recovered
+            .as_ref()
+            .is_some_and(|recovered| recovered.saved_version != document.saved_version())
+        {
+            self.end_recovered();
+        }
+        // The recovered snapshot takes over again when a redo brings its work back.
+        if !app.dirty() || (self.recovered.is_some() && document.contains_recovered_work()) {
+            self.end_own();
         }
     }
 
-    fn end_snapshot(&mut self) {
-        self.last_revision = None;
+    fn end_recovered(&mut self) {
+        if let Some(recovered) = self.recovered.take() {
+            recovered.snapshot.file.remove();
+        }
+    }
+
+    fn end_own(&mut self) {
         if let Some(own) = self.own.take() {
-            own.remove();
+            own.file.remove();
         }
     }
 }
@@ -176,6 +225,12 @@ mod tests {
 
         fn set_tempo(&mut self, bpm: f64) {
             self.act(Action::SetTempo { bpm });
+        }
+
+        /// Let the autosave interval pass and give the host its next chance to write.
+        fn wait_for_autosave(&mut self) {
+            self.recovery.last_write = None;
+            self.recovery.sync(&self.app);
         }
 
         fn save(&mut self) {
@@ -282,10 +337,106 @@ mod tests {
         drop(Launch::recover(dir.path()));
         assert_eq!(snapshots(dir.path()), [151.0]);
 
-        let mut app = Launch::app(dir.path());
-        let mut recovery = RecoverySync::restore(session(dir.path()), &mut app).unwrap();
-        app.apply(Action::SetTempo { bpm: 163.0 }).unwrap();
-        recovery.sync(&app);
+        // Enough edits to push the recovery itself out of the undo history.
+        let mut launch = Launch::recover(dir.path());
+        for step in 1..=150 {
+            launch.set_tempo(100.0 + f64::from(step));
+        }
+        launch.wait_for_autosave();
+        assert_eq!(snapshots(dir.path()), [250.0]);
+    }
+
+    #[test]
+    fn undoing_a_recovery_keeps_it_for_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        crash_with_unsaved_tempo(dir.path(), 151.0);
+
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::Undo);
+        assert!(!launch.app.dirty());
+        assert_eq!(snapshots(dir.path()), [151.0]);
+        launch.quit();
+        assert_eq!(snapshots(dir.path()), [151.0]);
+
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::Undo);
+        launch.act(Action::Redo);
+        launch.wait_for_autosave();
+        assert_eq!(launch.app.project().bpm.as_f64(), 151.0);
+        assert_eq!(snapshots(dir.path()), [151.0]);
+        launch.save();
+        assert!(snapshots(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn work_that_follows_an_undone_recovery_is_kept_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        crash_with_unsaved_tempo(dir.path(), 151.0);
+
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::Undo);
+        launch.set_tempo(163.0);
+        launch.wait_for_autosave();
+        assert_eq!(snapshots(dir.path()), [151.0, 163.0]);
+        launch.act(Action::Undo);
+        assert_eq!(snapshots(dir.path()), [151.0]);
+
+        launch.act(Action::Redo);
+        launch.wait_for_autosave();
+        assert_eq!(snapshots(dir.path()), [151.0, 163.0]);
+        launch.save();
+        assert!(snapshots(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn undoing_a_recovery_that_muted_a_lane_keeps_the_recovered_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::normal(dir.path());
+        let lane = launch.app.project().lanes[0].id;
+        launch.act(Action::SetLaneMuted { lane, muted: true });
+        launch.set_tempo(151.0);
+        launch.wait_for_autosave();
+        drop(launch);
+        assert_eq!(snapshots(dir.path()), [151.0]);
+
+        // Mutes stay outside undo, so the song still differs from the saved one.
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::Undo);
+        assert!(launch.app.dirty());
+        launch.wait_for_autosave();
+        assert!(snapshots(dir.path()).contains(&151.0));
+
+        launch.act(Action::Redo);
+        launch.wait_for_autosave();
+        assert_eq!(snapshots(dir.path()), [151.0]);
+    }
+
+    #[test]
+    fn opening_another_song_ends_the_recovered_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        crash_with_unsaved_tempo(dir.path(), 151.0);
+
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::New { title: None });
+        assert_eq!(snapshots(dir.path()), [151.0]);
+        let discard = launch.app.press_keys(["y"]).unwrap();
+        discard.iter().for_each(|outcome| {
+            launch.dispatch(outcome);
+        });
+        assert!(launch.app.document().is_untitled());
+        assert!(snapshots(dir.path()).is_empty());
+        launch.set_tempo(163.0);
+        launch.wait_for_autosave();
         assert_eq!(snapshots(dir.path()), [163.0]);
+    }
+
+    #[test]
+    fn undoing_this_sessions_own_edits_leaves_nothing_to_recover() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::normal(dir.path());
+        launch.set_tempo(163.0);
+        assert_eq!(snapshots(dir.path()), [163.0]);
+        launch.act(Action::Undo);
+        assert!(snapshots(dir.path()).is_empty());
     }
 }
