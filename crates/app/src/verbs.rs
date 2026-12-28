@@ -363,20 +363,12 @@ impl App {
         bail!("Place or add a launchable node on this lane before wrapping a transform")
     }
 
-    pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
-        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
-        else {
+    /// The transform stage on the selected row of a lane or placement sheet.
+    pub(super) fn selected_chain_stage(&self) -> Option<Id> {
+        let ControlTarget::Chain { node, .. } = self.selected_control()?.target else {
             return None;
         };
-        let node_obj = self.node(node)?;
-        if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
-            if !op.can_bypass() {
-                self.set_status(format!("{} cannot be bypassed", op.label()));
-                return Some(Ok(Outcome::default()));
-            }
-            return Some(self.apply_set_node_bypass(node, !bypassed));
-        }
-        None
+        matches!(self.node(node)?.body, NodeBody::Apply { .. }).then_some(node)
     }
 
     /// Resolve `(input_node_id, reader_display_label)` for `site`.

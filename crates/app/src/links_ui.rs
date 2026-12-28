@@ -2,6 +2,7 @@
 //! exact parameter deck jump, and downstream `Values` consumer projection.
 use super::*;
 use crate::drafts::WorkflowContext;
+use crate::verbs::ObjectVerb;
 use crate::view::PatternConsumerChip;
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::mixer::EffectKind;
@@ -1340,8 +1341,7 @@ impl App {
             }
             LinkMenuAction::UnlinkModulation(id) => self.apply_delete_modulation(id),
             LinkMenuAction::ToggleControlBypass(stage) => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(stage)))
             }
             LinkMenuAction::UnwrapControlStage { site, stage } => self.apply_unwrap(site, stage),
             LinkMenuAction::PickSiteForControlTransform { rack, target_name } => {

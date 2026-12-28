@@ -1,5 +1,6 @@
 //! Momentary live performance controls, routed after text and modal capture.
 use super::*;
+use crate::verbs::ObjectVerb;
 
 impl App {
     /// Handle an Alt live-performance chord, or return `None` for keys outside the live layer.
@@ -42,8 +43,12 @@ impl App {
                 .focused_lane()
                 .context("Name a lane to keep")
                 .and_then(|lane| self.keep_override(lane)),
-            Live::Mute => self.toggle_focused_mute(),
-            Live::Solo => self.toggle_focused_solo(),
+            Live::Mute => self
+                .live_target("mute")
+                .and_then(|target| self.run_object_command(ObjectVerb::Switch.on(target))),
+            Live::Solo => self
+                .live_target("solo")
+                .and_then(|target| self.run_object_command(ObjectVerb::Solo.on(target))),
             Live::Release => self
                 .focused_lane()
                 .context("Name a lane to release")
@@ -53,43 +58,18 @@ impl App {
         Some(result)
     }
 
-    /// In the Mixer, mute acts on the selected Rack until a lane is named.
-    fn mixer_rack_target(&self) -> bool {
-        self.mixer_canvas_focused() && self.input().focused_lane().is_none()
-    }
-
-    fn toggle_focused_mute(&mut self) -> Result<Outcome> {
-        if self.mixer_rack_target() {
-            ensure!(
-                self.out_strip(self.selected_rack()).is_some(),
-                "Select a Rack"
-            );
-            return self.set_rack_muted(
-                self.selected_rack(),
-                !self.doc().flags().rack_muted(self.selected_rack()),
-            );
+    /// The lane named last. In the Mixer it is the selected Rack until a lane is named.
+    fn live_target(&self, action: &str) -> Result<EntityRef> {
+        if self.mixer_canvas_focused() && self.input().focused_lane().is_none() {
+            let rack = self.selected_rack();
+            ensure!(self.out_strip(rack).is_some(), "Select a Rack");
+            return Ok(EntityRef::Rack(rack));
         }
-        let lane = self.focused_lane().context("Name a lane to mute")?;
+        let lane = self
+            .focused_lane()
+            .with_context(|| format!("Name a lane to {action}"))?;
         ensure!(self.lane(lane).is_some(), "Lane missing");
-        let muted = !self.effective_lane_muted(lane);
-        self.set_lane_muted(lane, muted)
-    }
-
-    fn toggle_focused_solo(&mut self) -> Result<Outcome> {
-        if self.mixer_rack_target() {
-            ensure!(
-                self.out_strip(self.selected_rack()).is_some(),
-                "Select a Rack"
-            );
-            return self.set_rack_solo(
-                self.selected_rack(),
-                !self.doc().flags().rack_solo(self.selected_rack()),
-            );
-        }
-        let lane = self.focused_lane().context("Name a lane to solo")?;
-        ensure!(self.lane(lane).is_some(), "Lane missing");
-        let solo = !self.effective_lane_solo(lane);
-        self.set_lane_solo(lane, solo)
+        Ok(EntityRef::Lane(lane))
     }
 
     /// Alt+Enter starts staging; when staging is empty it exits cleanly (matching `S`);

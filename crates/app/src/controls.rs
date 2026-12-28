@@ -1,6 +1,7 @@
 //! Sound Rack, effect, lane, and placement control descriptors and edits.
 mod focus;
 use super::*;
+use crate::verbs::ObjectVerb;
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
 
@@ -1224,28 +1225,26 @@ impl App {
                 self.nudge_node_parameter(node, direction, coarse, coalesce)
             }
             ControlTarget::ControlStage { stage, .. } => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(stage)))
             }
             ControlTarget::Score(target) => {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
             ControlTarget::Mute(rack) => {
-                self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack)))
             }
             ControlTarget::Solo(rack) => {
-                self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack)))
             }
             ControlTarget::LaneMute(lane) => {
-                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane)))
             }
             ControlTarget::LaneSolo(lane) => {
-                self.set_lane_solo(lane, !self.effective_lane_solo(lane))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane)))
             }
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
-                id,
-                !self.effect(id).context("Effect missing")?.1.bypassed,
-            ),
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(id)))
+            }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,

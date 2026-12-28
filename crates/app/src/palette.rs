@@ -1447,11 +1447,9 @@ impl App {
                 self.run_object_command(ObjectVerb::Delete.on(EntityRef::Node(id)))
             }
             Op::ToggleTransformBypass => {
-                if let Some(res) = self.detail_toggle_chain_bypass() {
-                    return res;
-                }
                 let id = self
-                    .selected_node()
+                    .selected_chain_stage()
+                    .or_else(|| self.selected_node())
                     .context("Select a transform stage to bypass")?;
                 self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(id)))
             }

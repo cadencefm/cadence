@@ -215,6 +215,35 @@ fn bypass_in_build_ii() {
         app.project().instances[1].node_overrides[0].1
     );
 }
+/// A switch can still name the shared stage after the visit has its own copy.
+#[test]
+fn a_visits_stage_switched_twice_plays_as_it_did() {
+    use cadence_app::pointer::{MaterialOp, ScoreOp};
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    let sounding = |app: &App| {
+        let trace = app.project().trace_step(21, 35, &[]).unwrap();
+        trace.sounding_notes.len()
+    };
+    let mut heard = vec![sounding(&app)];
+    for _ in 0..2 {
+        app.apply_pointer_op(MaterialOp::ToggleTransformBypass { node_id: 6 })
+            .unwrap();
+        heard.push(sounding(&app));
+    }
+    assert_eq!(heard, [0, 1, 0]);
+}
 #[test]
 fn selecting_placements_follows_both_visits() {
     let mut app = two_visit_app();

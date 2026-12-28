@@ -1636,17 +1636,6 @@ impl App {
         Ok(out)
     }
 
-    /// Toggle `bypassed` on an `Apply` transform node cleanly through `Action::SetNodeBypass`.
-    pub(crate) fn toggle_transform_bypass(&mut self, node_id: Id) -> Result<Outcome> {
-        let Some(node) = self.node(node_id) else {
-            return Ok(Outcome::default());
-        };
-        let NodeBody::Apply { bypassed, .. } = node.body else {
-            return Ok(Outcome::default());
-        };
-        self.apply_set_node_bypass(node_id, !bypassed)
-    }
-
     /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
     pub(crate) fn cycle_transform_mode(&mut self, node_id: Id) -> Result<Outcome> {
         use cadence_core::material::{ArpMode, NodeBody, TransformOp};
