@@ -322,7 +322,7 @@ impl App {
             out.merge(stopped);
         }
         out.merge(self.stop_preview_audition_silent());
-        let step = self.session().transport().step;
+        let step = self.session().transport().step();
         self.session_mut().set_playing(false);
         if let Some(command) = self.capture_mut().audio_panic() {
             out.recording_command = Some(command);

@@ -619,7 +619,7 @@ impl App {
             voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         };
-        let mut out = self.commit(
+        let mut out = self.commit_by_id(
             vec![
                 Edit::PutNode {
                     node: Node::named(

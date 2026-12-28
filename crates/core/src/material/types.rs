@@ -1660,7 +1660,7 @@ impl Project {
     /// What to call node `id` in a sentence, including one that has been deleted.
     pub fn node_name(&self, id: Id) -> String {
         self.node(id)
-            .map_or_else(|| "node".to_string(), Node::display_name)
+            .map_or_else(|| format!("Missing material {id}"), Node::display_name)
     }
 
     pub fn node_mut(&mut self, id: Id) -> Option<&mut Node> {

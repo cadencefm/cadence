@@ -418,6 +418,25 @@ impl MaterialRackState {
         self.center_patchbay();
     }
 
+    /// Whether `node` is the placed phrase this rack shows or feeds it, counting the copies its
+    /// section and visit use.
+    pub(crate) fn shows(&self, project: &cadence_core::material::Project, node: Id) -> bool {
+        use cadence_core::material::NodeOverrideScope;
+        let visit = self.occurrence.and_then(|at| at.visit);
+        let scopes = [
+            visit.map(NodeOverrideScope::Instance),
+            self.edit_scope.override_scope(),
+        ];
+        let placement = self.occurrence.map(|at| at.placement);
+        placement
+            .or(self.edit_scope.local_placement())
+            .and_then(|id| project.any_placement(id))
+            .is_some_and(|(_, placed)| {
+                let shown = |scope| project.contains_material(placed.node, node, scope);
+                scopes.into_iter().any(shown)
+            })
+    }
+
     pub(crate) fn center_patchbay(&mut self) {
         self.patchbay.center();
     }

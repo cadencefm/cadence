@@ -635,9 +635,7 @@ impl App {
     /// is no single place.
     pub(crate) fn sole_reader_site(&self, node: Id) -> Result<ChainSite, String> {
         let project = self.project();
-        let name = project
-            .node(node)
-            .map_or_else(|| format!("node {node}"), Node::display_name);
+        let name = project.node_name(node);
         let mut sites: Vec<ChainSite> = Vec::new();
         for lane in &project.lanes {
             for placement in &lane.placements {

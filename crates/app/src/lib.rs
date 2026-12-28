@@ -141,10 +141,10 @@ pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::{AssetsInspection, InspectionReport, NodeInspection};
 pub use rack::{RackChainFocus, RackTab};
 pub use radial::{
-    cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
-    PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,
-    RadialPetal, RadialPetalKind, RadialRing, RadialTarget, RootMaterialKind, SafeTag,
-    MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
+    cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, ParamCommand,
+    PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader,
+    RadialMenuState, RadialOrigin, RadialPetal, RadialPetalKind, RadialRing, RadialTarget,
+    RootMaterialKind, SafeTag, StageCommand, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
 };
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
@@ -1230,12 +1230,8 @@ pub fn kind_label(body: &NodeBody) -> &'static str {
 /// A name for a new derived node, made from the source of its chain and what it does, such
 /// as `Hats chance`. Stacked transforms share the source's name, so names stay short.
 pub(crate) fn derivation_name(project: &Project, op: &TransformOp, main: Id) -> String {
-    let source = project
-        .chain(main)
-        .first()
-        .copied()
-        .and_then(|id| project.node(id))
-        .map_or_else(|| "Node".to_string(), |node| node.display_name());
+    let source = project.chain(main).first().copied().unwrap_or(main);
+    let source = project.node_name(source);
     unique_name(
         &format!("{source} {}", op.label().to_lowercase()),
         project.nodes.iter().filter_map(|n| n.name_str()),

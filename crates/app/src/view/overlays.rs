@@ -888,6 +888,7 @@ impl App {
                         address,
                         label_override,
                         disabled,
+                        ..
                     } => {
                         let address = &self.control_in_scope(*address);
                         let default_norm = self
@@ -1008,7 +1009,7 @@ impl App {
                     }
                 };
                 RadialPetalView {
-                    bindable: self.radial_petal_is_bindable_sculpt(idx),
+                    bindable: petal.bind_target().is_some(),
                     tag: petal.tag,
                     label,
                     kind,

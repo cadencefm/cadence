@@ -4,11 +4,10 @@
 //! resolve hover-first against [`crate::pointer::HoveredContext`] before falling back to the
 //! focused deck's active selection.
 use super::*;
-use crate::commands::{self as keymap, NormalScope, NormalVerb};
+use crate::commands::{self as keymap, LensSubject, NormalScope, NormalVerb};
 use crate::layout::ScoreInlineFocus;
 use crate::pointer::{HoveredContext, HoveredEntity};
-use crate::verbs::ObjectVerb;
-use crate::view::CompositionTarget;
+use crate::verbs::{ObjectCommand, ObjectVerb};
 
 impl App {
     pub(crate) fn delete_container_status(&self, message: &str, target: &str) -> String {
@@ -328,7 +327,7 @@ impl App {
             if repeat && !binding.repeatable {
                 return Ok(Outcome::default());
             }
-            if let Some(result) = self.execute_normal_verb(binding.verb, repeat, key.modifiers) {
+            if let Some(result) = self.execute_normal_verb(binding.verb, key.modifiers) {
                 return result;
             }
         }
@@ -340,7 +339,6 @@ impl App {
     fn execute_normal_verb(
         &mut self,
         verb: NormalVerb,
-        repeat: bool,
         modifiers: KeyModifiers,
     ) -> Option<Result<Outcome>> {
         match verb {
@@ -402,7 +400,7 @@ impl App {
                 self.set_status("Output monitor · point at a Mixer strip or Score lane");
                 Some(Ok(Outcome::default()))
             }
-            NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
+            NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(),
             NormalVerb::SoloTarget => self.execute_hover_solo(),
             NormalVerb::ExactValueEntry => self.execute_hover_exact_value(),
             NormalVerb::ResetDefault => self.execute_hover_reset_default(),
@@ -484,34 +482,119 @@ impl App {
         self.cue_song(step as usize, true)
     }
 
-    /// The addressed lane, or the one an addressed clip plays on. Says so when `verb`
-    /// needs a lane and the Score or Orbit addresses something else.
-    fn addressed_lane_to(&mut self, verb: &str) -> Option<Id> {
-        let lane = match self.addressed_object() {
+    /// The addressed lane, or the one an addressed placement plays on.
+    fn addressed_lane(&self) -> Option<Id> {
+        match self.addressed_object() {
             Some(EntityRef::Lane(id)) => Some(id),
             Some(EntityRef::Placement(id)) => self.block(id).map(|block| block.lane),
             // An Orbit always shows one lane, also where that lane has nothing to play.
             _ if self.normal_scope() == NormalScope::Orbit => self.focus_context().lane,
             _ => None,
-        };
-        if lane.is_none() {
-            self.set_status(format!("Choose a placement or lane to {verb}"));
         }
-        lane
     }
 
-    fn run_lane_verb(&mut self, verb: ObjectVerb, word: &str) -> Option<Result<Outcome>> {
-        let lane = self.addressed_lane_to(word)?;
-        Some(self.run_object_command(verb.on(EntityRef::Lane(lane))))
-    }
-
-    /// The transform a key acts on. A phrase has no bypass, so it leaves that to its rack.
-    fn addressed_stage(&self) -> Option<EntityRef> {
-        let object = self.addressed_object()?;
-        let EntityRef::Node(id) = object else {
-            return None;
+    /// What `verb` does to the addressed object, or why it does nothing. Mute, solo and audition
+    /// pass from an object that cannot answer to what plays it: the lane of a placement, the rack
+    /// of a phrase or insert.
+    fn addressed_command(&self, verb: ObjectVerb) -> Result<ObjectCommand, String> {
+        let (word, passes_on) = match verb {
+            ObjectVerb::Switch => ("mute", true),
+            ObjectVerb::Solo => ("solo", true),
+            ObjectVerb::Audition => ("audition", true),
+            ObjectVerb::Rename => ("rename", false),
+            ObjectVerb::Delete | ObjectVerb::DeleteContainer => ("delete", false),
         };
-        matches!(self.node(id)?.body, NodeBody::Apply { .. }).then_some(object)
+        let object = self.addressed_object();
+        let answers = |object: &EntityRef| match verb {
+            ObjectVerb::Switch => match *object {
+                EntityRef::Node(id) => self
+                    .node(id)
+                    .is_some_and(|node| matches!(node.body, NodeBody::Apply { .. })),
+                EntityRef::Lane(_) | EntityRef::Rack(_) | EntityRef::Effect(_) => true,
+                _ => false,
+            },
+            ObjectVerb::Solo => matches!(object, EntityRef::Lane(_) | EntityRef::Rack(_)),
+            ObjectVerb::Audition => matches!(
+                object,
+                EntityRef::Node(_)
+                    | EntityRef::Placement(_)
+                    | EntityRef::Lane(_)
+                    | EntityRef::Rack(_)
+            ),
+            ObjectVerb::Rename | ObjectVerb::Delete | ObjectVerb::DeleteContainer => true,
+        };
+        let target = match object {
+            Some(object) if answers(&object) => object,
+            _ if passes_on => self.played_through(verb, object, word)?,
+            _ => return Err(format!("Choose something to {word}")),
+        };
+        if verb == ObjectVerb::Solo && target == EntityRef::Rack(RackRef::Master) {
+            return Err("Master cannot be soloed".into());
+        }
+        Ok(verb.on(target))
+    }
+
+    /// The lane or rack that plays `object`, or the lens's own when nothing is addressed.
+    fn played_through(
+        &self,
+        verb: ObjectVerb,
+        object: Option<EntityRef>,
+        word: &str,
+    ) -> Result<EntityRef, String> {
+        if let Some(EntityRef::Node(id)) = object {
+            let rack = self.rack_that_plays(id).map(RackRef::Rack);
+            let name = self.project().node_name(id);
+            return Ok(EntityRef::Rack(
+                rack.ok_or(format!("No lane plays {name} yet"))?,
+            ));
+        }
+        let scope = self.normal_scope();
+        let choice = match (scope.subject(), scope) {
+            (LensSubject::Lane, NormalScope::Bank) => {
+                (!self.bank_target_is_material()).then_some("launch slot")
+            }
+            (LensSubject::Lane, _) => Some("placement or lane"),
+            (LensSubject::RackItem | LensSubject::Track, _) => None,
+        };
+        if let Some(choice) = choice {
+            let lane = self.addressed_lane();
+            let lane = lane.ok_or(format!("Choose a {choice} to {word}"))?;
+            return Ok(EntityRef::Lane(lane));
+        }
+        // An insert sounds through its rack. Otherwise audition plays what the keyboard plays.
+        let insert = matches!(object, Some(EntityRef::Effect(_)));
+        let rack = if verb == ObjectVerb::Audition && !insert {
+            self.active_voice_rack_id().map(RackRef::Rack)
+        } else {
+            self.active_track_rack()
+        };
+        let rack = rack.ok_or(format!("Choose a lane or rack to {word}"))?;
+        Ok(EntityRef::Rack(rack))
+    }
+
+    /// Runs `verb` on the object under the pointer, otherwise the selected one, or says why it
+    /// does nothing. Call it once focus is where the pointer is.
+    fn run_addressed_verb(&mut self, verb: ObjectVerb) -> Option<Result<Outcome>> {
+        if self.normal_scope().subject() == LensSubject::RackItem {
+            return self.run_rack_verb(verb);
+        }
+        Some(match self.addressed_command(verb) {
+            Ok(command) => self.run_object_command(command),
+            Err(reason) => {
+                self.set_status(reason);
+                Ok(Outcome::default())
+            }
+        })
+    }
+
+    /// Mute, bypass and solo reach a strip or rack item under the pointer without moving focus,
+    /// so a part can drop out while a phrase stays open.
+    fn run_verb_in_place(&mut self, verb: ObjectVerb) -> Option<Result<Outcome>> {
+        if let Some(done) = self.run_verb_over_mixer(verb) {
+            return Some(done);
+        }
+        let item = self.hovered_rack_item()?;
+        Some(self.run_verb_on_rack_item(item, verb))
     }
 
     /// The stage, side input or Patchbay node under the pointer in the Material Rack. It stands
@@ -532,52 +615,12 @@ impl App {
         None
     }
 
-    fn execute_hover_mute_or_bypass(&mut self, repeat: bool) -> Option<Result<Outcome>> {
-        if repeat {
-            return Some(Ok(Outcome::default()));
-        }
-        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Switch) {
+    fn execute_hover_mute_or_bypass(&mut self) -> Option<Result<Outcome>> {
+        if let Some(done) = self.run_verb_in_place(ObjectVerb::Switch) {
             return Some(done);
         }
-        if let Some(item) = self.hovered_rack_item() {
-            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Switch));
-        }
         self.sync_pointed_object()?;
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::Bank if !self.bank_target_is_material() => {
-                self.run_lane_verb(ObjectVerb::Switch, "mute")
-            }
-            scope
-                if (scope == NormalScope::Bank || keymap::ScopeSet::PatternAll.matches(scope))
-                    && self.addressed_stage().is_some() =>
-            {
-                let stage = self.addressed_stage()?;
-                Some(self.run_object_command(ObjectVerb::Switch.on(stage)))
-            }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                self.run_lane_verb(ObjectVerb::Switch, "mute")
-            }
-            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                let Detail::Effect(id) = self.detail() else {
-                    return None;
-                };
-                Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(id))))
-            }
-            NormalScope::Mixer
-            | NormalScope::DetailRackBus
-            | NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::Switch),
-            NormalScope::GraphComposition => {
-                if let Some(node) = self.selected_node_object() {
-                    if matches!(node.body, NodeBody::Apply { .. }) {
-                        let stage = EntityRef::Node(node.id);
-                        return Some(self.run_object_command(ObjectVerb::Switch.on(stage)));
-                    }
-                }
-                None
-            }
+        match self.normal_scope() {
             NormalScope::DevicesMidi => {
                 if self.midi().cursor() == crate::midi::MidiDeckRow::Pickup.index() {
                     Some(Ok(self.set_midi_pickup_choice(!self.config().midi_pickup)))
@@ -587,42 +630,16 @@ impl App {
                 }
             }
             NormalScope::Macros => self.invert_macro_focused(),
-            _ => {
-                let rack = self.active_track_rack()?;
-                Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack))))
-            }
+            _ => self.run_addressed_verb(ObjectVerb::Switch),
         }
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
-        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Solo) {
+        if let Some(done) = self.run_verb_in_place(ObjectVerb::Solo) {
             return Some(done);
         }
-        if let Some(item) = self.hovered_rack_item() {
-            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Solo));
-        }
         self.sync_pointed_object()?;
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::Bank if !self.bank_target_is_material() => {
-                self.run_lane_verb(ObjectVerb::Solo, "solo")
-            }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                self.run_lane_verb(ObjectVerb::Solo, "solo")
-            }
-            NormalScope::Mixer
-            | NormalScope::DetailRackBus
-            | NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::Solo),
-            _ => {
-                let rack = self.active_track_rack()?;
-                if rack == RackRef::Master {
-                    return None;
-                }
-                Some(self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack))))
-            }
-        }
+        self.run_addressed_verb(ObjectVerb::Solo)
     }
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
@@ -727,18 +744,14 @@ impl App {
             return Some(done);
         }
         self.sync_pointed_object()?;
-        let object = match self.normal_scope() {
-            NormalScope::Mixer
-            | NormalScope::DetailRackBus
-            | NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                if self.hovered_rack_item().is_none() {
-                    if let Some((rack, pin)) = self.selected_quick_pin() {
-                        return Some(self.begin_rack_rename_pin(rack, pin));
-                    }
+        match self.normal_scope() {
+            scope
+                if scope.subject() == LensSubject::RackItem
+                    && self.hovered_rack_item().is_none() =>
+            {
+                if let Some((rack, pin)) = self.selected_quick_pin() {
+                    return Some(self.begin_rack_rename_pin(rack, pin));
                 }
-                return self.run_rack_verb(ObjectVerb::Rename);
             }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
@@ -750,28 +763,13 @@ impl App {
             NormalScope::GraphSignal => return self.signal_graph_route_output(),
             NormalScope::DevicesAudio => return Some(self.apply_rescan_audio()),
             NormalScope::DevicesMidi => return Some(Ok(self.rescan_midi_ports())),
-            NormalScope::GraphComposition => match self.selected_composition_target()? {
-                CompositionTarget::Node(id) => EntityRef::Node(id),
-                CompositionTarget::Lane(id) => EntityRef::Lane(id),
-                _ => return None,
-            },
-            NormalScope::DetailEffect
-            | NormalScope::DetailFilterEffect
-            | NormalScope::Macros
-            | NormalScope::ArrangePlacements
-            | NormalScope::ArrangeEvaluated
-            | NormalScope::Bank
-            | NormalScope::PatternNotes
-            | NormalScope::PatternValues
-            | NormalScope::PatternRhythm
-            | NormalScope::PatternDerived
-            | NormalScope::PatternGenerator => self.addressed_object()?,
-            _ => {
+            NormalScope::Take | NormalScope::Global => {
                 self.open_song_properties(song_props::SongPropRow::Title, false);
                 return Some(Ok(Outcome::default()));
             }
-        };
-        Some(self.run_object_command(ObjectVerb::Rename.on(object)))
+            _ => {}
+        }
+        self.run_addressed_verb(ObjectVerb::Rename)
     }
 
     fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
@@ -779,14 +777,7 @@ impl App {
         if self.is_any_auditioning() {
             return Some(self.stop_audition());
         }
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                let id = self.detail_voice_rack_id()?;
-                Some(self.audition_rack_preview(id))
-            }
+        match self.normal_scope() {
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.audition_active_sample_slice(inst, zone, module))
@@ -794,26 +785,7 @@ impl App {
             NormalScope::Bank if self.bank_slot_addressed() => {
                 Some(self.bank_parts_audition_part())
             }
-            NormalScope::PatternNotes
-            | NormalScope::PatternValues
-            | NormalScope::PatternRhythm
-            | NormalScope::PatternDerived
-            | NormalScope::PatternGenerator
-            | NormalScope::Bank => {
-                let node = self.addressed_node_to("audition")?;
-                Some(self.start_audition(node, None))
-            }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                if let Some(EntityRef::Placement(id)) = self.addressed_object() {
-                    return Some(self.placement_audition(id));
-                }
-                let lane = self.addressed_lane_to("audition")?;
-                Some(self.lane_audition(lane))
-            }
-            _ => {
-                let rack_id = self.active_voice_rack_id()?;
-                Some(self.audition_rack_preview(rack_id))
-            }
+            _ => self.run_addressed_verb(ObjectVerb::Audition),
         }
     }
 
@@ -851,7 +823,7 @@ impl App {
                 Some(if derive {
                     self.begin_authoring(Draft::derive(Some(node)))
                 } else {
-                    self.fork_node(node)
+                    self.apply_fork_node(node, None, None)
                 })
             }
             NormalScope::DetailRackZones => {
@@ -913,15 +885,12 @@ impl App {
             | NormalScope::PatternGenerator
             | NormalScope::Bank
             | NormalScope::DetailEffect
-            | NormalScope::DetailFilterEffect => {
-                let object = self.addressed_object()?;
-                Some(self.run_object_command(ObjectVerb::DeleteContainer.on(object)))
-            }
-            NormalScope::Mixer
+            | NormalScope::DetailFilterEffect
+            | NormalScope::Mixer
             | NormalScope::DetailRackBus
             | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::DeleteContainer),
+            | NormalScope::DetailRackZones => self.run_addressed_verb(ObjectVerb::DeleteContainer),
             NormalScope::Take => Some(self.request_discard_take()),
             NormalScope::Macros => {
                 let slot = self.macro_ui().slot();
@@ -1039,35 +1008,6 @@ impl App {
             return Ok(Outcome::default());
         }
         self.begin_workflow(WorkflowKind::FreezeNode(id))
-    }
-
-    fn fork_node(&mut self, id: Id) -> Result<Outcome> {
-        let source = self.node(id).context("Node missing")?;
-        let name = source.name_str().map(|orig| {
-            crate::unique_name_in(
-                &format!("{orig} fork"),
-                self.doc().project().nodes.iter().filter_map(Node::name_str),
-            )
-        });
-        self.apply_fork_node(id, name, None)
-    }
-
-    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
-        let lane = self.lane(lane_id).context("Lane missing")?;
-        let rack_id = lane.rack;
-        let node = self
-            .selected_placement()
-            .and_then(|pid| self.placement(pid))
-            .filter(|(l, _)| l.id == lane_id)
-            .map(|(_, p)| p.node)
-            .or_else(|| lane.placements.first().map(|p| p.node))
-            .or_else(|| lane.launch.first().map(|e| e.node))
-            .context("This lane has no placed or launchable node to audition")?;
-        if self.audition_node() == Some(node) {
-            self.stop_audition()
-        } else {
-            self.start_audition_on(node, rack_id, None)
-        }
     }
 
     pub(crate) fn execute_delete_or_unlink(
@@ -1310,6 +1250,79 @@ mod tests {
         assert_eq!(app.value_input_view().unwrap().title, "RENAME · Lane");
         app.press_keys(["Esc", "X"]).unwrap();
         assert_eq!(app.confirm_prompt().unwrap().0, "DELETE LANE");
+    }
+
+    /// A lane with nothing on it yet plays its instrument, by key as from its menu.
+    #[test]
+    fn auditioning_an_empty_lane_plays_its_instrument() {
+        let mut project = Project::demo();
+        let lane_id = project.lanes[0].id;
+        project.lanes[0].placements.clear();
+        project.lanes[0].launch.clear();
+        let mut app = App::new_in_memory(project, "empty.json".into()).unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id },
+        );
+        app.press_keys(["a"]).unwrap();
+        assert!(app.is_any_auditioning(), "{}", app.status());
+        assert_eq!(app.audition_node(), None);
+    }
+
+    /// A lane written only in a section still has a phrase to play, and a silence has none.
+    #[test]
+    fn auditioning_finds_what_a_section_writes_on_a_lane() {
+        let (mut app, verse, lanes, _) = verse_song();
+        let phrase = app.project().sheet_items().next().unwrap();
+        let phrase = phrase.as_play().unwrap().node;
+        let launch = app.project().lane(lanes[0]).unwrap().launch.clone();
+        for entry in launch {
+            app.apply(Action::DropLaunchable {
+                lane: lanes[0],
+                node: entry.node,
+            })
+            .unwrap();
+        }
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id: lanes[0] },
+        );
+        app.press_keys(["a"]).unwrap();
+        assert_eq!(app.audition_node(), Some(phrase));
+        app.press_keys(["a"]).unwrap();
+
+        app.apply(Action::SilenceLane {
+            lane: lanes[0],
+            start_step: 0,
+            length_steps: 64,
+            section: Some(verse),
+            instance: None,
+        })
+        .unwrap();
+        let silence = app.project().sheets().at(lanes[0], 0).unwrap().id();
+        click_clip(&mut app, lanes[0], silence);
+        let said = app
+            .press_keys(["a"])
+            .map_or_else(|error| format!("{error:#}"), |_| app.status().to_string());
+        assert!(said.contains("Silence"), "{said}");
+        assert!(!app.is_any_auditioning());
+    }
+
+    /// Where a lens shows nothing that can play, `A` plays the instrument the keyboard plays.
+    #[test]
+    fn audition_without_a_selection_plays_the_chosen_strip() {
+        let mut app = App::new_in_memory(Project::demo(), "strips.json".into()).unwrap();
+        let chosen = app.project().lanes[1].rack;
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+            chosen,
+        )))
+        .unwrap();
+        app.open_deck(DeckKind::Macros).unwrap();
+        assert_eq!(app.jam_rack(), Some(chosen));
+        app.press_keys(["a"]).unwrap();
+        assert_eq!(app.preview_audition_rack(), Some(chosen));
     }
 
     #[test]

@@ -634,9 +634,7 @@ impl App {
         }
 
         for m in project.modulations.iter().filter(|m| m.target == address) {
-            let name = project
-                .node(m.node)
-                .map_or_else(|| "missing".into(), |n| n.display_name());
+            let name = project.node_name(m.node);
             push_unique(name);
         }
 
@@ -698,9 +696,7 @@ impl App {
 
         for m in project.modulations.iter().filter(|m| m.target == address) {
             let label = if m.name.trim().is_empty() {
-                project
-                    .node(m.node)
-                    .map_or_else(|| "Mod".into(), |n| n.display_name())
+                project.node_name(m.node)
             } else {
                 m.name.clone()
             };

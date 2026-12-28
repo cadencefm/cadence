@@ -1075,9 +1075,7 @@ impl App {
 
     pub(super) fn drop_launchable(&mut self, lane: Id, node: Id) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let node_name = self
-            .node(node)
-            .map_or_else(|| format!("#{node}"), |n| n.display_name());
+        let node_name = self.project().node_name(node);
         self.commit(
             vec![Edit::DropLaunchable { lane, node }],
             format!("Dropped {node_name} from {lane_name}"),
@@ -1236,7 +1234,7 @@ impl App {
         let live = &self.session().performance();
         LiveStateSnapshot {
             playing: self.session().performance().playing,
-            step: self.session().transport().step,
+            step: self.session().transport().step(),
             next_step: self.session().performance().next_step,
             sequence: live.sequence,
             active: live.active().to_vec(),
@@ -1273,12 +1271,7 @@ impl App {
 
     /// A short, specific label for a single edit.
     pub(super) fn describe_edit(&self, edit: &Edit) -> String {
-        let node = |id: Id| {
-            self.doc()
-                .project()
-                .node(id)
-                .map_or_else(|| format!("node {id}"), |n| n.display_name())
-        };
+        let node = |id: Id| self.doc().project().node_name(id);
         match edit {
             Edit::SetValue {
                 node: id,
@@ -1510,8 +1503,7 @@ impl App {
         format!(
             "{} ▶ {}",
             self.lane(lane).map_or("?", |l| l.name.as_str()),
-            self.node(node)
-                .map_or_else(|| "?".to_string(), |n| n.display_name())
+            self.project().node_name(node)
         )
     }
 

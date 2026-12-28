@@ -240,6 +240,8 @@ A binding maps an input gesture to a semantic action. The binding resolver also 
 
 A verb on an object is one value, `ObjectCommand`. A key, the target menu, a pointer control and the palette each work out which object they mean, build the command with `ObjectVerb::on` and pass it to `App::run_object_command`. The functions that carry it out are private to `verbs.rs`. To add a verb, extend `ObjectVerb`. To add a surface, resolve its selected row to an `EntityRef`. `RackItem` does this for the Mixer, bus racks and every Sound Rack tab, and gives the reason to show when an item cannot answer a verb.
 
+A menu command that changes a Material stage or a control names that target once, through `StageCommand::on` or `ParamCommand::on`. The menu resolves the target in the current Edit scope when the command runs, so a command that follows a dial reaches the copy the dial just made.
+
 The active overlay owns its input. Only its top frame can accept, cancel or dismiss that interaction. A result can return only to the exact frame that requested it, even if the user opens an identical sheet in the meantime. Closing a frame restores the suspended context, including any eligible preview. An audition or a held note releases its original destination even if focus has moved.
 
 A tile can retain its ID while changing subject or lens. Navigation retires the previous hover. Redrawing under a stationary pointer cannot reclaim keyboard focus. A held marking gesture belongs to one opening of one ring. Hover updates preserve that identity. Entering a child, returning to a parent or reopening an identical menu invalidates the old release.

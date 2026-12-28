@@ -773,6 +773,27 @@ impl App {
             .track_rack(self.project(), || self.focused_graph_entity())
     }
 
+    /// The rack that plays `node`. A Material Rack answers for the phrase it has open and every
+    /// stage that feeds it, since the same stage can feed other lanes too.
+    pub(crate) fn rack_that_plays(&self, node: Id) -> Option<Id> {
+        let (workspace, project) = (self.workspace(), self.project());
+        let pointed = self.hover_context();
+        let tile = pointed.entity.and(pointed.tile);
+        let tile = tile.unwrap_or(self.layout().focus());
+        let material = self
+            .layout()
+            .deck(tile)
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .filter(|deck| {
+                deck.target == crate::layout::Target::Node(node)
+                    || deck.state.material.shows(project, node)
+            })
+            .map(|deck| &deck.state.material);
+        let local = material.and_then(|material| material.edit_scope.local_placement());
+        let scope = local.map_or(EditScope::Definition, EditScope::Placement);
+        workspace.rack_that_plays(project, node, scope, material)
+    }
+
     pub(crate) fn node_rack_id(&self, node: Id, scope: EditScope) -> Option<Id> {
         let material = self
             .pattern_canvas_focused()
@@ -1242,7 +1263,8 @@ mod tests {
             .id;
 
         app.workspace_mut().select_rack(RackRef::Rack(other_rack));
-        app.placement_audition(pl0_id).unwrap();
+        app.run_object_command(crate::verbs::ObjectVerb::Audition.on(EntityRef::Placement(pl0_id)))
+            .unwrap();
         let aud = app
             .session()
             .performance()
@@ -1250,7 +1272,7 @@ mod tests {
             .expect("audition started");
         assert_eq!(
             aud.rack, lane0_rack,
-            "placement_audition must audition on placement's lane.rack, not selected_rack"
+            "a placement plays through its own lane's rack, not the selected one"
         );
     }
 }
