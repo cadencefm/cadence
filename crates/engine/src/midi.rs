@@ -152,6 +152,7 @@ mod ring {
         _pad_tail: CacheLineAlign,
         tail: AtomicUsize,
         dropped: AtomicU64,
+        unsupported: AtomicU64,
         _pad_end: CacheLineAlign,
     }
 
@@ -178,6 +179,7 @@ mod ring {
             _pad_tail: CacheLineAlign,
             tail: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
+            unsupported: AtomicU64::new(0),
             _pad_end: CacheLineAlign,
         });
         (Sender(Arc::clone(&ring)), Receiver { ring, reported: 0 })
@@ -202,9 +204,19 @@ mod ring {
             ring.tail.store(tail.wrapping_add(1), Ordering::Release);
             true
         }
+
+        /// Counts a message that has no [`MidiMessage`] form.
+        #[inline]
+        pub(super) fn skip(&mut self) {
+            self.0.unsupported.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     impl Receiver {
+        pub(super) fn unsupported(&self) -> u64 {
+            self.ring.unsupported.load(Ordering::Relaxed)
+        }
+
         /// Consume the final snapshot after the producer has stopped.
         pub(super) fn finish(mut self) -> Vec<ReceivedMidi> {
             self.drain(MIDI_RING_CAP)
@@ -537,6 +549,8 @@ mod device {
                 move |at_micros, bytes, _| {
                     if let Some(message) = MidiMessage::parse(bytes) {
                         sender.push(at_micros, message);
+                    } else {
+                        sender.skip();
                     }
                 },
                 (),
@@ -579,6 +593,12 @@ mod device {
         /// between drains, from any thread and with no event loop running.
         pub fn is_connected(&self) -> bool {
             is_present(&self.endpoint)
+        }
+
+        /// Messages so far that Cadence has no use for, such as aftertouch. They are only
+        /// counted, and [`Self::drain`] does not mention them.
+        pub fn unsupported(&self) -> u64 {
+            self.events.unsupported()
         }
 
         /// Retire a hardware input off the callback thread, then collect the
@@ -735,6 +755,28 @@ mod device {
                     .collect();
                 let expected = [press(60), press(67), release(60), release(67)];
                 assert_eq!(heard, expected.map(Into::into));
+            }
+
+            #[test]
+            fn aftertouch_is_counted_without_disturbing_the_notes_around_it() {
+                let _turn = take_turns();
+                let name = unique("pads");
+                let client = coremidi::Client::new(&name).unwrap();
+                let pads = client.virtual_source(&name).unwrap();
+                let input = connect_exact(&name).unwrap();
+                for bytes in [
+                    &[0x90, 60, 90][..],
+                    &[0xd0, 70],
+                    &[0xa0, 60, 40],
+                    &[0x80, 60, 0],
+                ] {
+                    pads.received(&coremidi::PacketBuffer::new(0, bytes))
+                        .unwrap();
+                }
+                // Delivery runs on a thread of the system's own.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert_eq!(input.unsupported(), 2);
+                assert_eq!(input.close_and_drain().len(), 2);
             }
 
             #[test]

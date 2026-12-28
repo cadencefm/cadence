@@ -45,6 +45,7 @@ fn main() -> Result<()> {
     let file = File::create_new(&args.file)
         .with_context(|| format!("Creating {}", args.file.display()))?;
     let mut log = Log::new(io::BufWriter::new(file));
+    let writing = || format!("Writing {}", args.file.display());
     writeln!(
         io::stdout(),
         "RECORDING {} · press Enter to stop",
@@ -59,28 +60,35 @@ fn main() -> Result<()> {
     let mut checked = Instant::now();
     let mut connected = true;
     while connected && stopped.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
-        log.record(input.drain())?;
+        log.record(input.drain()).with_context(writing)?;
         if checked.elapsed() >= PORT_CHECK {
             connected = input.is_connected();
             checked = Instant::now();
         }
     }
-    log.record(input.close_and_drain())?;
+    let unsupported = input.unsupported();
+    log.record(input.close_and_drain()).with_context(writing)?;
 
     writeln!(
         io::stdout(),
-        "SAVED {} messages over {:.1} s in {}",
-        log.messages(),
+        "SAVED {} · {:.1} s · messages: {}",
+        args.file.display(),
         log.length().as_secs_f64(),
-        args.file.display()
+        log.messages()
     )?;
+    if unsupported > 0 {
+        writeln!(
+            io::stdout(),
+            "Left out messages Cadence does not use, such as aftertouch: {unsupported}"
+        )?;
+    }
     let mut problems = Vec::new();
     if !connected {
         problems.push("The MIDI input was disconnected".to_owned());
     }
     if log.lost() > 0 {
         problems.push(format!(
-            "{} MIDI messages were lost. Their places are marked in the file",
+            "Messages lost: {}. Their places are marked in the file",
             log.lost()
         ));
     }

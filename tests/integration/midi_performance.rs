@@ -70,7 +70,8 @@ fn a_recording_outlasts_other_ports_and_is_saved_when_its_own_closes() {
         .unwrap()
         .read_to_string(&mut problem)
         .unwrap();
-    assert!(summary.starts_with("SAVED 2 messages"), "{summary}");
+    assert!(summary.starts_with("SAVED"), "{summary}");
+    assert!(summary.trim_end().ends_with("messages: 2"), "{summary}");
     assert!(problem.contains("disconnected"), "{problem}");
     let saved = std::fs::read_to_string(&file).unwrap();
     let commands: Vec<_> = saved
