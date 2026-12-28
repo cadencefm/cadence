@@ -106,6 +106,7 @@ impl App {
         let restored = self.doc.apply_step(step, selection, score)?;
         self.session.publish(live);
         self.session.end_growth();
+        self.capture.record_midi_step(None);
         if follow::material_changed(&previous, self.doc.project()) {
             self.suspend_follow();
         }

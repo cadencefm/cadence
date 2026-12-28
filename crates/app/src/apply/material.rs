@@ -2039,12 +2039,21 @@ impl App {
         if impact.resets_cycle {
             notes.push("cycle timing".into());
         }
-        let display = node.display_name();
+        let (subject, after) = match impact.original {
+            Some(id) => {
+                let name = project.node_name(id);
+                (
+                    format!("this copy of '{name}'"),
+                    " The original plays here again.",
+                )
+            }
+            None => (format!("node '{}'", node.display_name()), ""),
+        };
         if notes.is_empty() {
-            Ok(format!("Delete node '{display}'?"))
+            Ok(format!("Delete {subject}?{after}"))
         } else {
             Ok(format!(
-                "Delete node '{display}' (removes/clears {})?",
+                "Delete {subject} (removes/clears {})?{after}",
                 notes.join(", ")
             ))
         }
@@ -2059,8 +2068,12 @@ impl App {
 
     pub(crate) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.doc().project();
-        let node_name = project.node(id).context("Node missing")?.display_name();
+        project.node(id).context("Node missing")?;
         let impact = collect_node_delete_impact(project, id);
+        let subject = match impact.original {
+            Some(original) => format!("the copy of '{}'", project.node_name(original)),
+            None => format!("node '{}'", project.node_name(id)),
+        };
         let del_nodes: HashSet<Id> = impact.ordered_nodes.iter().copied().collect();
 
         let mut edits = Vec::new();
@@ -2135,6 +2148,9 @@ impl App {
             timing.launch = cadence_core::material::Boundary::Bar;
             edits.push(Edit::SetLiveTiming { timing });
         }
+        for &(scope, target) in &impact.overrides {
+            edits.push(scope.override_edit(target, None)?);
+        }
         // Remove dependent derived nodes before their sources.
         for node_id in impact.ordered_nodes.iter().rev() {
             edits.push(Edit::RemoveNode { id: *node_id });
@@ -2142,9 +2158,9 @@ impl App {
 
         let extra = impact.ordered_nodes.len().saturating_sub(1) + impact.placements;
         let label = if extra > 0 {
-            format!("Deleted node '{node_name}' (+{extra} dependent items)")
+            format!("Deleted {subject} (+{extra} dependent items)")
         } else {
-            format!("Deleted node '{node_name}'")
+            format!("Deleted {subject}")
         };
         let out = self.commit_by_id(edits, label)?;
         if self
@@ -2152,9 +2168,12 @@ impl App {
             .is_some_and(|sid| del_nodes.contains(&sid))
         {
             let owners = self.owners();
-            owners
-                .workspace
-                .select_node(owners.doc.project().nodes.first().map(|n| n.id));
+            match impact.original {
+                Some(original) => owners.workspace.focus_material_replacement(original),
+                None => owners
+                    .workspace
+                    .select_node(owners.doc.project().nodes.first().map(|n| n.id)),
+            }
         }
         self.normalize_focus();
         Ok(out)
@@ -2395,6 +2414,10 @@ struct NodeDeleteImpact {
     harmonies: usize,
     filters: usize,
     resets_cycle: bool,
+    /// Where a section or visit plays one of these nodes in place of another.
+    overrides: Vec<(MaterialEditScope, Id)>,
+    /// The phrase that plays again once the node itself is gone, when it is such a copy.
+    original: Option<Id>,
 }
 
 fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpact {
@@ -2453,6 +2476,23 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         project.timing.launch,
         cadence_core::material::Boundary::Cycle { node } if visited.contains(&node)
     );
+    let sections = project.sections.iter().flat_map(|section| {
+        let scope = MaterialEditScope::SharedSection(section.id);
+        section.node_overrides.iter().map(move |copy| (scope, copy))
+    });
+    let visits = project.instances.iter().flat_map(|visit| {
+        let scope = MaterialEditScope::ThisVisit(visit.id);
+        visit.node_overrides.iter().map(move |copy| (scope, copy))
+    });
+    let (mut overrides, mut original) = (Vec::new(), None);
+    for (scope, &(target, copy)) in sections.chain(visits) {
+        if visited.contains(&copy) {
+            overrides.push((scope, target));
+            if copy == root_id && !visited.contains(&target) {
+                original = Some(target);
+            }
+        }
+    }
     NodeDeleteImpact {
         ordered_nodes: ordered,
         placements,
@@ -2461,6 +2501,8 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         harmonies,
         filters,
         resets_cycle,
+        overrides,
+        original,
     }
 }
 

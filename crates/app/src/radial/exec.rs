@@ -142,7 +142,7 @@ impl App {
             .radial()
             .and_then(RadialMenuState::active_ring)
             .and_then(|ring| ring.petals.get(index)?.bind_target())
-            .map(|(address, label)| (address, label.to_string()));
+            .map(|(address, label)| (self.control_in_scope(address), label.to_string()));
         if let Some((address, label)) = target {
             if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
                 ring.cursor = index;

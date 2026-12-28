@@ -41,13 +41,25 @@ impl LiveSession {
     }
 
     pub(crate) fn set_clock(&mut self, step: u64, next_step: u64, playing: bool) {
+        if step < self.transport.step {
+            self.pass += 1;
+        }
         self.transport.step = step;
         self.perf.next_step = next_step;
-        self.perf.playing = playing;
+        self.set_playing(playing);
     }
 
     pub(crate) fn set_playing(&mut self, playing: bool) {
+        if playing && !self.perf.playing {
+            self.pass += 1;
+        }
         self.perf.playing = playing;
+    }
+
+    /// Which uninterrupted run of playback this is. The clock can show the same step again in a
+    /// later one.
+    pub(crate) fn pass(&self) -> u64 {
+        self.pass
     }
     pub(crate) fn seek(&mut self, now: u64) {
         self.set_clock(now, now, self.perf.playing);

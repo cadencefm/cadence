@@ -161,6 +161,11 @@ impl Workspace {
                 .min_by_key(|lane| Some(lane.rack) != selected)
                 .map(|lane| lane.rack)
         }
+        let known =
+            preferred(project, selected, reads).or_else(|| preferred(project, selected, derives));
+        if known.is_some() {
+            return known;
+        }
         // A copy plays where its section or visit puts it in place of the original.
         let uses = |copies: &[(Id, Id)]| {
             let mut copies = copies.iter();
@@ -180,9 +185,7 @@ impl Workspace {
                 scopes.any(|&scope| project.contains_material(played, node, Some(scope)))
             })
         };
-        preferred(project, selected, reads)
-            .or_else(|| preferred(project, selected, derives))
-            .or_else(|| preferred(project, selected, copied))
+        preferred(project, selected, copied)
     }
 
     pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {

@@ -744,10 +744,14 @@ impl App {
         Ok(self.commit_gesture(edits, label, None, Vec::new())?.0)
     }
 
-    /// As [`Self::commit_edit`], with the copy that took the edit when it is not the node named.
-    pub(crate) fn commit_edit_to_copy(&mut self, edit: Edit) -> Result<(Outcome, Option<Id>)> {
-        let label = self.describe_edit(&edit);
-        self.commit_gesture(vec![edit], label, None, Vec::new())
+    /// As [`Self::commit`], with the copy that took the edit when it is not the node named.
+    pub(crate) fn commit_to_copy(
+        &mut self,
+        edits: Vec<Edit>,
+        label: String,
+        rides: Vec<Ride>,
+    ) -> Result<(Outcome, Option<Id>)> {
+        self.commit_gesture(edits, label, None, rides)
     }
 
     /// The stage an edit to `id` reads and changes now. A visit or section has its own copy after
@@ -885,7 +889,8 @@ impl App {
         Ok(self.commit_exactly(edits, label, rides)?.0)
     }
 
-    fn commit_exactly(
+    /// As [`Self::commit_by_id`], with the copy "from here" made of the node named.
+    pub(crate) fn commit_exactly(
         &mut self,
         edits: Vec<Edit>,
         label: String,

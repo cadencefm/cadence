@@ -796,6 +796,82 @@ fn a_menu_keeps_what_its_own_dial_just_changed() {
     }
 }
 
+/// Deleting a section's or visit's copy brings the shared phrase back there.
+#[test]
+fn deleting_a_copy_brings_the_original_back() {
+    for scope in [
+        MaterialEditScope::ThisVisit(41),
+        MaterialEditScope::SharedSection(30),
+    ] {
+        let mut app = two_visit_app();
+        edit_second_visit(&mut app);
+        let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+            tile,
+            scope,
+        })
+        .unwrap();
+        let before = app.project().clone();
+        app.press_keys(["q"]).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+            stamp: app.overlay_stamp().unwrap(),
+            index: 0,
+            norm: 0.25,
+        })
+        .unwrap();
+        let edited = app.project().clone();
+        app.press_keys(["t", "c", "x"]).unwrap();
+        assert!(app.status().contains("this copy of 'Chord Cell'"));
+        app.press_keys(["Enter"]).unwrap();
+        assert_eq!(app.project(), &before, "{scope:?} {}", app.status());
+        assert_eq!(material_rack(&app).focused_stage_id, 1);
+        app.apply(cadence_app::Action::Undo).unwrap();
+        assert_eq!(app.project(), &edited);
+    }
+}
+
+/// A Macro linked from a dial moves the copy that the dial just changed.
+#[test]
+fn linking_a_moved_dial_links_the_copy_in_use() {
+    use cadence_core::params::{NodeParam, ParamRef};
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 4,
+        step: None,
+    })
+    .unwrap();
+    app.press_keys(["q"]).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+        stamp: app.overlay_stamp().unwrap(),
+        index: 0,
+        norm: 0.5,
+    })
+    .unwrap();
+    let copy = material_rack(&app).focused_stage_id;
+    assert_ne!(copy, 4);
+    let open_links =
+        cadence_app::pointer::SheetOp::Ring(cadence_app::pointer::RingOp::Bind { index: 0 });
+    app.apply_pointer_op(app.overlay_stamp().unwrap().respond(open_links))
+        .unwrap();
+    app.press_keys(["w", "1"]).unwrap();
+    let linked: Vec<_> = app
+        .project()
+        .macros
+        .iter()
+        .flat_map(|control| control.bindings.iter().map(|binding| binding.target))
+        .collect();
+    assert_eq!(
+        linked,
+        [ParamRef::Node {
+            node: copy,
+            param: NodeParam::ArpRate
+        }]
+    );
+}
+
 /// An octave shift on a derived stage adds a transform. It follows the Edit scope as a shift of
 /// the notes themselves does.
 #[test]
@@ -855,12 +931,7 @@ fn a_recorded_key_lands_in_the_visit_being_edited() {
 
 fn play_chord(app: &mut App) {
     for note in [60, 64, 67] {
-        app.handle_midi(MidiMessage::NoteOn {
-            channel: 0,
-            note,
-            velocity: 100,
-        })
-        .unwrap();
+        play_key(app, note);
     }
 }
 
@@ -883,22 +954,80 @@ fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
     assert_eq!(events[0].chord.len(), 2);
 }
 
-/// "From here" starts a new phrase for the rest of the song. The whole chord joins it, so every
-/// later repeat plays all of it.
+fn chord_sizes(app: &App, node: u64) -> Vec<usize> {
+    let NodeBody::Notes { events, .. } = &app.node(node).unwrap().body else {
+        unreachable!()
+    };
+    events.iter().map(|event| 1 + event.chord.len()).collect()
+}
+
+fn play_key(app: &mut App, note: u8) {
+    app.handle_midi(MidiMessage::NoteOn {
+        channel: 0,
+        note,
+        velocity: 100,
+    })
+    .unwrap();
+}
+
+/// "From here" starts a new phrase for the rest of the song. The whole chord joins it, even when
+/// it is chosen while the chord is held, so every later repeat plays all of it.
 #[test]
 fn a_chord_recorded_from_here_stays_together_in_every_later_repeat() {
+    for keys_before in [0, 1] {
+        let mut app = two_visit_app();
+        edit_second_visit(&mut app);
+        app.apply(cadence_app::Action::Play { playing: true })
+            .unwrap();
+        app.toggle_midi_record();
+        for (index, note) in [60, 64, 67].into_iter().enumerate() {
+            if index == keys_before {
+                app.set_from_here(true);
+            }
+            play_key(&mut app, note);
+        }
+        let later = app.selected_node().unwrap();
+        assert_eq!(chord_sizes(&app, later), [3], "{keys_before}");
+    }
+}
+
+/// A chord ends when playback stops or its first key is undone, even though the next key can
+/// fall on the same step of the song.
+#[test]
+fn a_new_take_or_an_undo_starts_a_new_chord() {
+    use cadence_app::Action;
     let mut app = two_visit_app();
-    edit_second_visit(&mut app);
-    app.apply(cadence_app::Action::Play { playing: true })
-        .unwrap();
+    app.apply(Action::SelectNode { node: 1 }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
     app.toggle_midi_record();
-    app.set_from_here(true);
-    play_chord(&mut app);
-    let whole = |node: &Node| match &node.body {
-        NodeBody::Notes { events, .. } => events.iter().all(|event| event.chord.len() == 2),
-        _ => true,
-    };
-    assert!(app.project().nodes.iter().all(whole));
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 60);
+    app.apply(Action::Undo).unwrap();
+    play_key(&mut app, 62);
+    assert_eq!(chord_sizes(&app, 1), [1]);
+    play_key(&mut app, 65);
+    assert_eq!(chord_sizes(&app, 1), [2]);
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 67);
+    assert_eq!(chord_sizes(&app, 1), [1]);
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    let first = app.node(1).unwrap().clone();
+    app.apply(Action::CreateNode {
+        name: Some("Answer".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: Vec::new(),
+        },
+    })
+    .unwrap();
+    let answer = app.selected_node().unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    play_key(&mut app, 72);
+    assert_eq!(chord_sizes(&app, answer), [1], "{}", app.status());
+    assert_eq!(app.node(1), Some(&first));
 }
 
 /// Recording can also start from another lens, where the edit may move the selection.

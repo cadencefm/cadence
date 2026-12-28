@@ -320,6 +320,7 @@ impl App {
         let chord = self.midi().recorded_step().filter(|step| {
             playing
                 && step.document == self.doc().identity()
+                && step.pass == self.session().pass()
                 && step.transport == self.transport_step()
                 && step.song == song_step
                 && self.node(step.node).is_some()
@@ -393,14 +394,16 @@ impl App {
             }
         };
         let transport = self.transport_step();
-        let (mut out, copy) = if chord.is_some() {
-            (self.commit_edit_by_id(edit)?, None)
-        } else {
-            self.commit_edit_to_copy(edit)?
+        let commit = match chord {
+            Some(_) => App::commit_exactly,
+            None => App::commit_to_copy,
         };
+        let change = self.describe_edit(&edit);
+        let (mut out, copy) = commit(self, vec![edit], change, Vec::new())?;
         let recorded_step = playing.then(|| MidiRecordingStep {
             document: self.doc().identity(),
             node: copy.unwrap_or(node_id),
+            pass: self.session().pass(),
             transport,
             song: song_step,
         });

@@ -117,6 +117,7 @@ impl AuditionController {
 pub(crate) struct LiveSession {
     perf: Performance,
     transport: Transport,
+    pass: u64,
     follow: FollowState,
     takes: TakeSession,
     audio_score: ScoreWindow,
@@ -139,6 +140,7 @@ impl LiveSession {
         Self {
             perf,
             transport: Transport::default(),
+            pass: 0,
             follow: FollowState::default(),
             takes: TakeSession::new(take_armed),
             audio_score,
