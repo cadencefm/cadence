@@ -19,17 +19,17 @@ const PORT_CHECK: Duration = Duration::from_secs(1);
     version,
     about = "Save what a MIDI controller plays, with its original timing",
     after_help = "\
-Cadence can stay connected to the same controller while this runs.
+On macOS and Linux, Cadence can stay connected to the same controller while this runs.
 Run cadence --list-midi to see the available inputs.
 Each line holds a time in milliseconds from the first message, then a command:
   at 0.000 on 1 60 96
   at 512.250 off 1 60
-Replay it by typing play FILE in cadence-midi."
+Replay it by typing play FILE in cadence-midi, on macOS or Linux."
 )]
 struct Args {
     /// New file for the performance. An existing file is left alone.
     file: PathBuf,
-    /// Input port whose name contains PORT (any port if omitted).
+    /// Input port whose name contains PORT (the first port if omitted).
     #[arg(
         long,
         value_name = "PORT",

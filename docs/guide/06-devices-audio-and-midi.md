@@ -88,21 +88,31 @@ For automation, keep standard input open, wait for the editor to connect, then s
 
 ### Save a performance from your controller
 
-Keep the exact push and pull of a passage while you decide what to do with it. `cadence-midi-log` listens to your controller alongside Cadence and writes down every key, knob and bend with its original timing.
+Catch an idea while it is still in your hands, then hear that same performance through other sounds. `cadence-midi-log` listens to your controller alongside Cadence and writes down every key, pad, knob and bend with its original timing.
 
-1. Run `cadence --list-midi` to find your controller’s name.
-2. Run `cadence-midi-log first-idea.txt --midi-in Minilab3`, using part of that name. From the repository, use `cargo run --bin cadence-midi-log -- first-idea.txt --midi-in Minilab3`.
-3. Play. Cadence can stay connected to the same controller, so you hear yourself as usual. Press `Enter` in the terminal when you finish.
-4. To hear it again, start `cadence-midi`, choose its port as Cadence’s MIDI input, then type `play first-idea.txt`. Choose another sound and type it again.
+Start with the controller connected and a lane or rack selected, so that you hear yourself. Work in a terminal, in the folder where you want to keep the file.
 
-Each line of the file is a time in milliseconds from your first note, followed by a command that `cadence-midi` understands. You can trim or change it in a text editor.
+1. Run `cadence --list-midi` and find your controller under **MIDI Input Ports**.
+2. Run `cadence-midi-log first-idea.txt --midi-in Minilab3`, with any part of your controller’s name in place of `Minilab3`. When it prints `RECORDING`, play. Cadence keeps responding as usual.
+3. Press `Enter` in the terminal to finish. It prints `SAVED` with the length and the number of messages.
+4. Run `cadence-midi` in the same folder. In **Devices → MIDI**, choose **Cadence Virtual** as the input. Leave MIDI recording off to listen without writing notes.
+5. Type `play first-idea.txt` in the terminal. Listen for the push and pull you played. Select another lane or rack and type it again. Press `Enter` during a replay to stop it and release its keys.
+6. To play the controller again, choose it as the input in **Devices → MIDI**. Then type `quit` in the terminal.
+
+From the repository, put `cargo run --` in place of `cadence`, `cargo run --bin cadence-midi-log --` in place of `cadence-midi-log`, and `cargo run --bin cadence-midi` in place of `cadence-midi`. Replaying needs macOS or Linux.
+
+Each line of the file is a time in milliseconds from the first thing you played, followed by a command that `cadence-midi` understands.
 
 ```text
 at 0.000 on 1 60 96
 at 512.250 off 1 60
 ```
 
-The file keeps played time. It does not know the song’s tempo or bar lines, and playing it back does not write a phrase. If the controller is unplugged or messages are lost, the recorder says so and keeps what arrived. It never replaces an existing file.
+Open it in a text editor to change a note or a velocity. If the good part starts late, delete the lines before it and the replay starts there. Typing `play` checks the whole file first and names any line it cannot read, before you hear anything.
+
+The file keeps played time. It does not know the song’s tempo or bar lines.
+
+Other devices can come and go while you record. If the controller itself is unplugged, the recording ends and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file.
 
 ## Set studio defaults
 
