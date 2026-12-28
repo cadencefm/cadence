@@ -206,7 +206,7 @@ impl App {
                             }
                         } else if patchbay_pos.is_some() {
                             let owners = self.owners();
-                            owners.workspace.reveal_patchbay_module(
+                            owners.workspace.point_at_patchbay_module(
                                 owners.doc.project(),
                                 rack_id,
                                 zone_id,

@@ -12,6 +12,8 @@
 //!
 //! All colors come strictly from caller-provided [`Color`] tokens or [`Theme`] — zero
 //! hardcoded RGBA values live here. Scissor clips are scoped exclusively via [`DisplayList::with_clip`].
+use cadence_app::layout::{GraphViewport, GraphWindow};
+
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
@@ -219,20 +221,14 @@ impl<'a> CableEdge<'a> {
 pub struct CableGraph<'a> {
     pub columns: &'a [CableColumn<'a>],
     pub edges: &'a [CableEdge<'a>],
-    /// Focused column for active header styling and overflow scroll centering.
+    /// Column of the graph's cursor, drawn with the active header.
     pub selected_col: Option<usize>,
-    /// Focused row inside `selected_col` used to center overflow scroll slices.
+    /// Row of the graph's cursor inside `selected_col`.
     pub selected_row: usize,
     /// Optional background canvas hit target emitted before cables and node cards.
     pub canvas_hit: Option<HitTarget>,
-    /// Horizontal column/gap zoom scale (`1.0` preserves default layout identically).
-    pub zoom_h: f32,
-    /// Vertical card height/gap zoom scale (`1.0` preserves default layout identically).
-    pub zoom_v: f32,
-    /// Optional decoupled horizontal column scroll anchor (pans columns without mutating `selected_col`).
-    pub col_scroll: Option<usize>,
-    /// Optional decoupled vertical row scroll offset (pans overflowing column rows without mutating `selected_row`).
-    pub row_scroll: Option<usize>,
+    /// Zoom, scroll and the cell an unscrolled view centers on.
+    pub viewport: GraphViewport,
 }
 
 impl<'a> CableGraph<'a> {
@@ -248,10 +244,7 @@ impl<'a> CableGraph<'a> {
             selected_col,
             selected_row,
             canvas_hit: None,
-            zoom_h: 1.0,
-            zoom_v: 1.0,
-            col_scroll: None,
-            row_scroll: None,
+            viewport: GraphViewport::FIT,
         }
     }
 
@@ -260,20 +253,18 @@ impl<'a> CableGraph<'a> {
         self
     }
 
-    pub const fn with_zoom(mut self, zoom_h: f32, zoom_v: f32) -> Self {
-        self.zoom_h = zoom_h;
-        self.zoom_v = zoom_v;
+    pub const fn with_viewport(mut self, viewport: GraphViewport) -> Self {
+        self.viewport = viewport;
         self
     }
 
-    pub const fn with_scroll(
-        mut self,
-        col_scroll: Option<usize>,
-        row_scroll: Option<usize>,
-    ) -> Self {
-        self.col_scroll = col_scroll;
-        self.row_scroll = row_scroll;
-        self
+    /// The column an unscrolled view centers on, and the row within it.
+    fn center(&self) -> (Option<usize>, usize) {
+        self.viewport
+            .center
+            .map_or((self.selected_col, self.selected_row), |(col, row)| {
+                (Some(col), row)
+            })
     }
 }
 
@@ -433,13 +424,15 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             dl.push_hit_rect(canvas, hit);
         }
         let col_count = graph.columns.len();
-        let zoom_h = if graph.zoom_h.is_finite() {
-            graph.zoom_h.clamp(0.5, 2.5)
+        let view = graph.viewport;
+        let (center_col, center_row) = graph.center();
+        let zoom_h = if view.horizontal.is_finite() {
+            view.horizontal.clamp(0.5, 2.5)
         } else {
             1.0
         };
-        let zoom_v = if graph.zoom_v.is_finite() {
-            graph.zoom_v.clamp(0.5, 2.5)
+        let zoom_v = if view.vertical.is_finite() {
+            view.vertical.clamp(0.5, 2.5)
         } else {
             1.0
         };
@@ -474,11 +467,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         let (scroll_x, edge_columns) = if total_w - usable_w > total_w * f32::EPSILON {
             let pitch = col_w + gap_x;
             let margin = (usable_w - col_w).max(0.0) * 0.5;
-            let anchor = graph
-                .col_scroll
-                .or(graph.selected_col)
-                .unwrap_or(0)
-                .min(col_count - 1);
+            let anchor = view.column.or(center_col).unwrap_or(0).min(col_count - 1);
             let scroll = (anchor as f32 * pitch - margin).clamp(0.0, total_w - usable_w);
             (scroll, (margin / pitch).floor() as usize)
         } else {
@@ -496,9 +485,8 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                 crect,
                 col.nodes.len(),
                 has_inline_pills,
-                graph.selected_col == Some(c),
-                graph.selected_row,
-                graph.row_scroll,
+                (center_col == Some(c)).then_some(center_row),
+                view.row,
                 zoom_v,
             );
             for (slot, node) in slots.iter_mut().zip(&col.nodes) {
@@ -524,11 +512,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             }
         }
         dl.hits
-            .record_graph_window(cadence_app::layout::GraphWindow::measured(
-                edge_columns,
-                first_row,
-                last_start,
-            ));
+            .record_graph_window(GraphWindow::measured(edge_columns, first_row, last_start));
 
         // Column headers & subtle 2-stop recessed column backplates.
         for (c, (col, lay)) in graph.columns.iter().zip(&col_layouts).enumerate() {
@@ -703,13 +687,11 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn layout_column(
     crect: Rect,
     node_count: usize,
     has_inline_pills: bool,
-    is_selected_col: bool,
-    selected_row: usize,
+    center_row: Option<usize>,
     row_scroll: Option<usize>,
     zoom_v: f32,
 ) -> (ColLayout, Vec<NodeSlot>) {
@@ -775,8 +757,8 @@ fn layout_column(
         } else {
             0
         }
-    } else if is_selected_col {
-        crate::display::centered_window_start(selected_row, node_count, vis_count)
+    } else if let Some(row) = center_row {
+        crate::display::centered_window_start(row, node_count, vis_count)
     } else {
         0
     };
