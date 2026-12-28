@@ -369,6 +369,9 @@ mod device {
             .collect()
     }
 
+    /// Only a port that has left the list counts as lost, because the editor would reconnect
+    /// on every scan to one that is offline but still listed, whereas the recorder never
+    /// reconnects and checks the offline mark with [`MidiInput::is_connected`].
     fn scan<M: midir::MidiIO>(device: &M, active: Option<&M::Port>) -> Result<MidiPortScan>
     where
         M::Port: PartialEq,
