@@ -17,6 +17,9 @@ mod mixer_shortcuts;
 #[path = "pointer_hit_dispatch/sample_markers.rs"]
 mod sample_markers;
 
+#[path = "pointer_hit_dispatch/menus_in_place.rs"]
+mod menus_in_place;
+
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{

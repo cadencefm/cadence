@@ -482,9 +482,8 @@ impl PointerController {
         };
 
         self.right_ray = RadialRayGesture::begin(
-            app,
+            app.begin_pointer_radial(rad_target, [x, y]).ok(),
             &mut outcome,
-            rad_target,
             RayTrigger::RightButton,
             [x, y],
         );
@@ -568,54 +567,36 @@ impl PointerController {
         self.cancel_active_drag(app);
         let [x, y] = self.cursor_pos.unwrap_or(fallback_pos);
         let mut outcome = Outcome::default();
-        let mut redraw = true;
         let mut radial_req = None;
 
-        let cross_deck_suppressed = frame.interaction.hover_suppressed;
-        let target = if let Some(leader) = pie.leader() {
-            RadialTarget::Leader(leader)
-        } else if let Some(entry) = self
-            .cursor_pos
-            .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
-            .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
-            .filter(|_| !cross_deck_suppressed)
-        {
-            self.focus_and_select_entity(
-                x,
-                y,
-                entry.target,
-                entry.bounds,
-                frame,
-                hits,
-                app,
-                &mut outcome,
-                &mut redraw,
-            );
-            let tile = resolve_tile_at(x, y, entry.target, frame, hits);
-            let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)
-                .unwrap_or(frame.interaction.focus);
-            let req = RadialRequest {
-                target: entry.target,
-                anchor_x: x,
-                anchor_y: y,
-            };
-            self.last_radial_request = Some(req);
-            radial_req = Some(req);
-            rad_target
+        let menu = if let Some(leader) = pie.leader() {
+            app.begin_pointer_radial(RadialTarget::Leader(leader), [x, y])
         } else {
-            frame.interaction.focus
+            self.sync_hover_with_app(app, frame, hits);
+            if let Some(hovered) = self
+                .hovered
+                .filter(|h| !matches!(h.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
+            {
+                let req = RadialRequest {
+                    target: hovered.target,
+                    anchor_x: x,
+                    anchor_y: y,
+                };
+                self.last_radial_request = Some(req);
+                radial_req = Some(req);
+            }
+            app.begin_target_radial([x, y])
         };
         self.right_ray = RadialRayGesture::begin(
-            app,
+            menu.ok(),
             &mut outcome,
-            target,
             RayTrigger::PieKey(pie.key()),
             [x, y],
         );
 
         PointerResult {
             outcome,
-            redraw,
+            redraw: true,
             cursor: self.current_cursor(frame),
             radial: radial_req,
             hovered: self.hovered.map(|h| h.target),

@@ -6,7 +6,7 @@
 use super::*;
 use crate::commands::{self as keymap, NormalScope, NormalVerb};
 use crate::layout::ScoreInlineFocus;
-use crate::pointer::HoveredEntity;
+use crate::pointer::{HoveredContext, HoveredEntity};
 use crate::verbs::ObjectVerb;
 
 impl App {
@@ -100,10 +100,13 @@ impl App {
 
     /// Focus the hovered tile (without overriding the deck's cursor/selection).
     pub(crate) fn focus_hovered_spot_for_action(&mut self) {
-        let Some(hov) = self.hovered_context() else {
-            return;
-        };
-        let target_tile = hov.tile.or_else(|| self.layout().find_kind(hov.deck?));
+        if let Some(hov) = self.hovered_context() {
+            self.focus_spot(&hov);
+        }
+    }
+
+    fn focus_spot(&mut self, spot: &HoveredContext) {
+        let target_tile = spot.tile.or_else(|| self.layout().find_kind(spot.deck?));
         if let Some(tile_id) = target_tile {
             self.focus_tile(tile_id);
         }
@@ -114,11 +117,25 @@ impl App {
     /// Return `None` when a stale projected hit must consume the command,
     /// preventing a fallback to an unrelated selection.
     pub(crate) fn sync_hovered_selection_for_action(&mut self) -> Option<()> {
-        let Some(hov) = self.hovered_context() else {
-            return Some(());
-        };
+        if self.pointed_is_stale() {
+            return None;
+        }
+        self.hovered_context()
+            .map_or(Some(()), |hov| self.select_pointed(hov))
+    }
+
+    /// Whether the lens under the pointer has changed since it was drawn.
+    pub(crate) fn pointed_is_stale(&self) -> bool {
+        matches!(
+            self.hovered_context().and_then(|at| at.entity),
+            Some(HoveredEntity::Lens(hit)) if !hit.is_current(self)
+        )
+    }
+
+    /// Move focus and selection to a place the pointer was over.
+    pub(crate) fn select_pointed(&mut self, hov: HoveredContext) -> Option<()> {
         if !matches!(hov.entity, Some(HoveredEntity::Lens(_))) {
-            self.focus_hovered_spot_for_action();
+            self.focus_spot(&hov);
         }
         let Some(entity) = hov.entity else {
             return Some(());
@@ -359,7 +376,7 @@ impl App {
             }
 
             // ── Cursor Pie Radials (`Q`, `G`, `T`, `Z`, `V`) ──
-            NormalVerb::OpenTargetPie => Some(self.open_radial_from_focus()),
+            NormalVerb::OpenTargetPie => Some(self.open_target_radial()),
             NormalVerb::OpenLeader(leader) => {
                 self.open_leader_radial(leader);
                 None

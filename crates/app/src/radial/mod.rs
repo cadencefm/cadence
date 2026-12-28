@@ -9,12 +9,160 @@ mod leaders;
 
 use crate::drafts::WorkflowKind;
 use crate::layout::{DeckKind, TileId};
+use crate::pointer::HoveredContext;
 use crate::verbs::ObjectCommand;
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKindTag, RackRef};
 use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::ModuleKindTag;
+
+impl RadialCommand {
+    /// Whether this item edits at the cursor of a lens, or opens an editor for what is selected
+    /// there. Choosing it moves focus and selection to where the menu was opened. Every other
+    /// item names all it acts on, so the player stays where they were.
+    fn works_in_lens(&self) -> bool {
+        match self {
+            Self::ToggleFoldSharedLanes
+            | Self::CreateAndPlacePatternOnLane { .. }
+            | Self::PlaceExistingOnLane { .. }
+            | Self::OpenCreateChooser
+            | Self::NewEuclideanNode
+            | Self::QuantizePatternNotes { .. }
+            | Self::PatternTransform { .. }
+            | Self::TogglePatternGhosts
+            | Self::PatternVoicing { .. }
+            | Self::PatternStackVoice
+            | Self::PatternTonnetz { .. }
+            | Self::PatternTieMerge
+            | Self::PatternTupletSplit { .. }
+            | Self::PatternNoteTweak { .. }
+            | Self::InsertPatternNote { .. }
+            | Self::DeletePatternNote { .. }
+            | Self::ToggleRhythmStep { .. }
+            | Self::ClearRhythmStep { .. }
+            | Self::DeleteValuePoint { .. }
+            | Self::ClearPatternPitchRow { .. }
+            | Self::SetValueInterpolation(_)
+            | Self::TogglePhraseBloom
+            | Self::TogglePatternEditScope
+            | Self::FreezeNode { .. }
+            | Self::InspectNode { .. }
+            | Self::BranchPattern { .. }
+            | Self::AssignValueToParam { .. }
+            | Self::BrowseSamples
+            | Self::SampleBrowseAssign
+            | Self::ShowModLinks
+            | Self::OpenLinksMenu
+            | Self::BeginWorkflow(_)
+            | Self::FollowSource
+            | Self::NavigateEdge { .. }
+            | Self::KeepTakeSelection
+            | Self::WindowCycleFocus
+            | Self::WindowZoomActive
+            | Self::WindowTogglePin
+            | Self::WindowCloseDeck
+            | Self::WindowOnlyDeck
+            | Self::WindowFocusDir(_)
+            | Self::WindowZoomView(_)
+            | Self::WindowZoomViewReset
+            | Self::SetArrangeView(_)
+            | Self::SetRackTab(_)
+            | Self::SetGraphMode(_)
+            | Self::SetDevicesTab(_)
+            | Self::AddTileKind(_) => true,
+            Self::Object(_)
+            | Self::OpenArrangePlacement { .. }
+            | Self::InspectPlacement { .. }
+            | Self::WrapPlacement { .. }
+            | Self::OpenWrapPlacementForm { .. }
+            | Self::ForkPlacement { .. }
+            | Self::OwnSectionBlock { .. }
+            | Self::RevertSectionBlock { .. }
+            | Self::ClearPlacementExceptions { .. }
+            | Self::DuplicatePlacement { .. }
+            | Self::BounceLane { .. }
+            | Self::OpenChainStage { .. }
+            | Self::WrapChainStage { .. }
+            | Self::UnwrapChainStage { .. }
+            | Self::AuditionLane { .. }
+            | Self::OpenRack { .. }
+            | Self::EditSection { .. }
+            | Self::AppendSectionPass { .. }
+            | Self::CreateRootMaterial { .. }
+            | Self::OpenMaterialInPattern { .. }
+            | Self::PlaceMaterialOnSelectedLane { .. }
+            | Self::AddMaterialToLaunch { .. }
+            | Self::EditNodeDefinition { .. }
+            | Self::DerivePattern { .. }
+            | Self::ForkNode { .. }
+            | Self::AuditionNode { .. }
+            | Self::SetNodeValueMode { .. }
+            | Self::RackAddModule { .. }
+            | Self::RackTogglePinModule { .. }
+            | Self::BrowseRackSamples { .. }
+            | Self::OpenPresetBrowser { .. }
+            | Self::AuditionRack { .. }
+            | Self::RackAddZone { .. }
+            | Self::RackOpenWaveform { .. }
+            | Self::RouteRack { .. }
+            | Self::OpenGrooveBrowser { .. }
+            | Self::ForkGroove { .. }
+            | Self::MoveEffect { .. }
+            | Self::MoveEffectRack { .. }
+            | Self::AddEffect { .. }
+            | Self::AddRackModulator { .. }
+            | Self::CycleRackModulatorTriggerLane { .. }
+            | Self::AddRackModLink { .. }
+            | Self::FocusRackChain { .. }
+            | Self::AddBusRack
+            | Self::AddDuck { .. }
+            | Self::CreateSend { .. }
+            | Self::ClearRackMeters { .. }
+            | Self::SampleAudition { .. }
+            | Self::SampleDetectTransients { .. }
+            | Self::SampleEqualGridSlice { .. }
+            | Self::SampleRenameSlice { .. }
+            | Self::SampleClearSlices { .. }
+            | Self::SampleProcess { .. }
+            | Self::SampleBuildPadKit { .. }
+            | Self::SampleWriteRiff { .. }
+            | Self::BankOpenPattern { .. }
+            | Self::BankAudition { .. }
+            | Self::GraphOpenNode(_)
+            | Self::MacroAddBinding { .. }
+            | Self::ClearMacro { .. }
+            | Self::InvertMacroBinding { .. }
+            | Self::ToggleRackPin { .. }
+            | Self::MidiLearnParam { .. }
+            | Self::BindParamToMacro { .. }
+            | Self::AttachModulation { .. }
+            | Self::UnlinkAllModulations { .. }
+            | Self::ResetParamDefault { .. }
+            | Self::ExactParamInput { .. }
+            | Self::GoDeck(_)
+            | Self::ToggleOutputMonitor
+            | Self::EnterJam
+            | Self::OpenFileHub
+            | Self::OpenSongProperties
+            | Self::OpenSettings
+            | Self::Transport(_)
+            | Self::WindowLayoutPreset(_)
+            | Self::OpenSectionDetail { .. }
+            | Self::FinishStaging(_)
+            | Self::ResetDeckZoom { .. }
+            | Self::OpenPalette
+            | Self::OpenHelp
+            | Self::SetTileKind { .. }
+            | Self::ClearPattern { .. }
+            | Self::DiscardTake
+            | Self::DevicesRescan
+            | Self::DevicesRestartAudio
+            | Self::DevicesAudioPanic
+            | Self::DevicesSaveConfig => false,
+        }
+    }
+}
 
 /// Hard maximum capsule petals rendered on any single radial ring.
 /// Lists exceeding 8 items automatically chunk into 7 primary petals + a `"More ▸"` sub-ring.
@@ -947,18 +1095,31 @@ impl RadialRing {
 pub struct RadialMenuState {
     pub target: RadialTarget,
     pub origin: RadialOrigin,
+    /// Where a key opened this menu. Focus and selection stay behind until an item that works
+    /// there is chosen.
+    pointed: Option<HoveredContext>,
     stack: Vec<RadialRing>,
     ring: crate::generation::Generation,
 }
 
 impl RadialMenuState {
-    fn new(target: RadialTarget, origin: RadialOrigin, root: RadialRing) -> Self {
+    fn new(
+        target: RadialTarget,
+        origin: RadialOrigin,
+        root: RadialRing,
+        pointed: Option<HoveredContext>,
+    ) -> Self {
         Self {
             target,
             origin,
+            pointed,
             stack: vec![root],
             ring: Default::default(),
         }
+    }
+
+    pub(crate) fn pointed(&self) -> Option<&HoveredContext> {
+        self.pointed.as_ref()
     }
 
     pub fn depth(&self) -> usize {

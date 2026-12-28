@@ -18,7 +18,7 @@ Keep one hand on the mouse or trackpad and the other near `W A S D`. Try droppin
 2. While the bass is playing, move the pointer over the name **Saw** in the Mixer. You don’t need to click. Tap `W` to mute the lead, then `W` again to bring it back.
 3. Look at the Score. Your selection is still there. Clicking a strip would have selected it. Pointing let you make a quick change without leaving the phrase.
 
-Each view in a tile is called a **lens**. In Studio, many keys act on the object you point at. Use `S` to solo a strip or `Q` to see the choices for a particular object. After you focus a lens with a key, a parked pointer stays out of the way until you move it again.
+Each view in a tile is called a **lens**. In Studio, many keys act on the object you point at. Use `S` to solo a strip or `Q` to see the choices for a particular object. Opening a menu with `Q` leaves you where you are, so you can mute or balance another strip and carry on with the phrase you were editing. Choices that edit notes or open an editor take you there. After you focus a lens with a key, a parked pointer stays out of the way until you move it again.
 
 ## Change both phrases
 

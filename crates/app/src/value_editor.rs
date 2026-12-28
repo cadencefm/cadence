@@ -851,7 +851,8 @@ impl App {
             self.can_edit_current_node_notes(),
             "Open a literal Notes node, Variation, or Placement scope first"
         );
-        let Some((_, _, current_display)) = self.read_note_sculpt_field(node_id, step, field)
+        let Some((_, _, current_display)) =
+            self.read_note_sculpt_field(node_id, step, field, self.note_place(None))
         else {
             self.set_status("Empty step · add a note first");
             return Ok(Outcome::default());

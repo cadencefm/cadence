@@ -6,6 +6,7 @@ use super::{
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
+use crate::pointer::HoveredContext;
 use crate::state::OverlayCard;
 use crate::{
     App, BounceScope, ChainSite, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -28,15 +29,22 @@ impl App {
         self.overlays_mut().radial_mut()
     }
 
-    /// Summon the Target/Context Pie (`Q`), targeting whatever entity or parameter knob/bar
-    /// is hovered under the cursor and falling back cleanly to the active deck's selection.
-    pub fn open_radial_from_focus(&mut self) -> Result<Outcome> {
-        let (target, origin) = self.radial_target_from_hover_or_focus();
-        if self.sync_hovered_selection_for_action().is_none() {
-            return Ok(Outcome::default());
+    /// Open the `Q` menu for whatever is under the pointer, or for the selection when nothing
+    /// is. Focus and selection stay put. An item that works in the pointed lens goes there first.
+    pub fn open_target_radial(&mut self) -> Result<Outcome> {
+        let (_, origin) = self.radial_target_from_hover_or_focus();
+        Ok(self.open_target_radial_at(origin))
+    }
+
+    pub(crate) fn open_target_radial_at(&mut self, origin: RadialOrigin) -> Outcome {
+        if !self.pointed_is_stale() {
+            let (target, _) = self.radial_target_from_hover_or_focus();
+            let pointed = self
+                .hovered_context()
+                .filter(|at| at.radial_target == Some(target));
+            self.open_radial_at(target, origin, pointed);
         }
-        self.open_radial(target, origin);
-        Ok(Outcome::default())
+        Outcome::default()
     }
 
     /// Summon a global Cursor Pie (`G` Go, `T` Transport, `Z` Layout/Zoom, `V` Lens, `Alt+Enter` Stage)
@@ -53,12 +61,21 @@ impl App {
 
     /// Open a Capsule Radial for an explicit [`RadialTarget`] and [`RadialOrigin`].
     pub fn open_radial(&mut self, target: RadialTarget, origin: RadialOrigin) {
+        self.open_radial_at(target, origin, None);
+    }
+
+    fn open_radial_at(
+        &mut self,
+        target: RadialTarget,
+        origin: RadialOrigin,
+        pointed: Option<HoveredContext>,
+    ) {
         if target == RadialTarget::Leader(RadialLeader::Lens) {
             if let Some(tile_id) = self.hovered_context().and_then(|h| h.tile) {
                 self.focus_tile(tile_id);
             }
         }
-        let mut ring = self.build_radial_ring(target);
+        let mut ring = self.build_radial_ring_at(target, pointed.as_ref());
         ring.hover_active = matches!(origin, RadialOrigin::Keyboard);
         // If opened on a deck with an active focused parameter control row, pre-focus its petal!
         if !matches!(
@@ -84,9 +101,21 @@ impl App {
             None if has_sculpt => format!("{title} · Drag to adjust"),
             _ => title,
         };
-        let state = RadialMenuState::new(target, origin, ring);
+        let state = RadialMenuState::new(target, origin, ring, pointed);
         self.overlays_mut().open_radial(state);
         self.feedback_mut().show_radial(prompt);
+    }
+
+    /// Go to where the menu was opened, once, before an edit that works in that lens. `None`
+    /// means the lens no longer shows it, so the edit has nothing to act on.
+    fn enter_pointed_lens(&mut self) -> Option<()> {
+        let pointed = self.radial_mut().and_then(|menu| menu.pointed.take());
+        let entered = pointed.map_or(Some(()), |at| self.select_pointed(at));
+        if entered.is_none() {
+            self.close_radial();
+            self.set_status("That is no longer shown here · open its menu again");
+        }
+        entered
     }
 
     pub fn close_radial(&mut self) {
@@ -212,6 +241,9 @@ impl App {
                 self.reset_param_default(address)
             }
             RadialPetalKind::NoteSculpt { step, field, .. } => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
                 self.reset_note_sculpt_field(step, field)
             }
             _ => Ok(Outcome::default()),
@@ -354,6 +386,9 @@ impl App {
                 self.reset_param_default(address)
             }
             Some(RadialPetalKind::NoteSculpt { step, field, .. }) => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
                 self.reset_note_sculpt_field(step, field)
             }
             _ => Ok(Outcome::default()),
@@ -375,7 +410,12 @@ impl App {
                 node_id,
                 step,
                 field,
-            }) => self.begin_note_sculpt_value_input(node_id, step, field),
+            }) => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
+                self.begin_note_sculpt_value_input(node_id, step, field)
+            }
             _ => Ok(Outcome::default()),
         }
     }
@@ -395,7 +435,12 @@ impl App {
                 node_id,
                 step,
                 field,
-            }) => self.nudge_note_sculpt_field(node_id, step, field, dir, coarse),
+            }) => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
+                self.nudge_note_sculpt_field(node_id, step, field, dir, coarse)
+            }
             _ => Ok(Outcome::default()),
         }
     }
@@ -430,6 +475,9 @@ impl App {
                 step,
                 field,
             } => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
                 let key = self.pointer_drag_session().key(CoalesceKey::NoteSculpt {
                     node: node_id,
                     scope: self.workspace().pattern_scope(),
@@ -481,7 +529,12 @@ impl App {
                 node_id,
                 step,
                 field,
-            } => self.begin_note_sculpt_value_input(node_id, step, field),
+            } => {
+                if self.enter_pointed_lens().is_none() {
+                    return Ok(Outcome::default());
+                }
+                self.begin_note_sculpt_value_input(node_id, step, field)
+            }
             RadialPetalKind::Action { command, .. } => {
                 // `ResetParamDefault` and `ExactParamInput` inside a `BIND ·` sub-ring keep
                 // or stack onto the radial cleanly!
@@ -493,8 +546,18 @@ impl App {
                         self.begin_param_value_input(address, String::new())
                     }
                     other => {
+                        if other.works_in_lens() && self.enter_pointed_lens().is_none() {
+                            return Ok(Outcome::default());
+                        }
+                        let tile = self.radial().and_then(|menu| menu.pointed()?.tile);
                         self.close_radial();
-                        self.execute_radial_command(other)
+                        match (other, tile) {
+                            (RadialCommand::ResetDeckZoom { deck }, Some(tile)) => {
+                                self.reset_zoom_at(deck, Some(tile));
+                                Ok(Outcome::default())
+                            }
+                            (other, _) => self.execute_radial_command(other),
+                        }
                     }
                 }
             }

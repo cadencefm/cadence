@@ -176,7 +176,7 @@ impl App {
             }
             return Ok(Outcome::default());
         }
-        self.open_radial_from_focus()
+        self.open_target_radial()
     }
     fn on_placements(&self) -> bool {
         self.arrange_canvas_focused() && self.workspace().arrange().view == ArrangeView::Placements

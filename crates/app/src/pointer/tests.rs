@@ -1539,7 +1539,7 @@ fn graph_hover_and_open_require_the_original_page() {
         }));
         app.set_graph_mode(GraphMode::Composition);
         let before = app.graph_position();
-        app.open_radial_from_focus().unwrap();
+        app.open_target_radial().unwrap();
         assert!(app.radial().is_none());
         app.apply_pointer_op(source.clone().graph(GraphOp::SelectNode {
             col: 0,
@@ -1563,7 +1563,7 @@ fn graph_hover_and_open_require_the_original_page() {
         param: None,
         radial_target: None,
     }));
-    app.open_radial_from_focus().unwrap();
+    app.open_target_radial().unwrap();
     assert!(app.radial().is_none());
     let before = app.revision();
     app.press_keys(["w"]).unwrap();

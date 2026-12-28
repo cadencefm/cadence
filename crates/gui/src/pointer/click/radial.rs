@@ -224,7 +224,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                     if let Some(address) = explicit_param {
                         Some(RadialTarget::FocusedParam { address })
                     } else {
-                        Some(frame.interaction.focus)
+                        Some(radial_target_for_lens(DeckKind::Rack, tile, frame))
                     }
                 }
                 RackHit::ChainOverview
@@ -232,7 +232,9 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 | RackHit::RemoveModLink(_)
                 | RackHit::Tab(_)
                 | RackHit::ToggleKitGrid
-                | RackHit::ScrollQuickStrip { .. } => Some(frame.interaction.focus),
+                | RackHit::ScrollQuickStrip { .. } => {
+                    Some(radial_target_for_lens(DeckKind::Rack, tile, frame))
+                }
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Rack,
@@ -249,7 +251,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                             device_id: fx.id,
                         })
                     })
-                    .or(Some(frame.interaction.focus))
+                    .or(Some(radial_target_for_lens(DeckKind::Effect, tile, frame)))
             }
         }
         HitTarget::Effect(_) => find_effect_view_for_tile(frame, tile)
@@ -259,7 +261,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                     device_id: fx.id,
                 })
             })
-            .or(Some(frame.interaction.focus)),
+            .or(Some(radial_target_for_lens(DeckKind::Effect, tile, frame))),
         HitTarget::Mixer(h) => match h {
             MixerHit::DetailRow {
                 rack,
@@ -369,7 +371,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                 row,
             }),
             GraphHit::SignalCable(_) | GraphHit::Canvas | GraphHit::ModeToggle(_) => {
-                Some(frame.interaction.focus)
+                Some(radial_target_for_lens(DeckKind::Graph, tile, frame))
             }
         },
         HitTarget::Macros(h) => match h {
@@ -405,6 +407,16 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
             .map(|p| radial_target_for_deck_tile(p.kind, Some(tile), frame)),
         HitTarget::Chrome(ChromeHit::TileLensButton(tile)) => Some(RadialTarget::TileLens { tile }),
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
+    }
+}
+
+/// The menu for a spot in a lens that has no object of its own. The focused lens answers with its
+/// selection, and any other lens answers for itself.
+fn radial_target_for_lens(kind: DeckKind, tile: Option<TileId>, frame: &FrameView) -> RadialTarget {
+    if tile.is_none_or(|tile| tile == frame.focused) {
+        frame.interaction.focus
+    } else {
+        radial_target_for_deck_tile(kind, tile, frame)
     }
 }
 
