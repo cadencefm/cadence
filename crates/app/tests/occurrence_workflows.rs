@@ -244,6 +244,65 @@ fn a_visits_stage_switched_twice_plays_as_it_did() {
     }
     assert_eq!(heard, [0, 1, 0]);
 }
+/// `W` and `S` over a stage reach the lane its Material Rack shows, even for a visit's own copy
+/// and while another lane that reads the same stage is selected.
+#[test]
+fn keys_over_a_stage_reach_the_lane_the_material_rack_shows() {
+    use cadence_app::pointer::{HoveredContext, HoveredEntity, MaterialOp, ScoreOp, WorkspaceOp};
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    let press_over = |app: &mut App, node_id: u64, key: &str| {
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: Some(tile),
+            deck: Some(DeckKind::Pattern),
+            entity: Some(HoveredEntity::PatternSource { node_id }),
+            param: None,
+            radial_target: None,
+        }));
+        app.press_keys([key]).unwrap();
+        let flags = app.flags();
+        let heard = [10, 11].map(|rack| {
+            (
+                flags.muted_racks.contains(&rack),
+                flags.solo_racks.contains(&rack),
+            )
+        });
+        app.press_keys([key]).unwrap();
+        assert!(app.flags().is_empty(), "{}", app.status());
+        app.set_hovered_context(None);
+        heard
+    };
+    let arp_only = |muted, soloed| [(false, false), (muted, soloed)];
+    app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::SetMaterialEditScope {
+        tile,
+        scope: MaterialEditScope::ThisVisit(41),
+    })
+    .unwrap();
+    app.apply_pointer_op(MaterialOp::ToggleTransformBypass { node_id: 4 })
+        .unwrap();
+    let copy = app.project().instances[1].node_overrides[0].1;
+    assert_ne!(material_rack(&app).focused_stage_id, copy);
+    assert_eq!(press_over(&mut app, copy, "s"), arp_only(false, true));
+
+    app.apply_pointer_op(WorkspaceOp::ToggleTilePin(tile))
+        .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(WorkspaceOp::FocusTile(score)).unwrap();
+    app.apply_pointer_op(ScoreOp::SelectArrangePlacement {
+        lane_id: 20,
+        placement_id: 100,
+        start_step: 0,
+    })
+    .unwrap();
+    assert_eq!(press_over(&mut app, 1, "w"), arp_only(true, false));
+}
 #[test]
 fn selecting_placements_follows_both_visits() {
     let mut app = two_visit_app();
