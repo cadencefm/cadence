@@ -62,71 +62,19 @@ mod ring {
 
     pub(super) const MIDI_RING_CAP: usize = 512; // power of two
 
+    /// The length, then the bytes that [`MidiMessage::encode`] wrote.
     #[inline]
-    fn pack(msg: MidiMessage) -> u64 {
-        match msg {
-            MidiMessage::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => {
-                1 | (u64::from(channel) << 8)
-                    | (u64::from(note) << 16)
-                    | (u64::from(velocity) << 24)
-            }
-            MidiMessage::NoteOff { channel, note } => {
-                2 | (u64::from(channel) << 8) | (u64::from(note) << 16)
-            }
-            MidiMessage::ProgramChange { channel, program } => {
-                3 | (u64::from(channel) << 8) | (u64::from(program) << 16)
-            }
-            MidiMessage::Control {
-                channel,
-                controller,
-                value,
-            } => {
-                4 | (u64::from(channel) << 8)
-                    | (u64::from(controller) << 16)
-                    | (u64::from(value) << 24)
-            }
-            MidiMessage::PitchBend { channel, value } => {
-                let raw = (value as u16) as u64;
-                5 | (u64::from(channel) << 8) | (raw << 16)
-            }
-            MidiMessage::Mmc { command } => 6 | (u64::from(command) << 8),
-        }
+    fn pack(message: MidiMessage) -> Option<u64> {
+        let mut packed = 0u64.to_ne_bytes();
+        let [len, _, bytes @ ..] = &mut packed;
+        *len = message.encode(bytes)?.len() as u8;
+        Some(u64::from_ne_bytes(packed))
     }
 
     #[inline]
-    fn unpack(bits: u64) -> Option<MidiMessage> {
-        match bits & 0xFF {
-            1 => Some(MidiMessage::NoteOn {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                note: ((bits >> 16) & 0xFF) as u8,
-                velocity: ((bits >> 24) & 0xFF) as u8,
-            }),
-            2 => Some(MidiMessage::NoteOff {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                note: ((bits >> 16) & 0xFF) as u8,
-            }),
-            3 => Some(MidiMessage::ProgramChange {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                program: ((bits >> 16) & 0xFF) as u8,
-            }),
-            4 => Some(MidiMessage::Control {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                controller: ((bits >> 16) & 0xFF) as u8,
-                value: ((bits >> 24) & 0xFF) as u8,
-            }),
-            5 => Some(MidiMessage::PitchBend {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                value: ((bits >> 16) & 0xFFFF) as u16 as i16,
-            }),
-            6 => Some(MidiMessage::Mmc {
-                command: ((bits >> 8) & 0xFF) as u8,
-            }),
-            _ => None,
-        }
+    fn unpack(packed: u64) -> Option<MidiMessage> {
+        let [len, _, bytes @ ..] = packed.to_ne_bytes();
+        MidiMessage::parse(bytes.get(..usize::from(len))?)
     }
 
     const CACHE_LINE_BYTES: usize = 128;
@@ -186,18 +134,20 @@ mod ring {
     }
 
     impl Sender {
-        /// Only the OS callback owns this end. It never allocates or waits.
+        /// Only the OS callback owns this end. It never allocates or waits. A message that
+        /// finds no room, or would not read back as itself, is reported as lost.
         #[inline]
         pub(super) fn push(&mut self, at_micros: u64, msg: MidiMessage) -> bool {
             let ring = &self.0;
             let tail = ring.tail.load(Ordering::Relaxed);
             let head = ring.head.load(Ordering::Acquire);
-            if tail.wrapping_sub(head) >= MIDI_RING_CAP {
+            let full = tail.wrapping_sub(head) >= MIDI_RING_CAP;
+            let Some(packed) = pack(msg).filter(|_| !full) else {
                 ring.dropped.fetch_add(1, Ordering::Release);
                 return false;
-            }
+            };
             let slot = &ring.slots[tail & (MIDI_RING_CAP - 1)];
-            slot.message.store(pack(msg), Ordering::Relaxed);
+            slot.message.store(packed, Ordering::Relaxed);
             slot.at_micros.store(at_micros, Ordering::Relaxed);
             slot.dropped_before
                 .store(ring.dropped.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -242,12 +192,14 @@ mod ring {
             for _ in 0..available {
                 let slot = &ring.slots[head & (MIDI_RING_CAP - 1)];
                 report_gap(slot.dropped_before.load(Ordering::Relaxed), &mut events);
-                if let Some(message) = unpack(slot.message.load(Ordering::Relaxed)) {
-                    let at = DriverTime {
-                        micros: slot.at_micros.load(Ordering::Relaxed),
-                    };
-                    events.push(ReceivedMidi::Message { at, message });
-                }
+                let at = DriverTime {
+                    micros: slot.at_micros.load(Ordering::Relaxed),
+                };
+                // Every slot accounts for its message, readable or not.
+                events.push(match unpack(slot.message.load(Ordering::Relaxed)) {
+                    Some(message) => ReceivedMidi::Message { at, message },
+                    None => ReceivedMidi::Lost(NonZeroU64::MIN),
+                });
                 head = head.wrapping_add(1);
             }
             if head == tail {
@@ -926,6 +878,18 @@ mod tests {
         assert_eq!(first_half.len() + second_half.len(), MIDI_RING_CAP + 1);
         assert!(matches!(second_half.last(), Some(ReceivedMidi::Lost(n)) if n.get()==17));
         assert!(receiver.drain(MIDI_RING_CAP).is_empty());
+    }
+
+    #[test]
+    fn a_message_that_would_not_read_back_is_reported_as_lost_where_it_fell() {
+        let (mut sender, mut receiver) = channel();
+        let key = |note| MidiMessage::NoteOff { channel: 0, note };
+        assert!(sender.push(0, key(60)));
+        assert!(!sender.push(0, key(128)));
+        assert!(sender.push(0, key(62)));
+        let lost = ReceivedMidi::Lost(NonZeroU64::MIN);
+        let expected = [received(key(60)), lost, received(key(62))];
+        assert_eq!(receiver.drain(MIDI_RING_CAP), expected);
     }
 
     #[test]
