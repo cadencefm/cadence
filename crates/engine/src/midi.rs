@@ -5,86 +5,76 @@
 //! behind the `midi` feature.
 use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, TransportLedKind};
 pub use cadence_core::runtime::{MidiInputEvent, MidiMessage};
+use std::num::NonZeroU64;
+use std::time::Duration;
 
 #[cfg(all(feature = "midi", unix))]
 mod controller;
 #[cfg(all(feature = "midi", unix))]
 pub use controller::VirtualController;
+mod held;
+pub use held::HeldKeys;
+
+/// Input in the order the driver delivered it, before any musical meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceivedMidi {
+    Message {
+        at: DriverTime,
+        message: MidiMessage,
+    },
+    /// Messages that never arrived, so they have no time of their own.
+    Lost(NonZeroU64),
+}
+
+impl ReceivedMidi {
+    /// The event alone, for a listener that acts on it as soon as it hears it.
+    pub fn without_time(self) -> MidiInputEvent {
+        match self {
+            Self::Message { message, .. } => MidiInputEvent::Message(message),
+            Self::Lost(count) => MidiInputEvent::Lost(count),
+        }
+    }
+}
+
+/// When the driver says a message arrived. Each connection counts from a moment of its
+/// own, so this can be measured against another message but not against any other clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverTime {
+    micros: u64,
+}
+
+impl DriverTime {
+    /// The time between two messages, or `None` if this one came before `earlier`.
+    /// That can also mean that the input was reconnected and its clock started again.
+    pub fn checked_since(self, earlier: Self) -> Option<Duration> {
+        self.micros
+            .checked_sub(earlier.micros)
+            .map(Duration::from_micros)
+    }
+}
 
 #[cfg(any(feature = "midi", test))]
 mod ring {
-    use super::{MidiInputEvent, MidiMessage};
+    use super::{DriverTime, MidiMessage, ReceivedMidi};
     use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     pub(super) const MIDI_RING_CAP: usize = 512; // power of two
 
+    /// The length, then the bytes that [`MidiMessage::encode`] wrote.
     #[inline]
-    fn pack(msg: MidiMessage) -> u64 {
-        match msg {
-            MidiMessage::NoteOn {
-                channel,
-                note,
-                velocity,
-            } => {
-                1 | (u64::from(channel) << 8)
-                    | (u64::from(note) << 16)
-                    | (u64::from(velocity) << 24)
-            }
-            MidiMessage::NoteOff { channel, note } => {
-                2 | (u64::from(channel) << 8) | (u64::from(note) << 16)
-            }
-            MidiMessage::ProgramChange { channel, program } => {
-                3 | (u64::from(channel) << 8) | (u64::from(program) << 16)
-            }
-            MidiMessage::Control {
-                channel,
-                controller,
-                value,
-            } => {
-                4 | (u64::from(channel) << 8)
-                    | (u64::from(controller) << 16)
-                    | (u64::from(value) << 24)
-            }
-            MidiMessage::PitchBend { channel, value } => {
-                let raw = (value as u16) as u64;
-                5 | (u64::from(channel) << 8) | (raw << 16)
-            }
-            MidiMessage::Mmc { command } => 6 | (u64::from(command) << 8),
-        }
+    fn pack(message: MidiMessage) -> Option<u64> {
+        let mut packed = 0u64.to_ne_bytes();
+        let [len, _, bytes @ ..] = &mut packed;
+        *len = message.encode(bytes)?.len() as u8;
+        Some(u64::from_ne_bytes(packed))
     }
 
     #[inline]
-    fn unpack(bits: u64) -> Option<MidiMessage> {
-        match bits & 0xFF {
-            1 => Some(MidiMessage::NoteOn {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                note: ((bits >> 16) & 0xFF) as u8,
-                velocity: ((bits >> 24) & 0xFF) as u8,
-            }),
-            2 => Some(MidiMessage::NoteOff {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                note: ((bits >> 16) & 0xFF) as u8,
-            }),
-            3 => Some(MidiMessage::ProgramChange {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                program: ((bits >> 16) & 0xFF) as u8,
-            }),
-            4 => Some(MidiMessage::Control {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                controller: ((bits >> 16) & 0xFF) as u8,
-                value: ((bits >> 24) & 0xFF) as u8,
-            }),
-            5 => Some(MidiMessage::PitchBend {
-                channel: ((bits >> 8) & 0xFF) as u8,
-                value: ((bits >> 16) & 0xFFFF) as u16 as i16,
-            }),
-            6 => Some(MidiMessage::Mmc {
-                command: ((bits >> 8) & 0xFF) as u8,
-            }),
-            _ => None,
-        }
+    fn unpack(packed: u64) -> Option<MidiMessage> {
+        let [len, _, bytes @ ..] = packed.to_ne_bytes();
+        MidiMessage::parse(bytes.get(..usize::from(len))?)
     }
 
     const CACHE_LINE_BYTES: usize = 128;
@@ -95,6 +85,7 @@ mod ring {
     #[derive(Default)]
     struct Slot {
         message: AtomicU64,
+        at_micros: AtomicU64,
         dropped_before: AtomicU64,
     }
 
@@ -109,6 +100,7 @@ mod ring {
         _pad_tail: CacheLineAlign,
         tail: AtomicUsize,
         dropped: AtomicU64,
+        unsupported: AtomicU64,
         _pad_end: CacheLineAlign,
     }
 
@@ -135,40 +127,54 @@ mod ring {
             _pad_tail: CacheLineAlign,
             tail: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
+            unsupported: AtomicU64::new(0),
             _pad_end: CacheLineAlign,
         });
         (Sender(Arc::clone(&ring)), Receiver { ring, reported: 0 })
     }
 
     impl Sender {
-        /// Only the OS callback owns this end. It never allocates or waits.
+        /// Only the OS callback owns this end. It never allocates or waits. A message that
+        /// finds no room, or would not read back as itself, is reported as lost.
         #[inline]
-        pub(super) fn push(&mut self, msg: MidiMessage) -> bool {
+        pub(super) fn push(&mut self, at_micros: u64, msg: MidiMessage) -> bool {
             let ring = &self.0;
             let tail = ring.tail.load(Ordering::Relaxed);
             let head = ring.head.load(Ordering::Acquire);
-            if tail.wrapping_sub(head) >= MIDI_RING_CAP {
+            let full = tail.wrapping_sub(head) >= MIDI_RING_CAP;
+            let Some(packed) = pack(msg).filter(|_| !full) else {
                 ring.dropped.fetch_add(1, Ordering::Release);
                 return false;
-            }
+            };
             let slot = &ring.slots[tail & (MIDI_RING_CAP - 1)];
-            slot.message.store(pack(msg), Ordering::Relaxed);
+            slot.message.store(packed, Ordering::Relaxed);
+            slot.at_micros.store(at_micros, Ordering::Relaxed);
             slot.dropped_before
                 .store(ring.dropped.load(Ordering::Relaxed), Ordering::Relaxed);
             ring.tail.store(tail.wrapping_add(1), Ordering::Release);
             true
         }
+
+        /// Counts a message that has no [`MidiMessage`] form.
+        #[inline]
+        pub(super) fn skip(&mut self) {
+            self.0.unsupported.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     impl Receiver {
+        pub(super) fn unsupported(&self) -> u64 {
+            self.ring.unsupported.load(Ordering::Relaxed)
+        }
+
         /// Consume the final snapshot after the producer has stopped.
-        pub(super) fn finish(mut self) -> Vec<MidiInputEvent> {
+        pub(super) fn finish(mut self) -> Vec<ReceivedMidi> {
             self.drain(MIDI_RING_CAP)
         }
 
         /// Each slot carries the cumulative loss before that message. This
         /// preserves the recovery point across partial drains and refills.
-        pub(super) fn drain(&mut self, max: usize) -> Vec<MidiInputEvent> {
+        pub(super) fn drain(&mut self, max: usize) -> Vec<ReceivedMidi> {
             let ring = &self.ring;
             let mut head = ring.head.load(Ordering::Relaxed);
             // Reading this first ensures that the tail includes every message
@@ -177,18 +183,23 @@ mod ring {
             let tail = ring.tail.load(Ordering::Acquire);
             let available = tail.wrapping_sub(head).min(max);
             let mut events = Vec::with_capacity(available);
-            let mut report_gap = |total: u64, events: &mut Vec<MidiInputEvent>| {
+            let mut report_gap = |total: u64, events: &mut Vec<ReceivedMidi>| {
                 if let Some(count) = NonZeroU64::new(total.saturating_sub(self.reported)) {
-                    events.push(MidiInputEvent::Lost(count));
+                    events.push(ReceivedMidi::Lost(count));
                     self.reported = total;
                 }
             };
             for _ in 0..available {
                 let slot = &ring.slots[head & (MIDI_RING_CAP - 1)];
                 report_gap(slot.dropped_before.load(Ordering::Relaxed), &mut events);
-                if let Some(msg) = unpack(slot.message.load(Ordering::Relaxed)) {
-                    events.push(MidiInputEvent::Message(msg));
-                }
+                let at = DriverTime {
+                    micros: slot.at_micros.load(Ordering::Relaxed),
+                };
+                // Every slot accounts for its message, readable or not.
+                events.push(match unpack(slot.message.load(Ordering::Relaxed)) {
+                    Some(message) => ReceivedMidi::Message { at, message },
+                    None => ReceivedMidi::Lost(NonZeroU64::MIN),
+                });
                 head = head.wrapping_add(1);
             }
             if head == tail {
@@ -330,7 +341,7 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 #[cfg(feature = "midi")]
 mod device {
     use super::ring;
-    use super::{encode_feedback, MidiInputEvent, MidiMessage};
+    use super::{encode_feedback, MidiMessage, ReceivedMidi};
     use anyhow::{anyhow, ensure, Context, Result};
     use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback};
     use cadence_core::runtime::MidiPortScan;
@@ -358,6 +369,9 @@ mod device {
             .collect()
     }
 
+    /// Only a port that has left the list counts as lost, because the editor would reconnect
+    /// on every scan to one that is offline but still listed, whereas the recorder never
+    /// reconnects and checks the offline mark with [`MidiInput::is_connected`].
     fn scan<M: midir::MidiIO>(device: &M, active: Option<&M::Port>) -> Result<MidiPortScan>
     where
         M::Port: PartialEq,
@@ -398,6 +412,32 @@ mod device {
         }
     }
 
+    /// Whether the system still offers the device behind `port`. Other ports can come
+    /// and go without affecting the answer.
+    #[cfg(target_os = "macos")]
+    fn is_present(port: &midir::MidiInputPort) -> bool {
+        // An unplugged device keeps its name and identity and is only marked offline.
+        // It also stays listed in a process that has no event loop to refresh the list.
+        let id = port.id();
+        coremidi::Sources
+            .into_iter()
+            .find(|source| {
+                source
+                    .unique_id()
+                    .is_some_and(|source| source.to_string() == id)
+            })
+            .is_some_and(|source| {
+                let offline = coremidi::Properties::offline();
+                !source.get_property(&offline).unwrap_or(false)
+            })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn is_present(port: &midir::MidiInputPort) -> bool {
+        // A device that cannot be looked up has not been shown to be gone.
+        midir::MidiInput::new("cadence").map_or(true, |device| device.ports().contains(port))
+    }
+
     pub fn list_ports() -> Result<Vec<String>> {
         Ok(MidiPortWatch::default().inputs()?.names)
     }
@@ -415,14 +455,16 @@ mod device {
         fn select<M: midir::MidiIO>(self, device: &M) -> Result<(M::Port, String)> {
             let ports = device.ports();
             let names = port_names(device, &ports)?;
+            let available = names.join(", ");
             let mut candidates = ports.into_iter().zip(names);
             match self {
                 Self::FirstContaining(filter) => {
                     let wanted = filter.to_ascii_lowercase();
                     candidates
                         .find(|(_, name)| name.to_ascii_lowercase().contains(&wanted))
-                        .with_context(|| {
-                            format!("No MIDI port matches {filter:?}. See --list-midi")
+                        .with_context(|| match available.as_str() {
+                            "" => "No MIDI ports are available".into(),
+                            _ => format!("No MIDI port matches {filter:?}. Available: {available}"),
                         })
                 }
                 Self::Exact(name) => {
@@ -460,9 +502,11 @@ mod device {
             .connect(
                 &port,
                 "cadence-in",
-                move |_, bytes, _| {
+                move |at_micros, bytes, _| {
                     if let Some(message) = MidiMessage::parse(bytes) {
-                        sender.push(message);
+                        sender.push(at_micros, message);
+                    } else {
+                        sender.skip();
                     }
                 },
                 (),
@@ -501,14 +545,26 @@ mod device {
     }
 
     impl MidiInput {
+        /// Whether this input's own device is still attached. It is quick enough to ask
+        /// between drains, from any thread and with no event loop running.
+        pub fn is_connected(&self) -> bool {
+            is_present(&self.endpoint)
+        }
+
+        /// Messages so far that Cadence has no use for, such as aftertouch. They are only
+        /// counted, and [`Self::drain`] does not mention them.
+        pub fn unsupported(&self) -> u64 {
+            self.events.unsupported()
+        }
+
         /// Retire a hardware input off the callback thread, then collect the
         /// remaining ordered messages and any unreported loss exactly once.
-        pub fn close_and_drain(self) -> Vec<MidiInputEvent> {
+        pub fn close_and_drain(self) -> Vec<ReceivedMidi> {
             drop(self.connection);
             self.events.finish()
         }
 
-        pub fn drain(&mut self) -> Vec<MidiInputEvent> {
+        pub fn drain(&mut self) -> Vec<ReceivedMidi> {
             const MAX_MESSAGES_PER_POLL: usize = 256;
             self.events.drain(MAX_MESSAGES_PER_POLL)
         }
@@ -593,9 +649,110 @@ mod device {
             assert!(Exact("Keys").select(&ports).is_err());
             assert!(Exact("keys midi").select(&ports).is_err());
             assert!(Exact("Pads").select(&ports).is_err());
+            let missing = FirstContaining("organ").select(&ports).unwrap_err();
+            assert!(missing.to_string().ends_with("Keys MIDI, Pads, Pads"));
+            let empty = FirstContaining("organ").select(&Ports(&[])).unwrap_err();
+            assert_eq!(empty.to_string(), "No MIDI ports are available");
             let interrupted = Ports(&[Some("Keys MIDI"), None]);
             assert!(port_names(&interrupted, &interrupted.ports()).is_err());
             assert!(Exact("Keys MIDI").select(&interrupted).is_err());
+        }
+
+        /// These need the operating system's own MIDI service.
+        #[cfg(target_os = "macos")]
+        mod virtual_ports {
+            use crate::midi::{connect_exact, MidiMessage, ReceivedMidi, VirtualController};
+            use std::sync::{Mutex, MutexGuard, PoisonError};
+
+            /// Connecting reads the name of every port, which fails if one closes meanwhile.
+            fn take_turns() -> MutexGuard<'static, ()> {
+                static TURN: Mutex<()> = Mutex::new(());
+                TURN.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+
+            /// Other tests and programs share the system's port names.
+            fn unique(name: &str) -> String {
+                format!("cadence-test {name} {}", std::process::id())
+            }
+
+            #[test]
+            fn an_input_stays_connected_until_its_own_port_closes() {
+                let _turn = take_turns();
+                let (keys, pads) = (unique("keys"), unique("pads"));
+                let source = VirtualController::open(&keys, |_| {}).unwrap();
+                let unrelated = VirtualController::open(&pads, |_| {}).unwrap();
+                let input = connect_exact(&keys).unwrap();
+                assert!(input.is_connected());
+                drop(unrelated);
+                assert!(input.is_connected());
+                drop(source);
+                assert!(!input.is_connected());
+            }
+
+            #[test]
+            fn a_controller_releases_its_keys_before_its_port_closes() {
+                let _turn = take_turns();
+                let name = unique("held");
+                let mut source = VirtualController::open(&name, |_| {}).unwrap();
+                let input = connect_exact(&name).unwrap();
+                let press = |note| MidiMessage::NoteOn {
+                    channel: 3,
+                    note,
+                    velocity: 80,
+                };
+                let release = |note| MidiMessage::NoteOff { channel: 3, note };
+                source.send(press(60)).unwrap();
+                source.send(press(67)).unwrap();
+                source.send(release(60)).unwrap();
+                assert!(source.send(press(128)).is_err());
+                drop(source);
+                // Delivery runs on a thread of the system's own.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let heard: Vec<_> = input
+                    .close_and_drain()
+                    .into_iter()
+                    .map(ReceivedMidi::without_time)
+                    .collect();
+                let expected = [press(60), press(67), release(60), release(67)];
+                assert_eq!(heard, expected.map(Into::into));
+            }
+
+            #[test]
+            fn aftertouch_is_counted_without_disturbing_the_notes_around_it() {
+                let _turn = take_turns();
+                let name = unique("pads");
+                let client = coremidi::Client::new(&name).unwrap();
+                let pads = client.virtual_source(&name).unwrap();
+                let input = connect_exact(&name).unwrap();
+                for bytes in [
+                    &[0x90, 60, 90][..],
+                    &[0xd0, 70],
+                    &[0xa0, 60, 40],
+                    &[0x80, 60, 0],
+                ] {
+                    pads.received(&coremidi::PacketBuffer::new(0, bytes))
+                        .unwrap();
+                }
+                // Delivery runs on a thread of the system's own.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert_eq!(input.unsupported(), 2);
+                assert_eq!(input.close_and_drain().len(), 2);
+            }
+
+            #[test]
+            fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
+                let _turn = take_turns();
+                let name = unique("usb");
+                let client = coremidi::Client::new(&name).unwrap();
+                let device = client.virtual_source(&name).unwrap();
+                let input = connect_exact(&name).unwrap();
+                let offline = coremidi::Properties::offline();
+                for unplugged in [false, true, false] {
+                    device.set_property(&offline, unplugged).unwrap();
+                    assert_eq!(input.is_connected(), !unplugged);
+                    assert_eq!(device.display_name().as_ref(), Some(&name));
+                }
+            }
         }
     }
 }
@@ -610,6 +767,13 @@ pub use device::{
 mod tests {
     use super::ring::{channel, MIDI_RING_CAP};
     use super::*;
+
+    fn received(message: MidiMessage) -> ReceivedMidi {
+        ReceivedMidi::Message {
+            at: DriverTime { micros: 0 },
+            message,
+        }
+    }
 
     #[test]
     fn channel_voice_pitch_bend_and_mmc_messages_parse_cleanly() {
@@ -690,25 +854,69 @@ mod tests {
             },
             MidiMessage::Mmc { command: 0x02 },
         ];
-        for msg in samples {
-            assert!(sender.push(msg));
+        for (at, msg) in (0..).zip(samples) {
+            assert!(sender.push(at, msg));
         }
-        assert_eq!(receiver.drain(64), samples.map(MidiInputEvent::Message));
+        let expected: Vec<_> = (0..)
+            .map(|micros| DriverTime { micros })
+            .zip(samples)
+            .map(|(at, message)| ReceivedMidi::Message { at, message })
+            .collect();
+        assert_eq!(receiver.drain(64), expected);
 
         // Overflow drops cleanly with accurate counter and zero panic/alloc.
         for i in 0..(MIDI_RING_CAP + 17) {
-            let ok = sender.push(MidiMessage::Control {
-                channel: 0,
-                controller: 1,
-                value: (i & 0x7F) as u8,
-            });
+            let ok = sender.push(
+                0,
+                MidiMessage::Control {
+                    channel: 0,
+                    controller: 1,
+                    value: (i & 0x7F) as u8,
+                },
+            );
             assert_eq!(ok, i < MIDI_RING_CAP);
         }
         let first_half = receiver.drain(MIDI_RING_CAP / 2);
         let second_half = receiver.drain(MIDI_RING_CAP);
         assert_eq!(first_half.len() + second_half.len(), MIDI_RING_CAP + 1);
-        assert!(matches!(second_half.last(), Some(MidiInputEvent::Lost(n)) if n.get()==17));
+        assert!(matches!(second_half.last(), Some(ReceivedMidi::Lost(n)) if n.get()==17));
         assert!(receiver.drain(MIDI_RING_CAP).is_empty());
+    }
+
+    #[test]
+    fn a_message_that_would_not_read_back_is_reported_as_lost_where_it_fell() {
+        let (mut sender, mut receiver) = channel();
+        let key = |note| MidiMessage::NoteOff { channel: 0, note };
+        assert!(sender.push(0, key(60)));
+        assert!(!sender.push(0, key(128)));
+        assert!(sender.push(0, key(62)));
+        let lost = ReceivedMidi::Lost(NonZeroU64::MIN);
+        let expected = [received(key(60)), lost, received(key(62))];
+        assert_eq!(receiver.drain(MIDI_RING_CAP), expected);
+    }
+
+    #[test]
+    fn unsupported_messages_are_counted_and_take_no_room_in_the_ring() {
+        let (mut sender, mut receiver) = channel();
+        for _ in 0..MIDI_RING_CAP {
+            sender.skip();
+        }
+        let key = MidiMessage::NoteOff {
+            channel: 0,
+            note: 60,
+        };
+        assert!(sender.push(0, key));
+        assert_eq!(receiver.unsupported(), MIDI_RING_CAP as u64);
+        assert_eq!(receiver.drain(MIDI_RING_CAP), [received(key)]);
+    }
+
+    #[test]
+    fn driver_time_measures_forward_and_refuses_a_clock_that_started_again() {
+        let at = |micros| DriverTime { micros };
+        let gap = at(812_345_600_500).checked_since(at(812_345_600_000));
+        assert_eq!(gap, Some(Duration::from_micros(500)));
+        assert_eq!(at(7).checked_since(at(7)), Some(Duration::ZERO));
+        assert_eq!(at(2_000).checked_since(at(812_345_600_000)), None);
     }
 
     #[test]
@@ -729,14 +937,15 @@ mod tests {
             velocity: 120,
         };
         for _ in 0..MIDI_RING_CAP {
-            assert!(sender.push(first));
+            assert!(sender.push(0, first));
         }
-        assert!(!sender.push(release));
+        assert!(!sender.push(0, release));
         assert_eq!(receiver.drain(MIDI_RING_CAP - 1).len(), MIDI_RING_CAP - 1);
-        assert!(sender.push(second));
+        assert!(sender.push(0, second));
         let events = receiver.drain(MIDI_RING_CAP);
         assert!(matches!(events.as_slice(),
-            [MidiInputEvent::Message(a), MidiInputEvent::Lost(n), MidiInputEvent::Message(b)]
+            [ReceivedMidi::Message { message: a, .. }, ReceivedMidi::Lost(n),
+             ReceivedMidi::Message { message: b, .. }]
             if *a == first && n.get() == 1 && *b == second));
         assert!(receiver.drain(MIDI_RING_CAP).is_empty());
     }
@@ -754,29 +963,26 @@ mod tests {
             note: 60,
         };
         for _ in 0..MIDI_RING_CAP {
-            assert!(sender.push(press));
+            assert!(sender.push(0, press));
         }
-        assert!(!sender.push(release));
+        assert!(!sender.push(0, release));
         let half = MIDI_RING_CAP / 2;
         assert_eq!(receiver.drain(half).len(), half);
         for _ in 0..half {
-            assert!(sender.push(release));
+            assert!(sender.push(0, release));
         }
-        assert!(!sender.push(press));
-        assert!(!sender.push(release));
+        assert!(!sender.push(0, press));
+        assert!(!sender.push(0, release));
         drop(sender);
         let tail = receiver.finish();
         assert_eq!(tail.len(), MIDI_RING_CAP + 2);
-        assert_eq!(
-            &tail[..half],
-            &[MidiInputEvent::Message(press); MIDI_RING_CAP / 2]
-        );
-        assert!(matches!(tail[half], MidiInputEvent::Lost(n) if n.get() == 1));
+        assert_eq!(&tail[..half], &[received(press); MIDI_RING_CAP / 2]);
+        assert!(matches!(tail[half], ReceivedMidi::Lost(n) if n.get() == 1));
         assert_eq!(
             &tail[half + 1..=MIDI_RING_CAP],
-            &[MidiInputEvent::Message(release); MIDI_RING_CAP / 2]
+            &[received(release); MIDI_RING_CAP / 2]
         );
-        assert!(matches!(tail.last(), Some(MidiInputEvent::Lost(n)) if n.get() == 2));
+        assert!(matches!(tail.last(), Some(ReceivedMidi::Lost(n)) if n.get() == 2));
     }
 
     #[test]
@@ -788,10 +994,13 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for seq in 0..ATTEMPTS {
-                    sender.push(MidiMessage::PitchBend {
-                        channel: (seq >> 14) as u8,
-                        value: (seq & 0x3fff) as i16 - 8192,
-                    });
+                    sender.push(
+                        0,
+                        MidiMessage::PitchBend {
+                            channel: (seq >> 14) as u8,
+                            value: (seq & 0x3fff) as i16 - 8192,
+                        },
+                    );
                 }
                 done.store(true, Ordering::Release);
             });
@@ -804,8 +1013,11 @@ mod tests {
                 }
                 for event in batch {
                     match event {
-                        MidiInputEvent::Lost(n) => next += n.get() as usize,
-                        MidiInputEvent::Message(MidiMessage::PitchBend { channel, value }) => {
+                        ReceivedMidi::Lost(n) => next += n.get() as usize,
+                        ReceivedMidi::Message {
+                            message: MidiMessage::PitchBend { channel, value },
+                            ..
+                        } => {
                             let seq = (usize::from(channel) << 14) + (value + 8192) as usize;
                             assert_eq!(seq, next);
                             next += 1;

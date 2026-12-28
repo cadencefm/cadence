@@ -17,6 +17,7 @@ license = "MIT"
 anyhow = "1.0"
 bytemuck = { version = "1.22", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
+coremidi = "0.9"
 cpal = "0.16"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -57,6 +58,11 @@ path = "src/main.rs"
 [[bin]]
 name = "cadence-midi"
 path = "src/bin/cadence-midi.rs"
+required-features = ["midi"]
+
+[[bin]]
+name = "cadence-midi-log"
+path = "src/bin/cadence-midi-log.rs"
 required-features = ["midi"]
 
 [[example]]

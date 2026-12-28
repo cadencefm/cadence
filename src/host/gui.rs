@@ -18,7 +18,7 @@ use cadence_engine::audio::{
     probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
 };
 #[cfg(feature = "midi")]
-use cadence_engine::midi::MidiPortWatch;
+use cadence_engine::midi::{MidiPortWatch, ReceivedMidi};
 use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -176,7 +176,11 @@ impl GuiOutcomeHooks {
         }
         if req.input.is_some() {
             if let Some(previous) = self.midi_in.take() {
-                let events = previous.close_and_drain();
+                let events: Vec<MidiInputEvent> = previous
+                    .close_and_drain()
+                    .into_iter()
+                    .map(ReceivedMidi::without_time)
+                    .collect();
                 if !events.is_empty() {
                     self.retiring = Some(RetiringInput {
                         events,
@@ -484,7 +488,11 @@ impl HostBridge for EngineBridge<'_> {
     fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
         #[cfg(feature = "midi")]
         if let Some(input) = &mut self.hooks.midi_in {
-            return input.drain();
+            return input
+                .drain()
+                .into_iter()
+                .map(ReceivedMidi::without_time)
+                .collect();
         }
         Vec::new()
     }

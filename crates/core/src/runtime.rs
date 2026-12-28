@@ -1093,6 +1093,39 @@ pub enum MidiMessage {
 }
 
 impl MidiMessage {
+    /// Longest message this type can hold, an MMC SysEx.
+    pub const MAX_BYTES: usize = 6;
+
+    /// Writes the message into `buffer` and returns the bytes to send. `None` means a
+    /// field is outside its MIDI range, so [`Self::parse`] could not read it back.
+    pub fn encode(self, buffer: &mut [u8; Self::MAX_BYTES]) -> Option<&[u8]> {
+        let mut write = |bytes: &[u8]| {
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        };
+        let len = match self {
+            Self::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => write(&[0x90 | channel, note, velocity]),
+            Self::NoteOff { channel, note } => write(&[0x80 | channel, note, 0]),
+            Self::Control {
+                channel,
+                controller,
+                value,
+            } => write(&[0xb0 | channel, controller, value]),
+            Self::ProgramChange { channel, program } => write(&[0xc0 | channel, program]),
+            Self::PitchBend { channel, value } => {
+                let raw = i32::from(value) + 8192;
+                write(&[0xe0 | channel, (raw & 0x7f) as u8, (raw >> 7) as u8])
+            }
+            Self::Mmc { command } => write(&[0xf0, 0x7f, 0x7f, 0x06, command, 0xf7]),
+        };
+        let bytes = &buffer[..len];
+        (Self::parse(bytes) == Some(self)).then_some(bytes)
+    }
+
     /// Parse a channel-voice message or universal MMC transport SysEx.
     /// A Note On with zero velocity is normalized to a Note Off.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
@@ -1360,5 +1393,93 @@ mod tests {
             MidiMessage::parse(&[0xF0, 0x7F, 0x7F, 0x06, 0x02, 0xF7]),
             Some(MidiMessage::Mmc { command: 0x02 })
         );
+    }
+
+    #[test]
+    fn midi_messages_encode_to_the_bytes_that_parse_back() {
+        use MidiMessage::*;
+        let cases: &[(MidiMessage, &[u8])] = &[
+            (
+                NoteOn {
+                    channel: 15,
+                    note: 127,
+                    velocity: 1,
+                },
+                &[0x9f, 127, 1],
+            ),
+            (
+                NoteOff {
+                    channel: 9,
+                    note: 36,
+                },
+                &[0x89, 36, 0],
+            ),
+            (
+                Control {
+                    channel: 0,
+                    controller: 86,
+                    value: 100,
+                },
+                &[0xb0, 86, 100],
+            ),
+            (
+                ProgramChange {
+                    channel: 3,
+                    program: 10,
+                },
+                &[0xc3, 10],
+            ),
+            (
+                PitchBend {
+                    channel: 2,
+                    value: -8192,
+                },
+                &[0xe2, 0, 0],
+            ),
+            (
+                PitchBend {
+                    channel: 2,
+                    value: 8191,
+                },
+                &[0xe2, 127, 127],
+            ),
+            (Mmc { command: 2 }, &[0xf0, 0x7f, 0x7f, 0x06, 2, 0xf7]),
+        ];
+        let mut buffer = [0; MidiMessage::MAX_BYTES];
+        for &(message, expected) in cases {
+            assert_eq!(message.encode(&mut buffer), Some(expected));
+        }
+        for out_of_range in [
+            NoteOn {
+                channel: 16,
+                note: 60,
+                velocity: 1,
+            },
+            NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 0,
+            },
+            NoteOff {
+                channel: 0,
+                note: 128,
+            },
+            Control {
+                channel: 0,
+                controller: 1,
+                value: 128,
+            },
+            PitchBend {
+                channel: 0,
+                value: -8193,
+            },
+            PitchBend {
+                channel: 0,
+                value: 8192,
+            },
+            Mmc { command: 0x80 },
+        ] {
+            assert_eq!(out_of_range.encode(&mut buffer), None, "{out_of_range:?}");
+        }
     }
 }
