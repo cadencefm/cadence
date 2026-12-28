@@ -5,7 +5,7 @@ use crate::input::MaterialQuery;
 use crate::layout::{DeckKind, TileId};
 use crate::pointer::{BankPane, HoveredEntity};
 use crate::view::BankCapacity;
-use crate::{App, EditScope, Id, Launchable, Project, RackRef};
+use crate::{App, EditScope, EntityRef, Id, Launchable, Project, RackRef};
 use cadence_core::material::Node;
 use std::collections::HashMap;
 
@@ -299,6 +299,11 @@ impl App {
     }
     pub(crate) fn bank_target_is_material(&self) -> bool {
         self.workspace().bank_pane() == BankPane::Material
+    }
+    /// Whether the Bank's keys act on its launch grid, and not on a section or the Material list.
+    pub(crate) fn bank_slot_addressed(&self) -> bool {
+        !self.bank_target_is_material()
+            && !matches!(self.addressed_object(), Some(EntityRef::Section(_)))
     }
 }
 

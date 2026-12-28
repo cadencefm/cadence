@@ -283,6 +283,9 @@ impl App {
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
             Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Bank, _)) if !self.bank_target_is_material() => {
+                self.bank_slot().map(|slot| EntityRef::Lane(slot.lane))
+            }
             Some((DeckKind::Rack | DeckKind::Mixer, _)) => Some(
                 self.focused_rack_item()
                     .map_or(EntityRef::Rack(self.selected_rack()), |item| item.object()),
@@ -430,6 +433,18 @@ impl App {
             }
             Some(HoveredEntity::MacroSlot { index, .. }) => {
                 ctx.entity = Some(EntityRef::Macro(index));
+            }
+            Some(HoveredEntity::BankMaterial { index }) => {
+                let nodes = self.visible_nodes();
+                ctx.entity = nodes.get(index).map(|node| EntityRef::Node(node.id));
+            }
+            Some(HoveredEntity::BankSlot { lane_idx, .. }) => {
+                ctx.lane = self.project().lanes.get(lane_idx).map(|lane| lane.id);
+                ctx.entity = ctx.lane.map(EntityRef::Lane);
+            }
+            Some(HoveredEntity::BankSection { index }) => {
+                let sections = self.effective_bank_sections();
+                ctx.entity = sections.get(index).copied().map(EntityRef::Section);
             }
             _ => {}
         }

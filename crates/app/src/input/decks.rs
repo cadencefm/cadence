@@ -288,18 +288,4 @@ impl App {
         };
         self.release_lane(lane_id, None)
     }
-
-    pub(super) fn bank_parts_toggle_mute(&mut self) -> Result<Outcome> {
-        let Some(BankSlot { lane: lane_id, .. }) = self.bank_parts_active_lane() else {
-            return Ok(Outcome::default());
-        };
-        self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
-    }
-
-    pub(super) fn bank_parts_toggle_solo(&mut self) -> Result<Outcome> {
-        let Some(BankSlot { lane: lane_id, .. }) = self.bank_parts_active_lane() else {
-            return Ok(Outcome::default());
-        };
-        self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
-    }
 }
