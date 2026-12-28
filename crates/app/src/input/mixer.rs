@@ -8,20 +8,14 @@ use crate::pointer::HoveredEntity;
 /// of a Mixer point permits the focused lens to handle the gesture.
 pub(super) struct MixerPoint {
     pub tile: Option<TileId>,
-    target: Target,
-}
-
-enum Target {
-    Strip(RackRef),
-    Insert(Id),
-    Surface,
+    switch: Option<EntityRef>,
 }
 
 impl MixerPoint {
     fn solo_rack(&self) -> Option<Id> {
-        match self.target {
-            Target::Strip(rack) => rack.id(),
-            Target::Insert(_) | Target::Surface => None,
+        match self.switch? {
+            EntityRef::Rack(rack) => rack.id(),
+            _ => None,
         }
     }
 }
@@ -42,23 +36,17 @@ impl App {
             (Some(id), Some(HoveredEntity::Lens(hit))) => hit.current_mixer(self, id),
             _ => None,
         };
-        let target = match hit {
-            Some((rack, None | Some(MixerSlot::Fader | MixerSlot::Pan))) => Target::Strip(rack),
-            Some((rack, Some(MixerSlot::Insert(i)))) => self
-                .rack_effect_id(rack, i)
-                .map_or(Target::Surface, Target::Insert),
-            Some((_, Some(MixerSlot::Send(_) | MixerSlot::Output | MixerSlot::Duck(_)))) | None => {
-                Target::Surface
-            }
-        };
-        Some(MixerPoint { tile, target })
+        let switch = hit.and_then(|(rack, slot)| match slot {
+            Some(slot) => workspace::mixer::control(self.project(), rack, slot)?.channel_switch(),
+            None => Some(EntityRef::Rack(rack)),
+        });
+        Some(MixerPoint { tile, switch })
     }
 
     pub(super) fn mute_at_mixer(&mut self, point: MixerPoint) -> Result<Outcome> {
-        match point.target {
-            Target::Strip(rack) => self.set_rack_muted(rack, !self.flags().rack_muted(rack)),
-            Target::Insert(device) => self.toggle_effect_bypass(device),
-            Target::Surface => {
+        match point.switch {
+            Some(object) => self.toggle_entity_switch(object),
+            None => {
                 self.set_status("Point at a strip to mute or an insert to bypass");
                 Ok(Outcome::default())
             }
@@ -70,8 +58,7 @@ impl App {
             self.set_status("Point at a voice, bus or return strip to solo");
             return Ok(Outcome::default());
         };
-        let rack = RackRef::Rack(id);
-        self.set_rack_solo(rack, !self.flags().rack_solo(rack))
+        self.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(id)))
     }
 
     pub(crate) fn mixer_shortcut_hint(&self, tile: TileId) -> Option<String> {
@@ -81,8 +68,8 @@ impl App {
             return None;
         }
         let keys = self.binding_hints();
-        let (name, action) = match point.target {
-            Target::Strip(rack) => (
+        let (name, action) = match point.switch {
+            Some(EntityRef::Rack(rack)) => (
                 self.rack_name(rack),
                 if self.flags().rack_muted(rack) {
                     "unmute"
@@ -90,14 +77,14 @@ impl App {
                     "mute"
                 },
             ),
-            Target::Insert(id) => {
+            Some(EntityRef::Effect(id)) => {
                 let (_, effect) = self.effect(id)?;
                 (
                     effect.name.as_str(),
                     if effect.bypassed { "enable" } else { "bypass" },
                 )
             }
-            Target::Surface => {
+            _ => {
                 return keys
                     .key(NormalVerb::FitFrameZoom)
                     .map(|key| format!("{key} fit Mixer"))

@@ -1287,23 +1287,14 @@ impl App {
         key: CoalesceKey,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let focused_mixer_send = if let ParamRef::Send {
-            rack: RackRef::Rack(rack_id),
-            target,
-        } = address
-        {
-            if self.selected_rack() == RackRef::Rack(rack_id) {
-                if let MixerSlot::Send(idx) = self.mixer_ui().slot() {
-                    self.mixer_focused_send(idx)
-                        .filter(|&(r, t)| r == rack_id && t == target)
-                } else {
-                    None
-                }
-            } else {
-                None
+        let focused_mixer_send = match address {
+            ParamRef::Send {
+                rack: RackRef::Rack(rack_id),
+                target,
+            } if self.mixer_control() == Some(ControlTarget::Param(address)) => {
+                Some((rack_id, target))
             }
-        } else {
-            None
+            _ => None,
         };
         let focused_detail_send = matches!(address, ParamRef::Send { .. })
             && matches!(self.detail(), Detail::Rack(_))

@@ -36,6 +36,10 @@ impl App {
             EntityRef::RackModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
             EntityRef::Modulation(id) => self.apply_delete_modulation(id),
             EntityRef::Duck(id) => self.apply_delete_duck(id),
+            EntityRef::Send {
+                rack: RackRef::Rack(rack),
+                target,
+            } => self.apply_set_rack_send(rack, target, None),
             other => bail!("{} entities cannot be deleted here", other.badge()),
         }
     }
@@ -44,6 +48,7 @@ impl App {
     /// container itself.
     pub(crate) fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
         let container = match entity {
+            EntityRef::Effect(id) => return self.confirm_delete_effect(id),
             EntityRef::Placement(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 match block.home.instance() {
@@ -56,11 +61,24 @@ impl App {
         self.request_delete_entity(container)
     }
 
-    /// Edits what `entity` is called. A section opens all its properties, name first.
+    /// Edits what `entity` is called. A section or duck opens all its properties, name first.
+    /// A send goes by the rack it leaves.
     pub(crate) fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Section(id) => self.begin_workflow(WorkflowKind::EditSection(id)),
+            EntityRef::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
+            EntityRef::Send { rack, .. } => self.begin_rename_entity(EntityRef::Rack(rack)),
             other => self.begin_rename_entity(other),
+        }
+    }
+
+    /// Turns `entity` on or off. Lanes, racks and zones mute. Processors and stages bypass.
+    pub(crate) fn toggle_entity_switch(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(_) | EntityRef::Rack(_) | EntityRef::Zone { .. } => {
+                self.toggle_entity_mute(entity)
+            }
+            other => self.toggle_entity_bypass(other),
         }
     }
 
@@ -119,7 +137,10 @@ impl App {
     pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
-            EntityRef::Rack(RackRef::Master) => Ok(Outcome::default()),
+            EntityRef::Rack(RackRef::Master) => {
+                self.set_status("Master cannot be soloed");
+                Ok(Outcome::default())
+            }
             EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)),
             EntityRef::Zone { rack, zone } => {
                 let solo = self

@@ -4,7 +4,7 @@ use super::*;
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ControlTarget {
     Param(ParamRef),
     Mute(RackRef),
@@ -97,9 +97,32 @@ impl App {
         workspace::mixer::slots(self.project(), rack)
     }
 
-    pub(crate) fn clamp_mixer_slot(&mut self) {
-        let owners = self.owners();
-        owners.workspace.repair_mixer_slot(owners.doc.project());
+    /// The control selected on the Mixer's current strip.
+    pub(crate) fn mixer_control(&self) -> Option<ControlTarget> {
+        workspace::mixer::control(self.project(), self.selected_rack(), self.mixer_ui().slot())
+    }
+
+    /// The control selected in the focused lens. A Mixer strip and a rack's own channel
+    /// answer alike, so opening, resetting, linking and removing have one implementation.
+    pub(crate) fn focused_control(&self) -> Option<ControlTarget> {
+        if self.mixer_canvas_focused() {
+            return self.mixer_control();
+        }
+        self.deck_focused()
+            .then(|| self.selected_control())
+            .flatten()
+            .map(|control| control.target)
+    }
+
+    /// The effect the focused lens is on: an Effect deck's own, or a selected insert.
+    pub(crate) fn focused_effect(&self) -> Option<Id> {
+        if let (true, Detail::Effect(id)) = (self.deck_focused(), self.detail()) {
+            return Some(id);
+        }
+        match self.focused_control()?.channel_object()? {
+            EntityRef::Effect(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Human-readable status readout for the currently focused Mixer strip row.
@@ -181,28 +204,6 @@ impl App {
     /// Return the Effect device ID at `slot` inside `rack`'s post-fader FX chain, if present.
     pub fn rack_effect_id(&self, rack: RackRef, slot: usize) -> Option<Id> {
         self.rack_chain(rack).get(slot).map(|d| d.id)
-    }
-
-    pub(crate) fn mixer_focused_insert(&self, idx: usize) -> Option<Id> {
-        self.rack_chain(self.selected_rack()).get(idx).map(|d| d.id)
-    }
-
-    pub(crate) fn mixer_focused_send(&self, idx: usize) -> Option<(Id, Id)> {
-        let RackRef::Rack(rack_id) = self.selected_rack() else {
-            return None;
-        };
-        let (target, _) = self.rack_send_targets(rack_id).get(idx).copied()?;
-        Some((rack_id, target))
-    }
-
-    pub(crate) fn mixer_focused_duck(&self, idx: usize) -> Option<Id> {
-        self.doc()
-            .project()
-            .ducks
-            .iter()
-            .filter(|d| d.target == self.selected_rack())
-            .nth(idx)
-            .map(|d| d.id)
     }
 
     /// All project nodes eligible as a Filter rhythmic envelope trigger source,
@@ -1396,14 +1397,14 @@ impl App {
 
     /// Reset the currently focused object-deck control to its default value (`0` or `Alt+Click`).
     pub(crate) fn reset_focused_control(&mut self) -> Result<Outcome> {
-        let Some(control) = self
-            .control_descriptors()
-            .get(self.workspace().control_cursor())
-            .cloned()
-        else {
-            return Ok(Outcome::default());
-        };
-        match control.target {
+        match self.focused_control() {
+            Some(target) => self.reset_control(target),
+            None => Ok(Outcome::default()),
+        }
+    }
+
+    fn reset_control(&mut self, target: ControlTarget) -> Result<Outcome> {
+        match target {
             ControlTarget::Param(address) => self.reset_param_default(address),
             ControlTarget::Chain { node, .. } => {
                 if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {

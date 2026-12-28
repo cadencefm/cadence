@@ -9,7 +9,7 @@ use crate::layout::ScoreInlineFocus;
 use crate::pointer::HoveredEntity;
 
 impl App {
-    fn delete_container_status(&self, message: &str, target: &str) -> String {
+    pub(crate) fn delete_container_status(&self, message: &str, target: &str) -> String {
         let mut message = message.to_owned();
         if let Some(key) = self.shortcut_hint(NormalVerb::DeleteContainer) {
             message.push_str(&format!(" · {key} deletes the {target}"));
@@ -536,27 +536,7 @@ impl App {
                 };
                 Some(self.toggle_effect_bypass(id))
             }
-            NormalScope::DetailRackBus => {
-                if let Some(ControlTarget::Effect(device)) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    return Some(self.toggle_effect_bypass(device));
-                }
-                let Detail::Rack(rack) = self.detail() else {
-                    return None;
-                };
-                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
-            }
-            NormalScope::Mixer => {
-                self.clamp_mixer_slot();
-                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                    if let Some(device) = self.mixer_focused_insert(idx) {
-                        return Some(self.toggle_effect_bypass(device));
-                    }
-                }
-                let rack = self.selected_rack();
-                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
-            }
+            NormalScope::Mixer | NormalScope::DetailRackBus => Some(self.toggle_channel_switch()),
             NormalScope::PatternDerived | NormalScope::GraphComposition => {
                 if let Some(node) = self.selected_node_object() {
                     if matches!(node.body, NodeBody::Apply { .. }) {
@@ -581,17 +561,8 @@ impl App {
             | NormalScope::DetailRackZones => {
                 if let Some(rack_id) = self.detail_voice_rack_id() {
                     if self.workspace().rack_ui().tab == RackTab::Panel {
-                        if let Some(ctrl) = self.selected_control() {
-                            if let ControlTarget::Effect(device) = ctrl.target {
-                                return Some(self.toggle_effect_bypass(device));
-                            }
-                            if matches!(ctrl.group, "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK")
-                            {
-                                let rack = RackRef::Rack(rack_id);
-                                return Some(
-                                    self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)),
-                                );
-                            }
+                        if self.focused_channel_object().is_some() {
+                            return Some(self.toggle_channel_switch());
                         }
                     }
                     if self.workspace().rack_ui().tab == RackTab::Zones
@@ -665,21 +636,8 @@ impl App {
                 let lane = self.addressed_lane_to("solo")?;
                 Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
             }
-            NormalScope::Mixer => {
-                let rack = self.selected_rack();
-                if rack == RackRef::Master {
-                    return None;
-                }
-                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
-            }
-            NormalScope::DetailRackBus => {
-                let Detail::Rack(rack) = self.detail() else {
-                    return None;
-                };
-                if rack == RackRef::Master {
-                    return None;
-                }
-                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
+            NormalScope::Mixer | NormalScope::DetailRackBus => {
+                Some(self.toggle_entity_solo(EntityRef::Rack(self.focused_channel())))
             }
             NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
@@ -789,50 +747,8 @@ impl App {
 
         let scope = self.normal_scope();
         match scope {
-            NormalScope::Mixer => {
-                self.clamp_mixer_slot();
-                match self.mixer_ui().slot() {
-                    MixerSlot::Fader => Some(self.reset_param_default(ParamRef::Out {
-                        rack: self.selected_rack(),
-                        param: OutParam::Gain,
-                    })),
-                    MixerSlot::Pan => Some(self.reset_param_default(ParamRef::Out {
-                        rack: self.selected_rack(),
-                        param: OutParam::Pan,
-                    })),
-                    MixerSlot::Send(idx) => {
-                        let (rack_id, target) = self.mixer_focused_send(idx)?;
-                        Some(self.reset_param_default(ParamRef::Send {
-                            rack: RackRef::Rack(rack_id),
-                            target,
-                        }))
-                    }
-                    MixerSlot::Insert(idx) => {
-                        let device = self.mixer_focused_insert(idx)?;
-                        Some(self.apply_set_effect_bypass(device, false))
-                    }
-                    MixerSlot::Duck(idx) => {
-                        let id = self.mixer_focused_duck(idx)?;
-                        let mut duck = self
-                            .doc()
-                            .project()
-                            .ducks
-                            .iter()
-                            .find(|d| d.id == id)?
-                            .clone();
-                        duck.depth = 0.0;
-                        let label = format!("Reset {} depth → 0%", duck.name);
-                        Some(self.commit(vec![Edit::PutDuck { duck }], label))
-                    }
-                    MixerSlot::Output => {
-                        let RackRef::Rack(id) = self.selected_rack() else {
-                            return None;
-                        };
-                        Some(self.apply_set_rack_output(id, RackRef::Master))
-                    }
-                }
-            }
-            NormalScope::Macros
+            NormalScope::Mixer
+            | NormalScope::Macros
             | NormalScope::Sample
             | NormalScope::DevicesAudio
             | NormalScope::DevicesMidi
@@ -901,7 +817,7 @@ impl App {
                 Some(self.begin_rename_entity(EntityRef::Effect(id)))
             }
             NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
-            NormalScope::Mixer => Some(self.rename_mixer_target()),
+            NormalScope::Mixer => Some(self.rename_channel_row()),
             NormalScope::Macros => {
                 let slot = self.macro_ui().slot();
                 Some(self.begin_rename_entity(EntityRef::Macro(slot)))
@@ -1090,7 +1006,7 @@ impl App {
                 let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
-                Some(self.request_delete_effect(id))
+                Some(self.request_delete_container(EntityRef::Effect(id)))
             }
             NormalScope::Take => Some(self.request_discard_take()),
             NormalScope::Macros => {
@@ -1124,10 +1040,7 @@ impl App {
                 Some(self.open_rack_add_zone_picker(id))
             }
             NormalScope::Mixer | NormalScope::DetailRackBus => {
-                let rack = match self.detail() {
-                    Detail::Rack(r) if self.deck_focused() => r,
-                    _ => self.selected_rack(),
-                };
+                let rack = self.focused_channel();
                 Some(self.open_mixer_add_picker(rack))
             }
             NormalScope::Bank if !self.bank_target_is_material() => Some(self.bank_parts_add()),
@@ -1256,64 +1169,17 @@ impl App {
         }
     }
 
-    fn rename_mixer_target(&mut self) -> Result<Outcome> {
-        self.clamp_mixer_slot();
-        match self.mixer_ui().slot() {
-            MixerSlot::Insert(idx) => {
-                if let Some(device) = self.mixer_focused_insert(idx) {
-                    return self.begin_rename_entity(EntityRef::Effect(device));
-                }
-            }
-            MixerSlot::Duck(idx) => {
-                if let Some(id) = self.mixer_focused_duck(idx) {
-                    return self.begin_workflow(WorkflowKind::EditDuck(id));
-                }
-            }
-            _ => {}
-        }
-        let RackRef::Rack(id) = self.selected_rack() else {
-            bail!("Master Rack cannot be renamed");
-        };
-        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
-    }
-
     fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
         if let Some(rack) = self.detail_rack() {
             if let RackChainFocus::Modulator(modulator) = self.rack_chain_focus(rack) {
                 return self.begin_rename_entity(EntityRef::RackMod { rack, modulator });
             }
         }
-        if let Some(ctrl) = self
-            .control_descriptors()
-            .get(self.workspace().control_cursor())
-        {
-            match ctrl.target {
-                ControlTarget::Effect(device) => {
-                    return self.begin_rename_entity(EntityRef::Effect(device));
-                }
-                ControlTarget::Duck(id)
-                | ControlTarget::DuckDepth(id)
-                | ControlTarget::DuckRecovery(id) => {
-                    return self.begin_workflow(WorkflowKind::EditDuck(id));
-                }
-                _ => {}
-            }
-        }
-        let Detail::Rack(RackRef::Rack(id)) = self.detail() else {
-            bail!("Master Rack cannot be renamed");
-        };
-        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
+        self.rename_channel_row()
     }
 
     fn delete_focused_rack(&mut self) -> Result<Outcome> {
-        let rack = match self.detail() {
-            Detail::Rack(r) if self.deck_focused() => r,
-            _ => self.selected_rack(),
-        };
-        let RackRef::Rack(id) = rack else {
-            bail!("Master Rack cannot be deleted");
-        };
-        self.request_delete_rack(id)
+        self.request_delete_container(EntityRef::Rack(self.focused_channel()))
     }
 
     pub(crate) fn execute_delete_or_unlink(
@@ -1349,6 +1215,9 @@ impl App {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
+                if self.focused_channel_object().is_some() {
+                    return Some(self.remove_channel_row());
+                }
                 let id = self.detail_voice_rack_id()?;
                 Some(self.delete_focused_panel_module(id))
             }
@@ -1376,64 +1245,9 @@ impl App {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
-                if let Some(ctrl) = self
-                    .control_descriptors()
-                    .get(self.workspace().control_cursor())
-                    .cloned()
-                {
-                    match ctrl.target {
-                        ControlTarget::Effect(device) => {
-                            return Some(self.apply_delete_effect(device));
-                        }
-                        ControlTarget::Param(ParamRef::Send {
-                            rack: RackRef::Rack(rack_id),
-                            target,
-                        }) => {
-                            return Some(self.apply_set_rack_send(rack_id, target, None));
-                        }
-                        ControlTarget::Duck(id)
-                        | ControlTarget::DuckDepth(id)
-                        | ControlTarget::DuckRecovery(id) => {
-                            return Some(self.apply_delete_duck(id));
-                        }
-                        _ => {}
-                    }
-                }
-                None
+                Some(self.remove_channel_row())
             }
-            NormalScope::Mixer => {
-                self.clamp_mixer_slot();
-                match self.mixer_ui().slot() {
-                    MixerSlot::Insert(idx) => {
-                        if let Some(device) = self.mixer_focused_insert(idx) {
-                            let res = self.apply_delete_effect(device);
-                            self.clamp_mixer_slot();
-                            return Some(res);
-                        }
-                    }
-                    MixerSlot::Send(idx) => {
-                        if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
-                            let res = self.apply_set_rack_send(rack_id, target, None);
-                            self.clamp_mixer_slot();
-                            return Some(res);
-                        }
-                    }
-                    MixerSlot::Duck(idx) => {
-                        if let Some(id) = self.mixer_focused_duck(idx) {
-                            let res = self.apply_delete_duck(id);
-                            self.clamp_mixer_slot();
-                            return Some(res);
-                        }
-                    }
-                    MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {
-                        self.set_status(self.delete_container_status(
-                            "Select an insert, send or duck to remove it",
-                            "rack",
-                        ));
-                    }
-                }
-                Some(Ok(Outcome::default()))
-            }
+            NormalScope::Mixer => Some(self.remove_channel_row()),
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if self.arrange_selection().has_placements() {
                     return Some(self.delete_arrange_multi_selection());

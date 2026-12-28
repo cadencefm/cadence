@@ -1290,17 +1290,10 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::RenameEffect => {
-                let id = match self.detail() {
-                    Detail::Effect(id) => Some(id),
-                    _ => self.focused_effect_for_reorder().or_else(|| {
-                        if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                            self.mixer_focused_insert(idx)
-                        } else {
-                            self.rack_chain(self.selected_rack()).first().map(|d| d.id)
-                        }
-                    }),
-                }
-                .context("Select or open an effect to rename")?;
+                let id = self
+                    .focused_effect()
+                    .or_else(|| self.rack_chain(self.selected_rack()).first().map(|d| d.id))
+                    .context("Select or open an effect to rename")?;
                 self.begin_rename_entity(EntityRef::Effect(id))
             }
             Op::RenameNode => {

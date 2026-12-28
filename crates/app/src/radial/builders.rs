@@ -7,7 +7,7 @@ use super::{
 };
 use crate::layout::{DeckKind, TileId};
 use crate::view::{CompositionTarget, GraphTarget};
-use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, MixerSlot, RackTab, SampleEditOp};
+use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
@@ -315,24 +315,19 @@ impl App {
                                     }
                                 }
                                 RackTab::Panel => {
-                                    if let Some(ctrl) = self
-                                        .control_descriptors()
-                                        .get(self.workspace().control_cursor())
-                                    {
-                                        if let ControlTarget::Effect(device_id) = ctrl.target {
+                                    match self.focused_channel_object() {
+                                        Some(EntityRef::Effect(device_id)) => {
                                             return RadialTarget::Effect {
                                                 rack: RackRef::Rack(rack_id),
                                                 device_id,
                                             };
                                         }
-                                        if matches!(
-                                            ctrl.group,
-                                            "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK"
-                                        ) {
+                                        Some(_) => {
                                             return RadialTarget::MixerRack {
                                                 rack: RackRef::Rack(rack_id),
                                             };
                                         }
+                                        None => {}
                                     }
                                     if let Some(module_id) = self
                                         .rack_ui_for(rack_id)
@@ -387,16 +382,10 @@ impl App {
                 }
             }
             NormalScope::Mixer => {
-                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                    if let Some(device_id) = self.mixer_focused_insert(idx) {
-                        return RadialTarget::Effect {
-                            rack: self.selected_rack(),
-                            device_id,
-                        };
-                    }
-                }
-                RadialTarget::MixerRack {
-                    rack: self.selected_rack(),
+                let rack = self.selected_rack();
+                match self.focused_effect() {
+                    Some(device_id) => RadialTarget::Effect { rack, device_id },
+                    None => RadialTarget::MixerRack { rack },
                 }
             }
             NormalScope::DetailRackBus => {
@@ -410,11 +399,7 @@ impl App {
                     }
                     crate::RackChainFocus::Overview | crate::RackChainFocus::Out => {}
                 }
-                if let Some(&ControlTarget::Effect(device_id)) = self
-                    .control_descriptors()
-                    .get(self.workspace().control_cursor())
-                    .map(|c| &c.target)
-                {
+                if let Some(device_id) = self.focused_effect() {
                     return RadialTarget::Effect { rack, device_id };
                 }
                 RadialTarget::MixerRack { rack }

@@ -284,20 +284,12 @@ impl ChainOp {
                 Ok(Outcome::default())
             }
             Self::ToggleFocusedEffectBypass => {
-                if let Detail::Effect(device) = app.detail() {
+                if let Some(device) = app.focused_effect() {
                     return app.toggle_effect_bypass(device);
                 }
                 if let Detail::Rack(rack) = app.detail() {
                     if let RackChainFocus::Effect(device) = app.rack_chain_focus(rack) {
                         return app.toggle_effect_bypass(device);
-                    }
-                }
-                if app.mixer_canvas_focused() {
-                    app.clamp_mixer_slot();
-                    if let MixerSlot::Insert(idx) = app.mixer_ui().slot() {
-                        if let Some(device) = app.mixer_focused_insert(idx) {
-                            return app.toggle_effect_bypass(device);
-                        }
                     }
                 }
                 Ok(Outcome::default())

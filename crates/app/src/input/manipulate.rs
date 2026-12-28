@@ -1,23 +1,8 @@
 //! Direct sculpting helpers:
-//! - focused effect lookup for palette / radial reordering (`focused_effect_for_reorder`)
 //! - universal reset-to-default (`handle_reset_focused`)
 use super::*;
 
 impl App {
-    pub(crate) fn focused_effect_for_reorder(&self) -> Option<Id> {
-        match self.detail() {
-            Detail::Effect(id) => Some(id),
-            Detail::Rack(_) => self
-                .control_descriptors()
-                .get(self.workspace().control_cursor())
-                .and_then(|c| match c.target {
-                    ControlTarget::Effect(id) => Some(id),
-                    _ => None,
-                }),
-            _ => None,
-        }
-    }
-
     /// Universal reset-to-default (`0` / `Alt+Left-Click`) for the focused scalar parameter
     /// across control decks, Mixer, Macros, Devices, Sample, and Rack Patchbay.
     pub(crate) fn handle_reset_focused(&mut self) -> Result<Outcome> {
@@ -43,49 +28,7 @@ impl App {
                     return self.reset_patchbay_cable(id);
                 }
             }
-            return self.reset_focused_control();
         }
-        if self.mixer_canvas_focused() {
-            self.clamp_mixer_slot();
-            return match self.mixer_ui().slot() {
-                MixerSlot::Fader => self.reset_param_default(ParamRef::Out {
-                    rack: self.selected_rack(),
-                    param: OutParam::Gain,
-                }),
-                MixerSlot::Pan => self.reset_param_default(ParamRef::Out {
-                    rack: self.selected_rack(),
-                    param: OutParam::Pan,
-                }),
-                MixerSlot::Send(idx) => {
-                    if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
-                        self.reset_param_default(ParamRef::Send {
-                            rack: RackRef::Rack(rack_id),
-                            target,
-                        })
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Duck(idx) => {
-                    if let Some(id) = self.mixer_focused_duck(idx) {
-                        let mut duck = self
-                            .doc()
-                            .project()
-                            .ducks
-                            .iter()
-                            .find(|d| d.id == id)
-                            .context("Duck missing")?
-                            .clone();
-                        duck.depth = 0.0;
-                        let label = format!("Reset {} depth → 0%", duck.name);
-                        self.commit(vec![Edit::PutDuck { duck }], label)
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Insert(_) | MixerSlot::Output => Ok(Outcome::default()),
-            };
-        }
-        Ok(Outcome::default())
+        self.reset_focused_control()
     }
 }

@@ -36,16 +36,8 @@ impl MixerOp {
                 app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
-            Self::ToggleRackMute(rack) => {
-                app.set_rack_muted(rack, !app.doc().flags().rack_muted(rack))
-            }
-            Self::ToggleRackSolo(rack) => {
-                if rack == RackRef::Master {
-                    app.set_status("Master cannot be soloed");
-                    return Ok(Outcome::default());
-                }
-                app.set_rack_solo(rack, !app.doc().flags().rack_solo(rack))
-            }
+            Self::ToggleRackMute(rack) => app.toggle_entity_mute(EntityRef::Rack(rack)),
+            Self::ToggleRackSolo(rack) => app.toggle_entity_solo(EntityRef::Rack(rack)),
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {
                     app.open_effect(device)?;

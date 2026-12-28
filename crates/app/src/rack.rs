@@ -298,26 +298,8 @@ impl App {
                 self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)))
             }
             RackTab::Panel => {
-                if let Some(ctrl) = self.selected_control() {
-                    match ctrl.target {
-                        ControlTarget::Effect(device) => {
-                            return self.begin_rename_entity(EntityRef::Effect(device));
-                        }
-                        ControlTarget::Duck(id)
-                        | ControlTarget::DuckDepth(id)
-                        | ControlTarget::DuckRecovery(id) => {
-                            return self.begin_workflow(WorkflowKind::EditDuck(id));
-                        }
-                        _ if matches!(
-                            ctrl.group,
-                            "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK"
-                        ) =>
-                        {
-                            return self
-                                .begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)));
-                        }
-                        _ => {}
-                    }
+                if self.focused_channel_object().is_some() {
+                    return self.rename_channel_row();
                 }
                 if let Some((_, Some(mod_id))) = self.active_panel_pill(rack_id) {
                     if let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) {

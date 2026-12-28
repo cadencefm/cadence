@@ -390,19 +390,7 @@ impl App {
             if let Some(ParamRef::Send { target, .. }) = ctx.mod_target {
                 ctx.send_target = Some(target);
             }
-            if self.mixer_canvas_focused() {
-                if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                    ctx.effect = self.mixer_focused_insert(idx);
-                }
-            } else if let Detail::Effect(device) = self.detail() {
-                ctx.effect = Some(device);
-            } else if ctx.mod_target.is_none() {
-                if let Some(ControlTarget::Effect(device)) =
-                    self.selected_control().map(|c| c.target)
-                {
-                    ctx.effect = Some(device);
-                }
-            }
+            ctx.effect = self.focused_effect().or(ctx.effect);
         }
         ctx
     }

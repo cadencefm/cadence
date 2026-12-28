@@ -45,6 +45,7 @@ mod arrangement;
 mod bounce;
 mod browser;
 mod capture_session;
+mod channel;
 mod clipboard;
 pub(crate) mod commands;
 mod confirm;

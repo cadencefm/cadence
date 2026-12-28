@@ -597,15 +597,11 @@ impl App {
             self.select_node(self.selected_node().context("Create a node first")?)?;
             return Ok(Outcome::default());
         }
-        if self.deck_focused() {
-            let Some(control) = self
-                .control_descriptors()
-                .get(self.workspace().control_cursor())
-                .cloned()
-            else {
+        if self.deck_focused() || self.mixer_canvas_focused() {
+            let Some(target) = self.focused_control() else {
                 return Ok(Outcome::default());
             };
-            match control.target {
+            match target {
                 ControlTarget::Node(id)
                 | ControlTarget::SongHarmony(id)
                 | ControlTarget::Chain { node: id, .. }
@@ -767,58 +763,6 @@ impl App {
                     }
                 }
                 self.audition_current()
-            }
-            Some(layout::DeckKind::Mixer) => {
-                self.clamp_mixer_slot();
-                match self.mixer_ui().slot() {
-                    MixerSlot::Insert(idx) => {
-                        if let Some(dev_id) = self.mixer_focused_insert(idx) {
-                            self.open_effect(dev_id)?;
-                        }
-                        Ok(Outcome::default())
-                    }
-                    MixerSlot::Output => {
-                        if let RackRef::Rack(rid) = self.selected_rack() {
-                            self.open_graph_route_rack_picker(rid)
-                        } else {
-                            Ok(Outcome::default())
-                        }
-                    }
-                    MixerSlot::Fader => self.begin_param_value_input(
-                        ParamRef::Out {
-                            rack: self.selected_rack(),
-                            param: OutParam::Gain,
-                        },
-                        String::new(),
-                    ),
-                    MixerSlot::Pan => self.begin_param_value_input(
-                        ParamRef::Out {
-                            rack: self.selected_rack(),
-                            param: OutParam::Pan,
-                        },
-                        String::new(),
-                    ),
-                    MixerSlot::Send(idx) => {
-                        if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
-                            self.begin_param_value_input(
-                                ParamRef::Send {
-                                    rack: RackRef::Rack(rack_id),
-                                    target,
-                                },
-                                String::new(),
-                            )
-                        } else {
-                            Ok(Outcome::default())
-                        }
-                    }
-                    MixerSlot::Duck(idx) => {
-                        if let Some(duck_id) = self.mixer_focused_duck(idx) {
-                            self.begin_duck_depth_value_input(duck_id, String::new())
-                        } else {
-                            Ok(Outcome::default())
-                        }
-                    }
-                }
             }
             _ => Ok(Outcome::default()),
         }

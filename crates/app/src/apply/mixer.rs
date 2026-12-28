@@ -102,9 +102,8 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
-        let (owner, dev) = self.effect(device).context("Effect missing")?;
-        let owner_name = self.rack_name(owner);
+    /// The automation and Macro bindings that would go with `device`, described for a prompt.
+    fn effect_dependents(&self, device: Id) -> Option<String> {
         let project = self.doc().project();
         let mods = project
             .modulations
@@ -138,18 +137,30 @@ impl App {
                 if macro_bindings == 1 { "" } else { "s" }
             ));
         }
-        if notes.is_empty() {
-            Ok(format!("Delete effect '{}' on {owner_name}?", dev.name))
-        } else {
-            Ok(format!(
-                "Delete effect '{}' on {owner_name} (removes {})?",
-                dev.name,
-                notes.join(", ")
-            ))
-        }
+        (!notes.is_empty()).then(|| notes.join(", "))
     }
 
+    pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
+        let (owner, dev) = self.effect(device).context("Effect missing")?;
+        let removes = self
+            .effect_dependents(device)
+            .map_or_else(String::new, |links| format!(" (removes {links})"));
+        Ok(format!(
+            "Delete effect '{}' on {}{removes}?",
+            dev.name,
+            self.rack_name(owner)
+        ))
+    }
+
+    /// Removes an insert at once, or asks when automation or Macro bindings would go with it.
     pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+        if self.effect_dependents(device).is_some() {
+            return self.confirm_delete_effect(device);
+        }
+        self.apply_delete_effect(device)
+    }
+
+    pub(crate) fn confirm_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let msg = self.effect_delete_summary(device)?;
         self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
         self.set_status(msg);

@@ -623,39 +623,9 @@ impl App {
         }
 
         if self.mixer_canvas_focused() {
-            self.clamp_mixer_slot();
-            return match self.mixer_ui().slot() {
-                MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Send(_) => {
-                    match self.focused_mixer_parameter() {
-                        Some(address) => self.open_param_links_menu(address),
-                        None => Ok(Outcome::default()),
-                    }
-                }
-                MixerSlot::Insert(idx) => {
-                    if let Some(dev_id) = self.mixer_focused_insert(idx) {
-                        self.open_effect_links_overview_menu(dev_id)
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Duck(idx) => {
-                    if let Some(id) = self.mixer_focused_duck(idx) {
-                        self.begin_workflow(WorkflowKind::EditDuck(id))
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Output => {
-                    let select = "Select a fader, pan, send or effect to manage links";
-                    self.set_status(
-                        self.shortcut_hint(crate::commands::NormalVerb::ActivateOrOpen)
-                            .map_or_else(
-                                || select.into(),
-                                |key| format!("{key} opens bus routing · {select}"),
-                            ),
-                    );
-                    Ok(Outcome::default())
-                }
+            return match self.focused_control() {
+                Some(target) => self.open_control_target_links_menu(target),
+                None => Ok(Outcome::default()),
             };
         }
 
@@ -745,6 +715,17 @@ impl App {
             | ControlTarget::DuckDepth(id)
             | ControlTarget::DuckRecovery(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
             ControlTarget::Effect(dev_id) => self.open_effect_links_overview_menu(dev_id),
+            ControlTarget::RackOutput(_) => {
+                let select = "Select a fader, pan, send or effect to manage links";
+                self.set_status(
+                    self.shortcut_hint(crate::commands::NormalVerb::ActivateOrOpen)
+                        .map_or_else(
+                            || select.into(),
+                            |key| format!("{key} opens bus routing · {select}"),
+                        ),
+                );
+                Ok(Outcome::default())
+            }
             _ => {
                 self.set_status("Select a continuous parameter or link row to manage links");
                 Ok(Outcome::default())

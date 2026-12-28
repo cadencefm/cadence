@@ -283,9 +283,10 @@ impl App {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
             Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
             Some((DeckKind::Rack, Target::Rack(r))) => Some(EntityRef::Rack(r)),
-            Some((DeckKind::Rack | DeckKind::Mixer, _)) => {
-                Some(EntityRef::Rack(self.selected_rack()))
-            }
+            Some((DeckKind::Rack, _)) => Some(EntityRef::Rack(self.selected_rack())),
+            Some((DeckKind::Mixer, _)) => self
+                .mixer_control()
+                .and_then(|control| control.channel_object()),
             Some((DeckKind::Arrange, _)) => {
                 self.workspace().score_state().addressed(self.project())
             }
@@ -424,7 +425,10 @@ impl App {
                 ctx.entity = hov
                     .tile
                     .and_then(|tile| hit.current_mixer(self, tile))
-                    .map(|(rack, _)| EntityRef::Rack(rack));
+                    .and_then(|(rack, slot)| match slot {
+                        Some(slot) => mixer::control(self.project(), rack, slot)?.channel_object(),
+                        None => Some(EntityRef::Rack(rack)),
+                    });
             }
             Some(HoveredEntity::MacroSlot { index, .. }) => {
                 ctx.entity = Some(EntityRef::Macro(index));
