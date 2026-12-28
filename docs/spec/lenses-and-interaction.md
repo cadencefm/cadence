@@ -177,7 +177,7 @@ For a 14-step motif in 16-step bars, the motif and bar starts coincide after 112
 | **Paint & resize Note** | **Click-drag** empty Piano Roll paints a step-quantized note; **dragging the right-edge gate dot** snaps gate to grid increments (`0.25` / `0.5` / `1.0` step); hold `Alt` (or `Shift` `0.1×` fine) for free continuous gate. | `Q` Note Pie → `Gate` sculpt / `=` exact |
 | **Resize selected notes** | Dragging a selected gate edge or velocity stem applies one common delta to the selected voices. Clamp that delta to the intersection of all allowed ranges. Keep the selection and commit the gesture as one undo entry. | An unselected handle edits its own voice. |
 | **Quantize Notes** | **`Q` / `Right-Click`** in `Notes` editor → **`Quantize`** (`Snap Start`, `Snap Gate`, `Quantize Both`) on hovered note, marquee selection, or whole stage. | Action Palette `Quantize` |
-| **Rename any entity** | Press **`R`** (or radial `Rename`) → single-line `InlineRename` popover with select-all highlight (`Enter` commits, `Esc` cancels). | — |
+| **Rename any entity** | Press **`R`** (or radial `Rename`) on the pointed or selected object → single-line `InlineRename` popover with select-all highlight (`Enter` commits, `Esc` cancels). | — |
 | **Patch / Bind Control** | Drag from any output port to an input port in `Patchbay`, or cross-tile from a Macro, `Values` material, or Sound Rack `LFO`/`Env` onto any target dial/fader → atomic link/cable commit. | `Q` / `Right-Click` any control → `Bind` sub-ring |
 
 ---

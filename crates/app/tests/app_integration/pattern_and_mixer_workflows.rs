@@ -227,7 +227,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
     app.press_keys([
-        cadence_app::KeyStep::text("rn32"),
+        cadence_app::KeyStep::text("qen32"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("9"),
         cadence_app::KeyStep::stroke("9"),
@@ -281,7 +281,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
     app.press_keys([
-        "r", "d", "8", "Enter", "5", "5", "Enter", "-", "3", "Enter", "4", "Enter",
+        "q", "e", "d", "8", "Enter", "5", "5", "Enter", "-", "3", "Enter", "4", "Enter",
     ])
     .unwrap();
     assert!(matches!(
@@ -317,7 +317,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             rotation: 2
         }
     ));
-    app.press_keys(["r", "1", "2", "Enter", "7", "Enter", "1", "Enter"])
+    app.press_keys(["e", "1", "2", "Enter", "7", "Enter", "1", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(euclid_id).unwrap().body,
@@ -349,7 +349,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
+    app.press_keys(["e", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 9. Mask (`Shift+D` -> 'm') + in-place `r`
@@ -371,7 +371,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
+    app.press_keys(["e", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 10. Transpose (`Shift+D` -> 't') + in-place `r`
@@ -394,7 +394,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "-", "5", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "-", "5", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -425,7 +425,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (scale - 1.20).abs() < 1e-3
     ));
     app.press_keys([
-        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("qe"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("65%"),
@@ -465,7 +465,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if target == "cutoff" && side.len() == 1
     ));
     app.press_keys([
-        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("qe"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -513,7 +513,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
     app.press_keys([
-        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("qe"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -560,7 +560,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "1", "Enter", "2", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "1", "Enter", "2", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -592,7 +592,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         } if (amount - 0.28).abs() < 1e-3
     ));
-    app.press_keys(["r", "Enter", "Enter", "1", "8", "%", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "1", "8", "%", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -622,7 +622,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "4", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "4", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -653,7 +653,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "3", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "3", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -681,7 +681,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter"]).unwrap();
+    app.press_keys(["e", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // 19. Chance (`Shift+D` -> 'c') + in-place `r`
@@ -710,7 +710,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (probability - 0.70).abs() < 1e-3
     ));
     app.press_keys([
-        "r", "Enter", "Enter", "8", "5", "%", "Enter", "1", "9", "Enter",
+        "q", "e", "Enter", "Enter", "8", "5", "%", "Enter", "1", "9", "Enter",
     ])
     .unwrap();
     assert!(matches!(
@@ -744,7 +744,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "2", "Enter", "Enter", "Enter"])
+    app.press_keys(["e", "Enter", "2", "Enter", "Enter", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -778,7 +778,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "p", "3", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "p", "3", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -818,7 +818,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         }
     ));
-    app.press_keys(["r", "Enter", "Enter", "3", "6", "Enter", "6", "0", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "3", "6", "Enter", "6", "0", "Enter"])
         .unwrap();
     assert!(matches!(
         app.node(id).unwrap().body,
@@ -856,7 +856,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     ));
     // Edit in-place: keep Operation, Source, AltSource, then search `/DerRev` + Enter (lock) + Enter (append), then Enter on Done!
     app.press_keys([
-        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("qe"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -898,7 +898,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             ..
         } if side.len() == 1
     ));
-    app.press_keys(["r", "Enter", "Enter", "Enter", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert!(!app.is_authoring());
 
@@ -926,7 +926,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 1
     ));
     app.press_keys([
-        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("qe"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -959,7 +959,7 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         app.node(id).unwrap().body,
         NodeBody::Variation { base, .. } if base == notes_id
     ));
-    app.press_keys(["r", "Enter", "Enter"]).unwrap();
+    app.press_keys(["e", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
     // Every source kind (7 counting Normalized + Degrees), all 18 TransformOp variants,

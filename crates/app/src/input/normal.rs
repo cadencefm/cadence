@@ -8,6 +8,7 @@ use crate::commands::{self as keymap, NormalScope, NormalVerb};
 use crate::layout::ScoreInlineFocus;
 use crate::pointer::{HoveredContext, HoveredEntity};
 use crate::verbs::ObjectVerb;
+use crate::view::CompositionTarget;
 
 impl App {
     pub(crate) fn delete_container_status(&self, message: &str, target: &str) -> String {
@@ -722,71 +723,51 @@ impl App {
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
         self.sync_hovered_selection_for_action()?;
-        if let Some(item) = self.hovered_rack_item() {
-            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Rename));
-        }
-        let hovered = match self.hovered_context().and_then(|h| h.entity) {
-            Some(HoveredEntity::MacroSlot { index, .. }) => Some(EntityRef::Macro(index)),
-            Some(HoveredEntity::PatternSource { node_id }) => Some(EntityRef::Node(node_id)),
-            Some(HoveredEntity::BankMaterial { index }) => self
-                .visible_nodes()
-                .get(index)
-                .map(|node| EntityRef::Node(node.id)),
-            _ => None,
-        };
-        if let Some(entity) = hovered {
-            return Some(self.run_object_command(ObjectVerb::Rename.on(entity)));
-        }
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
-                let Detail::Effect(id) = self.detail() else {
-                    return None;
-                };
-                Some(self.run_object_command(ObjectVerb::Rename.on(EntityRef::Effect(id))))
-            }
+        let object = match self.normal_scope() {
             NormalScope::Mixer
             | NormalScope::DetailRackBus
             | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
-                if let Some((rack, pin)) = self.selected_quick_pin() {
-                    return Some(self.begin_rack_rename_pin(rack, pin));
+                if self.hovered_rack_item().is_none() {
+                    if let Some((rack, pin)) = self.selected_quick_pin() {
+                        return Some(self.begin_rack_rename_pin(rack, pin));
+                    }
                 }
-                self.run_rack_verb(ObjectVerb::Rename)
-            }
-            NormalScope::Macros => {
-                let slot = self.macro_ui().slot();
-                Some(self.run_object_command(ObjectVerb::Rename.on(EntityRef::Macro(slot))))
+                return self.run_rack_verb(ObjectVerb::Rename);
             }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
-                Some(self.begin_rename_active_slice(inst, zone, module))
+                return Some(self.begin_rename_active_slice(inst, zone, module));
             }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                let object = self.addressed_object()?;
-                Some(self.run_object_command(ObjectVerb::Rename.on(object)))
+            NormalScope::Bank if self.bank_slot_addressed() => {
+                return Some(self.bank_parts_edit_part());
             }
-            NormalScope::Bank if self.bank_slot_addressed() => Some(self.bank_parts_edit_part()),
-            NormalScope::Bank if !self.bank_target_is_material() => {
-                let section = self.addressed_object()?;
-                Some(self.run_object_command(ObjectVerb::Rename.on(section)))
-            }
-            NormalScope::PatternNotes
+            NormalScope::GraphSignal => return self.signal_graph_route_output(),
+            NormalScope::DevicesAudio => return Some(self.apply_rescan_audio()),
+            NormalScope::DevicesMidi => return Some(Ok(self.rescan_midi_ports())),
+            NormalScope::GraphComposition => match self.selected_composition_target()? {
+                CompositionTarget::Node(id) => EntityRef::Node(id),
+                CompositionTarget::Lane(id) => EntityRef::Lane(id),
+                _ => return None,
+            },
+            NormalScope::DetailEffect
+            | NormalScope::DetailFilterEffect
+            | NormalScope::Macros
+            | NormalScope::ArrangePlacements
+            | NormalScope::ArrangeEvaluated
+            | NormalScope::Bank
+            | NormalScope::PatternNotes
             | NormalScope::PatternValues
             | NormalScope::PatternRhythm
             | NormalScope::PatternDerived
-            | NormalScope::PatternGenerator
-            | NormalScope::Bank => self.edit_addressed_node(),
-            NormalScope::GraphSignal => self.signal_graph_route_output(),
-            NormalScope::GraphComposition => self.comp_graph_edit_node(),
-            NormalScope::DevicesAudio => Some(self.apply_rescan_audio()),
-            NormalScope::DevicesMidi => Some(Ok(self.rescan_midi_ports())),
+            | NormalScope::PatternGenerator => self.addressed_object()?,
             _ => {
                 self.open_song_properties(song_props::SongPropRow::Title, false);
-                Some(Ok(Outcome::default()))
+                return Some(Ok(Outcome::default()));
             }
-        }
+        };
+        Some(self.run_object_command(ObjectVerb::Rename.on(object)))
     }
 
     fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
@@ -1739,6 +1720,24 @@ mod pointed_material {
             HoveredEntity::PatternSource { node_id: source },
         );
         (app, source, stage)
+    }
+
+    #[test]
+    fn r_names_the_phrase_whether_it_is_pointed_at_or_selected() {
+        let (mut app, source, stage) = source_chip();
+        for (pointed, phrase, letter) in [(true, source, "A"), (false, stage, "B")] {
+            if !pointed {
+                app.set_hovered_context(None);
+            }
+            app.press_keys(["r", "Ctrl+u", letter, "Enter"]).unwrap();
+            assert_eq!(app.node(phrase).unwrap().name_str(), Some(letter));
+        }
+        app.open_deck(DeckKind::Bank).unwrap();
+        app.workspace_mut()
+            .focus_bank_pane(crate::BankPane::Material);
+        app.press_keys(["r", "Ctrl+u", "C", "Enter"]).unwrap();
+        let named = app.project().nodes.iter();
+        assert_eq!(named.filter(|n| n.name_str() == Some("C")).count(), 1);
     }
 
     #[test]

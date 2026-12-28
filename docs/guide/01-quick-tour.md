@@ -142,7 +142,7 @@ Choose **Mix**. If **Output** is hidden, tap `G` → `E` → `5` to show it. The
 
 ## More actions at the pointer
 
-Try `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` to reset and `R` for rename or properties. `D` duplicates where supported and `X` removes the targeted item. Check the target before editing. Right-click for the actions available there.
+Try `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` to reset and `R` to rename. `D` duplicates where supported and `X` removes the targeted item. Check the target before editing. Right-click for the actions available there.
 
 Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset. Use `Cmd/Ctrl+Z` to undo and `Cmd/Ctrl+Shift+Z` to redo. `Esc` unwinds the current interaction. For a performance keyboard, toggle **Jam** with `Cmd/Ctrl+J`.
 

@@ -2009,7 +2009,7 @@ impl App {
                 }
             }
             petals.push(RadialPetal::action(
-                'e',
+                'g',
                 "Euclidean…",
                 RadialCommand::NewEuclideanNode,
                 Some("GEN".into()),
@@ -2054,7 +2054,7 @@ impl App {
             transform_petals,
         ));
         petals.push(RadialPetal::action(
-            'r',
+            'e',
             "Edit Def…",
             RadialCommand::EditNodeDefinition { node_id },
             Some("FORM".into()),
@@ -2077,9 +2077,9 @@ impl App {
             ),
             RadialPetal::action(
                 'r',
-                "Edit Def…",
-                RadialCommand::EditNodeDefinition { node_id },
-                Some("FORM".into()),
+                "Rename",
+                RadialCommand::Object(ObjectVerb::Rename.on(EntityRef::Node(node_id))),
+                None,
                 false,
             ),
             RadialPetal::action(

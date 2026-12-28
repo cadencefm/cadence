@@ -67,7 +67,7 @@ impl HintList {
                 self.command(ComposeOrCreate, "create");
                 self.group([DuplicateOrDerive, DeleteOrClear], "dup / del");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "rename / edit");
+                self.command(RenameOrProperties, "rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
@@ -78,7 +78,7 @@ impl HintList {
             NormalScope::ArrangeEvaluated => {
                 self.gesture("Click", ActivateOrOpen, "provenance");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "rename / edit");
+                self.command(RenameOrProperties, "rename");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
                     [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
@@ -98,13 +98,13 @@ impl HintList {
                 self.add("Drag", "breakpoint");
                 self.group([ExactValueEntry, ActivateOrOpen], "exact");
                 self.group([ResetDefault, DeleteOrClear], "del point");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
             }
             NormalScope::PatternRhythm => {
                 self.gesture("Click", DeleteOrClear, "toggle hit");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
@@ -112,7 +112,7 @@ impl HintList {
             NormalScope::PatternDerived | NormalScope::PatternGenerator => {
                 self.add("Click source", "follow");
                 self.command(MuteOrBypass, "bypass");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
@@ -218,7 +218,7 @@ impl HintList {
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
                 self.group(
                     [DuplicateOrDerive, RenameOrProperties, DeleteOrClear],
-                    "fork / edit / rel",
+                    "fork / rename / rel",
                 );
                 self.command(AuditionTarget, "audition");
                 self.command(OpenSearch, "filter");

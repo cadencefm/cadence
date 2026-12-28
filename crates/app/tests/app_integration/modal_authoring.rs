@@ -159,7 +159,7 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
         }
     );
     assert_eq!(a.project().node_period(moving).unwrap(), 320);
-    a.press_keys(["r", "t", "Enter", "1", "2", "Enter", "Enter"])
+    a.press_keys(["e", "t", "Enter", "1", "2", "Enter", "Enter"])
         .unwrap();
     assert_eq!(a.project().node(moving).unwrap().name_str(), Some("Moving"));
     assert_eq!(
