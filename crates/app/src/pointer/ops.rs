@@ -18,12 +18,13 @@ impl App {
         let before = (!is_scroll).then(|| self.capture_cursor_follow_snapshot());
         // Typed continuous writes may share an address key even when a
         // caller has not bracketed them with an explicit drag generation.
-        if !matches!(op, PointerOp::Drag(_)) && !self.input.drag().is_active() {
-            self.doc.break_coalesce();
+        if !matches!(op, PointerOp::Drag(_)) && !self.input().drag().is_active() {
+            self.break_coalesce();
         }
         let revision = self.revision();
         let res = op.dispatch(self);
-        self.input.observe_drag(revision, self.revision());
+        let after = self.revision();
+        self.input_mut().observe_drag(revision, after);
         if let Some(snap) = before.as_ref() {
             self.sync_follow_after_cursor_change(snap);
         }
@@ -35,12 +36,13 @@ impl App {
     }
 
     pub(crate) fn dismiss_active_overlay(&mut self) -> Result<Outcome> {
-        let Some(top) = self.overlays.top() else {
+        let owners = self.owners();
+        let Some(top) = owners.overlays.top() else {
             return Ok(Outcome::default());
         };
-        self.feedback.dismissing(top);
+        owners.feedback.dismissing(top);
         use crate::state::Dismissal;
-        match self.overlays.dismiss() {
+        match self.overlays_mut().dismiss() {
             Dismissal::CancelPreview => return self.cancel_active_preview_browser(),
             Dismissal::CloseBrowser => return Ok(self.close_browser()),
             Dismissal::RestoreWorkflow => {
@@ -48,7 +50,7 @@ impl App {
                 return Ok(self.stop_preview_audition_silent());
             }
             Dismissal::RestoreSearch => self.cancel_material_search(),
-            Dismissal::RestorePrompt => self.feedback.close_radial(),
+            Dismissal::RestorePrompt => self.feedback_mut().close_radial(),
             Dismissal::ReleaseNotes => return Ok(self.release_held()),
             Dismissal::StopAudition if self.is_any_auditioning() => return self.stop_audition(),
             Dismissal::StopAudition | Dismissal::Done => {}
@@ -63,9 +65,10 @@ impl App {
         start_step: u32,
     ) -> bool {
         let previous = self.selected_node();
-        if !self
+        let owners = self.owners();
+        if !owners
             .workspace
-            .pick_placement(self.doc.project(), lane_id, placement_id, start_step)
+            .pick_placement(owners.doc.project(), lane_id, placement_id, start_step)
         {
             return false;
         }
@@ -80,7 +83,7 @@ impl App {
         address: ParamRef,
         norm: f32,
     ) -> Result<Outcome> {
-        let key = self.input.drag().param_key(address);
+        let key = self.input().drag().param_key(address);
         let out = self.set_param_normalized_with_key(address, norm, Some(key))?;
         Ok(out)
     }

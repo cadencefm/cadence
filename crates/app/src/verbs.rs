@@ -10,13 +10,66 @@ pub(super) enum Replace {
     Rack,
 }
 
+/// What a direct key, the target menu or the palette can ask of any object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObjectVerb {
+    /// Mutes a lane, rack or zone. Bypasses a processor or stage.
+    Switch,
+    Solo,
+    /// Plays a phrase, or a test note where there is no phrase. Again stops it.
+    Audition,
+    Rename,
+    Delete,
+    /// Deletes the object that owns this one, after asking.
+    DeleteContainer,
+}
+
+impl ObjectVerb {
+    pub(crate) const fn on(self, object: EntityRef) -> ObjectCommand {
+        ObjectCommand { verb: self, object }
+    }
+}
+
+/// One verb on one object. Every input that offers the verb builds this value, and
+/// [`App::run_object_command`] is where it takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectCommand {
+    verb: ObjectVerb,
+    object: EntityRef,
+}
+
+impl ObjectCommand {
+    pub(crate) fn object(self) -> EntityRef {
+        self.object
+    }
+
+    /// The Material stage the verb acts on, when it acts on one.
+    pub(crate) fn stage_mut(&mut self) -> Option<&mut cadence_core::material::Id> {
+        match &mut self.object {
+            EntityRef::Node(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl App {
-    /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
+    pub(crate) fn run_object_command(&mut self, command: ObjectCommand) -> Result<Outcome> {
+        let ObjectCommand { verb, object } = command;
+        match verb {
+            ObjectVerb::Switch => self.toggle_entity_switch(object),
+            ObjectVerb::Solo => self.toggle_entity_solo(object),
+            ObjectVerb::Audition => self.audition_entity(object),
+            ObjectVerb::Rename => self.request_rename_entity(object),
+            ObjectVerb::Delete => self.request_delete_entity(object),
+            ObjectVerb::DeleteContainer => self.request_delete_container(object),
+        }
+    }
+
     /// Entities with downstream dependencies route through confirmation overlays; leaf entities
     /// delete directly with single-step Undo.
-    pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Placement(id) => self.apply_delete_placement(id),
+            EntityRef::Placement(id) => self.delete_placement(id),
             EntityRef::Lane(id) => self.request_delete_lane(id),
             EntityRef::Section(id) => self.request_delete_section(id),
             EntityRef::Node(id) => self.request_delete_node(id),
@@ -36,14 +89,192 @@ impl App {
             EntityRef::RackModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
             EntityRef::Modulation(id) => self.apply_delete_modulation(id),
             EntityRef::Duck(id) => self.apply_delete_duck(id),
+            EntityRef::Send {
+                rack: RackRef::Rack(rack),
+                target,
+            } => self.apply_set_rack_send(rack, target, None),
             other => bail!("{} entities cannot be deleted here", other.badge()),
         }
     }
 
-    /// Unified entity-addressed bypass toggle SPOT across radial menus, palette, and pointer ops.
-    pub(crate) fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
+    /// Asks before removing `entity`, or the object that owns it when it is not a
+    /// container itself.
+    fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
+        let container = match entity {
+            EntityRef::Effect(id) => return self.confirm_delete_effect(id),
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home.instance() {
+                    Some(at) => EntityRef::Section(at.section),
+                    None => EntityRef::Lane(block.lane),
+                }
+            }
+            other => other,
+        };
+        self.request_delete_entity(container)
+    }
+
+    /// Edits what `entity` is called. A duck has no name of its own and opens its properties.
+    /// A send goes by the rack it leaves.
+    fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
+            EntityRef::Send { rack, .. } => self.begin_rename_entity(EntityRef::Rack(rack)),
+            other => self.begin_rename_entity(other),
+        }
+    }
+
+    fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        let project = self.doc().project();
+        let (kind_label, subtitle, current_name, units_hint) = match entity {
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let phrase = block.as_play().context("Silence has no name")?.node;
+                return self.begin_rename_entity(EntityRef::Node(phrase));
+            }
+            EntityRef::Rack(RackRef::Rack(id)) => {
+                let rack = project.rack(id).context("Rack missing")?;
+                (
+                    "Rack",
+                    format!(
+                        "{} RACK  ·  {}",
+                        rack.role().label().to_ascii_uppercase(),
+                        rack.name
+                    ),
+                    rack.name.clone(),
+                    "1–80 printable characters (unique rack name)",
+                )
+            }
+            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be renamed"),
+            EntityRef::Lane(id) => {
+                let lane = project.lane(id).context("Lane missing")?;
+                (
+                    "Lane",
+                    format!("ARRANGEMENT LANE  ·  {}", lane.name),
+                    lane.name.clone(),
+                    "1–120 printable characters (unique lane name)",
+                )
+            }
+            EntityRef::Effect(id) => {
+                let (owner, dev) = project.device(id).context("Effect device missing")?;
+                (
+                    "Effect",
+                    format!("{}  ·  {}", self.rack_name(owner), dev.kind.label()),
+                    dev.name.clone(),
+                    "1–80 printable characters",
+                )
+            }
+            EntityRef::Macro(index) => {
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
+                let cur = owners
+                    .doc
+                    .project()
+                    .macro_control(index)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
+                (
+                    "Macro",
+                    format!("PROJECT MACRO M{}", usize::from(index) + 1),
+                    cur,
+                    "1–32 printable characters",
+                )
+            }
+            EntityRef::Section(id) => {
+                let sec = project.section(id).context("Section missing")?;
+                (
+                    "Section",
+                    format!("SONG SECTION  ·  {}", sec.name),
+                    sec.name.clone(),
+                    "1–120 printable characters (unique section name)",
+                )
+            }
+            EntityRef::Node(id) => {
+                self.workspace().phrase_scope().ensure_stage_editable()?;
+                let node = project.node(id).context("Material node missing")?;
+                let uses = match project.pointer_counts().get(&id).copied().unwrap_or(0) {
+                    1 => "1 use".into(),
+                    uses => format!("{uses} uses"),
+                };
+                (
+                    "Material",
+                    format!("MATERIAL  ·  {}  ·  {uses}", node.body.summary()),
+                    node.display_name(),
+                    "1–120 printable characters",
+                )
+            }
+            EntityRef::Zone { rack, zone } => {
+                let item = project
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .context("Rack zone missing")?;
+                (
+                    "Zone",
+                    format!("{} · z{zone}", self.rack_name(RackRef::Rack(rack))),
+                    item.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            EntityRef::RackMod { rack, modulator } => {
+                let item = project
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Rack modulator missing")?;
+                (
+                    "Modulator",
+                    format!("{} · {}", self.rack_name(rack), item.kind.label()),
+                    item.name.clone(),
+                    "1–80 printable characters",
+                )
+            }
+            EntityRef::Module { rack, zone, module } => {
+                let rack_obj = project.rack(rack).context("Rack missing")?;
+                let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
+                let z = voice.zone(zone).context("Rack zone missing")?;
+                let m = z.module(module).context("Rack module missing")?;
+                (
+                    "Module",
+                    format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label()),
+                    m.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            other => bail!("{} entities cannot be renamed here", other.badge()),
+        };
+        self.open_name_input(entity, kind_label, subtitle, current_name, units_hint)
+    }
+
+    /// Removes an insert at once, or asks when anything linked to it would go too.
+    fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+        if self.effect_dependents(device).is_some() {
+            return self.confirm_delete_effect(device);
+        }
+        self.apply_delete_effect(device)
+    }
+
+    fn confirm_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+        let msg = self.effect_delete_summary(device)?;
+        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
+        self.set_status(msg);
+        Ok(Outcome::default())
+    }
+
+    /// Turns `entity` on or off. Lanes, racks and zones mute. Processors and stages bypass.
+    fn toggle_entity_switch(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(_) | EntityRef::Rack(_) | EntityRef::Zone { .. } => {
+                self.toggle_entity_mute(entity)
+            }
+            other => self.toggle_entity_bypass(other),
+        }
+    }
+
+    fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Node(id) => {
+                let id = self.stage_in_scope(id);
                 let node = self.node(id).context("Node missing")?;
                 let NodeBody::Apply { op, bypassed, .. } = &node.body else {
                     bail!("'{}' is not a transform stage", node.display_name());
@@ -73,11 +304,17 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
+        let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
+        self.apply_set_effect_bypass(device, bypassed)
+    }
+
+    fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),
-            EntityRef::Rack(rack) => self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)),
+            EntityRef::Rack(rack) => {
+                self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack))
+            }
             EntityRef::Zone { rack, zone } => {
                 let muted = self
                     .voice_patch(rack)
@@ -89,12 +326,11 @@ impl App {
         }
     }
 
-    /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
-    pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
+    fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
-            EntityRef::Rack(RackRef::Master) => Ok(Outcome::default()),
-            EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)),
+            EntityRef::Rack(RackRef::Master) => bail!("Master cannot be soloed"),
+            EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)),
             EntityRef::Zone { rack, zone } => {
                 let solo = self
                     .voice_patch(rack)
@@ -106,12 +342,55 @@ impl App {
         }
     }
 
-    pub(super) fn placement_audition(&mut self, id: Id) -> Result<Outcome> {
-        let Some((lane, placement)) = self.placement(id) else {
-            return Ok(Outcome::default());
-        };
-        let node = placement.node;
-        let rack = lane.rack;
+    fn audition_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Node(id) if self.audition_node() == Some(id) => self.stop_audition(),
+            EntityRef::Node(id) => match self.rack_that_plays(id) {
+                Some(rack) => self.start_audition_on(id, rack, None),
+                None => self.start_audition(id, None),
+            },
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let node = block.as_play().context("Silence has nothing to play")?.node;
+                let rack = self.lane(block.lane).context("Lane missing")?.rack;
+                self.audition_on_rack(node, rack)
+            }
+            EntityRef::Lane(id) => {
+                let lane = self.lane(id).context("Lane missing")?;
+                let selected = self.selected_placement().and_then(|id| self.placement(id));
+                let phrase = selected
+                    .filter(|(owner, _)| owner.id == id)
+                    .map(|(_, placement)| placement.node)
+                    .or_else(|| lane.placements.first().map(|placement| placement.node))
+                    .or_else(|| lane.launch.first().map(|entry| entry.node))
+                    .or_else(|| {
+                        let written = self.project().sheet_items();
+                        let mut played = written.filter(|item| item.lane() == id);
+                        played.find_map(|item| item.as_play().map(|placement| placement.node))
+                    });
+                let rack = lane.rack;
+                match phrase {
+                    Some(node) => self.audition_on_rack(node, rack),
+                    None => self.audition_rack_preview(rack),
+                }
+            }
+            EntityRef::Rack(rack) => {
+                // A bus and Master have no notes of their own, so the selected instrument plays.
+                let voice = match rack {
+                    RackRef::Rack(id) if self.voice_rack(id).is_some() => Some(id),
+                    _ => self.active_voice_rack_id(),
+                };
+                let Some(voice) = voice else {
+                    self.set_status("Add an instrument to audition");
+                    return Ok(Outcome::default());
+                };
+                self.audition_rack_preview(voice)
+            }
+            other => bail!("{} entities cannot be auditioned", other.badge()),
+        }
+    }
+
+    pub(crate) fn audition_on_rack(&mut self, node: Id, rack: Id) -> Result<Outcome> {
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
@@ -138,21 +417,12 @@ impl App {
         bail!("Place or add a launchable node on this lane before wrapping a transform")
     }
 
-    pub(super) fn detail_toggle_chain_bypass(&mut self) -> Option<Result<Outcome>> {
-        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
-        else {
+    /// The transform stage on the selected row of a lane or placement sheet.
+    pub(super) fn selected_chain_stage(&self) -> Option<Id> {
+        let ControlTarget::Chain { node, .. } = self.selected_control()?.target else {
             return None;
         };
-        let node_obj = self.node(node)?;
-        if let NodeBody::Apply { op, bypassed, .. } = &node_obj.body {
-            if !op.can_bypass() {
-                self.feedback
-                    .show(format!("{} cannot be bypassed", op.label()));
-                return Some(Ok(Outcome::default()));
-            }
-            return Some(self.apply_set_node_bypass(node, !bypassed));
-        }
-        None
+        matches!(self.node(node)?.body, NodeBody::Apply { .. }).then_some(node)
     }
 
     /// Resolve `(input_node_id, reader_display_label)` for `site`.
@@ -181,14 +451,14 @@ impl App {
     /// Open the transform form for `site`: choose what to add between it and what it reads.
     pub(super) fn begin_wrap(&mut self, site: ChainSite) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
-        self.begin_authoring(Draft::wrap(self.doc.project(), site, input, reader))
+        self.begin_authoring(Draft::wrap(self.doc().project(), site, input, reader))
     }
 
     /// Open the transform wrap form pre-selected to `TransformOp::Velocity`.
     pub(super) fn begin_wrap_velocity(&mut self, site: ChainSite) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
         self.begin_authoring(Draft::wrap_velocity(
-            self.doc.project(),
+            self.doc().project(),
             site,
             input,
             reader,
@@ -203,7 +473,7 @@ impl App {
     ) -> Result<Outcome> {
         let (input, reader) = self.chain_site_input_and_reader(site)?;
         self.begin_authoring(Draft::wrap_control(
-            self.doc.project(),
+            self.doc().project(),
             site,
             input,
             reader,
@@ -214,8 +484,7 @@ impl App {
     pub(super) fn clear_all_placement_exceptions(&mut self, id: Id) -> Result<Outcome> {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         if placement.exceptions.is_empty() {
-            self.feedback
-                .show("Placement has no local exceptions to clear".into());
+            self.set_status("Placement has no local exceptions to clear");
             return Ok(Outcome::default());
         }
         let lane_id = lane.id;
@@ -235,7 +504,7 @@ impl App {
     pub(super) fn replace_lane_rack(&mut self, lane_id: Id, rack_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         if lane.rack == rack_id {
-            self.feedback.show("Lane already uses that rack".into());
+            self.set_status("Lane already uses that rack");
             return Ok(Outcome::default());
         }
         let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
@@ -247,7 +516,7 @@ impl App {
     /// Active meter stride (in 16th-note steps) for nudging a placement horizontally:
     /// one bar on `coarse`, one musical beat otherwise.
     pub(super) fn placement_nudge_stride(&self, id: Id, coarse: bool) -> i64 {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let meter = self
             .block(id)
             .map(|b| {
@@ -323,14 +592,14 @@ impl App {
         ensure!(end_step > 0, "Placement must end after bar 1");
         let start_i32 = i32::try_from(start).context("Placement start exceeds step bounds")?;
         let length_u32 = u32::try_from(length).context("Placement length exceeds step bounds")?;
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
         let end_bar = bar_map.bars_covering(end_step as u64);
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Placement cannot extend past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        let within = self.placed_section_of(home);
+        let within = self.song_form().placed_in(home);
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
             ensure!(
@@ -339,10 +608,10 @@ impl App {
             );
         }
         let mut edits = Vec::new();
-        if home == Home::Song && end_bar > self.doc.project().bars.get() {
+        if home == Home::Song && end_bar > self.doc().project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let what = self.block_label(&block);
+        let what = self.song_form().block_label(&block);
         let label = match (&within, moved_start) {
             (None, true) => {
                 let span = bar_map.bar_at_step(start as u64);
@@ -358,11 +627,11 @@ impl App {
                     format!("Moved {what} → pickup {local} steps before {}", placed.name)
                 } else {
                     let sec_spb = self
-                        .doc
+                        .doc()
                         .project()
                         .section(placed.section)
                         .and_then(|s| s.conductor.time_signature)
-                        .unwrap_or(self.doc.project().time_signature)
+                        .unwrap_or(self.doc().project().time_signature)
                         .steps_per_bar() as i64;
                     format!(
                         "Moved {what} → its bar {} · step {}",
@@ -380,7 +649,7 @@ impl App {
                 self.put_placement_in(home, lane, placement)?
             }
             BlockKind::Silence { id, .. } => self
-                .doc
+                .doc()
                 .project()
                 .put_silence(home, id, lane, start_i32, length_u32)
                 .context("The section this silence block belongs to is gone")?,
@@ -394,8 +663,10 @@ impl App {
         } else {
             self.arrange_ui().step.clamp(audible_start, audible_last)
         };
-        self.workspace
-            .focus_score_block(self.doc.project(), id, step)?;
+        let owners = self.owners();
+        owners
+            .workspace
+            .focus_score_block(owners.doc.project(), id, step)?;
         Ok(out)
     }
 
@@ -418,10 +689,10 @@ impl App {
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let subject = match &block.kind {
-            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Play { placement, .. } => self.project().node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
-        let status = match (block.home, self.placed_section_of(block.home)) {
+        let status = match (block.home, self.song_form().placed_in(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
                 "Removed this {}'s own {subject} · the section's plays here again",
                 placed.name
@@ -430,18 +701,10 @@ impl App {
             (_, None) => "Deleted the placement".into(),
         };
         let out = self.commit_edit(Edit::RemovePlacement { id })?;
+        self.normalize_focus();
         self.select_at_cursor();
-        self.feedback.show(status);
+        self.set_status(status);
         Ok(out)
-    }
-
-    /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
-    pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement() else {
-            self.feedback.show("No placement under cursor".into());
-            return Ok(Outcome::default());
-        };
-        self.duplicate_placement_to(id, None, None)
     }
 
     /// Duplicate `id` onto `target_lane` (defaulting to its current lane) at `target_start_step`
@@ -471,7 +734,7 @@ impl App {
             }
         };
         let home = if target_start_step.is_some() {
-            match self.doc.project().instance_at(u64::from(start_step)) {
+            match self.doc().project().instance_at(u64::from(start_step)) {
                 Some((inst_at, _)) if block.home != Home::Song => Home::Section(inst_at.into()),
                 _ => Home::Song,
             }
@@ -481,22 +744,22 @@ impl App {
         let end_step = start_step
             .checked_add(duplicated.length_steps)
             .context("Duplicated placement extends past arrangement bounds")?;
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
         let end_bar = bar_map.bars_covering(u64::from(end_step));
         ensure!(
             end_bar <= cadence_core::material::MAX_BARS,
             "Cannot duplicate placement past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        let new_id = self.doc.fresh_ids(1)?[0];
+        let new_id = self.doc().fresh_ids(1)?[0];
         duplicated.id = new_id;
         duplicated.start_step = start_step as i32;
-        let node_name = self.node_name(duplicated.node);
+        let node_name = self.project().node_name(duplicated.node);
         let mut edits = Vec::new();
-        if end_bar > self.doc.project().bars.get() {
+        if end_bar > self.doc().project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let label = match self.placed_section_of(home) {
+        let label = match self.song_form().placed_in(home) {
             None => {
                 let span = bar_map.bar_at_step(u64::from(start_step));
                 let rel = start_step.saturating_sub(span.start_step as u32);
@@ -517,13 +780,18 @@ impl App {
                     )
                 }
             }
-            Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
+            Some(_) => format!(
+                "Duplicated {}",
+                self.song_form().block_name(home, duplicated.node)
+            ),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
         self.move_score_cursor(Some(lane_id), start_step);
-        self.workspace
-            .focus_score_block(self.doc.project(), new_id, start_step)?;
+        let owners = self.owners();
+        owners
+            .workspace
+            .focus_score_block(owners.doc.project(), new_id, start_step)?;
         Ok(out)
     }
 
@@ -539,17 +807,17 @@ impl App {
         match what {
             Replace::Node => {
                 if placement.node == with {
-                    self.feedback.show("Already playing that".into());
+                    self.set_status("Already playing that");
                     return Ok(Outcome::default());
                 }
-                let node_name = self.node_name(with);
+                let node_name = self.project().node_name(with);
                 let mut updated = placement.clone();
                 updated.node = with;
                 let out = self.commit(
                     vec![self.put_placement(lane_id, updated)?],
                     format!("Placement → {node_name}"),
                 )?;
-                self.workspace.select_node(Some(with));
+                self.workspace_mut().select_node(Some(with));
                 self.sync_view();
                 Ok(out)
             }
@@ -563,8 +831,8 @@ impl App {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         let lane_id = lane.id;
         let base = placement.node;
-        let base_name = self.node_name(base);
-        let var_id = self.doc.fresh_ids(1)?[0];
+        let base_name = self.project().node_name(base);
+        let var_id = self.doc().fresh_ids(1)?[0];
         let mut updated = placement.clone();
         updated.node = var_id;
         let var_node = Node::new(
@@ -574,14 +842,14 @@ impl App {
                 changes: Vec::new(),
             },
         );
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::PutNode { node: var_node },
                 self.put_placement(lane_id, updated)?,
             ],
             format!("Varied '{base_name}' for this placement"),
         )?;
-        self.workspace.select_node(Some(var_id));
+        self.workspace_mut().select_node(Some(var_id));
         self.sync_view();
         Ok(out)
     }
@@ -596,16 +864,16 @@ impl App {
         let name = source.name_str().map(|orig| {
             crate::unique_name_in(
                 &format!("{orig} fork"),
-                self.doc.project().nodes.iter().filter_map(Node::name_str),
+                self.doc().project().nodes.iter().filter_map(Node::name_str),
             )
         });
-        let fork = self.doc.fresh_ids(1)?[0];
+        let fork = self.doc().fresh_ids(1)?[0];
         placement.node = fork;
         let label = match &name {
             Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
             None => "Forked this placement's node · keeps its inputs".into(),
         };
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::ForkNode {
                     source: source.id,
@@ -616,7 +884,7 @@ impl App {
             ],
             label,
         )?;
-        self.workspace.select_node(Some(fork));
+        self.workspace_mut().select_node(Some(fork));
         self.sync_view();
         Ok(out)
     }
@@ -641,10 +909,10 @@ mod tests {
         app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
         assert!(!app.effective_lane_muted(lane_id));
 
-        assert!(!app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        assert!(!app.doc().flags().rack_solo(RackRef::Rack(rack_id)));
         app.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(rack_id)))
             .unwrap();
-        assert!(app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        assert!(app.doc().flags().rack_solo(RackRef::Rack(rack_id)));
 
         // Master delete and rename are uniformly guarded.
         assert!(app

@@ -6,6 +6,7 @@ use crate::layout::{
     DeckKind, DeckState, Layout, MaterialEditScope, MaterialRackState, ScoreLensState, Target,
     TileId,
 };
+use crate::rack_item::RackItem;
 mod bank;
 pub use bank::BankUiState;
 pub(crate) use bank::{is_bank_material, BankSlot, BankTarget};
@@ -257,13 +258,13 @@ impl Workspace {
 
 impl App {
     pub fn macro_ui(&self) -> &MacroUiState {
-        self.workspace.macros()
+        self.workspace().macros()
     }
 
     /// Uniform semantic focus coordinate across the active Lens.
     pub fn focus_context(&self) -> FocusContext {
-        let tile_id = self.workspace.layout.focus();
-        let tile = self.workspace.layout.tile(tile_id);
+        let tile_id = self.workspace().layout.focus();
+        let tile = self.workspace().layout.tile(tile_id);
         let kind = tile.map(|t| t.deck.kind);
         let material = tile
             .filter(|t| t.deck.kind == DeckKind::Pattern)
@@ -282,28 +283,37 @@ impl App {
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
             Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
-            Some((DeckKind::Rack, Target::Rack(r))) => Some(EntityRef::Rack(r)),
-            Some((DeckKind::Rack | DeckKind::Mixer, _)) => {
-                Some(EntityRef::Rack(self.selected_rack()))
+            Some((DeckKind::Bank, _)) if !self.bank_target_is_material() => {
+                self.bank_slot().map(|slot| EntityRef::Lane(slot.lane))
             }
-            Some((DeckKind::Arrange, _)) => placement
-                .map(EntityRef::Placement)
-                .or_else(|| lane.map(EntityRef::Lane)),
+            Some((DeckKind::Bank, _)) => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Rack | DeckKind::Mixer, _)) => Some(
+                self.focused_rack_item()
+                    .map_or(EntityRef::Rack(self.selected_rack()), |item| item.object()),
+            ),
+            Some((DeckKind::Arrange, _)) => {
+                self.workspace().score_state().addressed(self.project())
+            }
             Some((DeckKind::Orbit, Target::Orbit(inst_opt))) => {
                 placement.map(EntityRef::Placement).or_else(|| {
                     inst_opt
                         .or_else(|| self.active_orbit_instance_id())
-                        .and_then(|id| self.resolve_placed_section_for_id(id))
+                        .and_then(|id| self.song_form().resolve(id))
                         .map(|p| EntityRef::Section(p.section))
                 })
             }
             Some((DeckKind::Effect, Target::Effect(id))) => Some(EntityRef::Effect(id)),
             Some((DeckKind::Macros, _)) => Some(EntityRef::Macro(self.macro_ui().slot())),
-            _ => self.selected_node().map(EntityRef::Node),
+            Some((DeckKind::Graph, _)) => self.focused_graph_entity().map(EntityRef::from),
+            // A slice, a take bar and a device row are not objects a verb can name.
+            Some((DeckKind::Sample | DeckKind::Take | DeckKind::Midi | DeckKind::Output, _)) => {
+                None
+            }
+            Some((DeckKind::Orbit | DeckKind::Effect, _)) | None => None,
         };
         let step = match kind {
             Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
-            _ => Some(self.workspace.arrange().step),
+            _ => Some(self.workspace().arrange().step),
         };
         let musical_scope = material.map_or_else(MaterialEditScope::default, |m| m.edit_scope);
         let param = self.focused_automatable_control_param();
@@ -318,6 +328,14 @@ impl App {
             step,
             musical_scope,
         }
+    }
+
+    /// The object a verb acts on: the one under the pointer, otherwise the addressed
+    /// lens's selection. The target menu and every direct key ask this.
+    pub(crate) fn addressed_object(&self) -> Option<EntityRef> {
+        self.hover_context()
+            .entity
+            .or_else(|| self.focus_context().entity)
     }
 
     /// Uniform semantic hover coordinate derived from the active pointer hover state.
@@ -354,14 +372,15 @@ impl App {
                 ctx.entity = Some(EntityRef::Placement(at.placement));
                 ctx.step = Some(at.song_step);
             }
-            Some(HoveredEntity::ArrangeLane { lane_id }) => {
+            Some(HoveredEntity::ArrangeLane { lane_id, step }) => {
+                ctx.step = step;
                 ctx.lane = Some(lane_id);
                 ctx.entity = Some(EntityRef::Lane(lane_id));
             }
             Some(HoveredEntity::ArrangeSection { instance_id }) => {
                 ctx.visit = Some(instance_id);
                 ctx.entity = self
-                    .doc
+                    .doc()
                     .project()
                     .instance(instance_id)
                     .map(|i| EntityRef::Section(i.section))
@@ -412,16 +431,39 @@ impl App {
             Some(HoveredEntity::Effect { device_id, .. }) => {
                 ctx.entity = Some(EntityRef::Effect(device_id));
             }
+            Some(HoveredEntity::RackModulator { rack, modulator }) => {
+                ctx.entity = Some(EntityRef::RackMod { rack, modulator });
+            }
             Some(HoveredEntity::Lens(hit)) => {
                 ctx.entity = hov
                     .tile
                     .and_then(|tile| hit.current_mixer(self, tile))
-                    .map(|(rack, _)| EntityRef::Rack(rack));
+                    .and_then(|(rack, slot)| RackItem::in_mixer(self.project(), rack, slot))
+                    .map(RackItem::object);
             }
             Some(HoveredEntity::MacroSlot { index, .. }) => {
                 ctx.entity = Some(EntityRef::Macro(index));
             }
-            _ => {}
+            Some(HoveredEntity::BankMaterial { index }) => {
+                let nodes = self.visible_nodes();
+                ctx.entity = nodes.get(index).map(|node| EntityRef::Node(node.id));
+            }
+            Some(HoveredEntity::BankSlot { lane_idx, .. }) => {
+                ctx.lane = self.project().lanes.get(lane_idx).map(|lane| lane.id);
+                ctx.entity = ctx.lane.map(EntityRef::Lane);
+            }
+            Some(HoveredEntity::BankSection { index }) => {
+                let sections = self.effective_bank_sections();
+                ctx.entity = sections.get(index).copied().map(EntityRef::Section);
+            }
+            // These are places and controls with no object for a verb to act on.
+            Some(
+                HoveredEntity::ControlRow { .. }
+                | HoveredEntity::BankPane(_)
+                | HoveredEntity::TakeBar { .. }
+                | HoveredEntity::DevicesRow { .. },
+            )
+            | None => {}
         }
         ctx
     }
@@ -459,10 +501,10 @@ impl App {
             }
         }
         let pat_tile = self
-            .workspace
+            .workspace()
             .layout
             .active_tile_id_for_kind(DeckKind::Pattern)?;
-        match self.workspace.layout.deck(pat_tile)?.target {
+        match self.workspace().layout.deck(pat_tile)?.target {
             Target::Node(id) if self.node(id).is_some() => Some(id),
             _ => self.selected_node().filter(|&id| self.node(id).is_some()),
         }
@@ -586,7 +628,7 @@ mod tests {
 
         // Open a second sibling tile targeting the exact same Voice Rack.
         let second_tile = app
-            .workspace
+            .workspace_mut()
             .layout
             .split_tile(
                 first_tile,
@@ -623,7 +665,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let base_id = app.project().lanes[0].placements[0].node;
         let derived_id = 999_001;
-        app.commit(
+        app.commit_by_id(
             vec![Edit::PutNode {
                 node: Node {
                     id: derived_id,

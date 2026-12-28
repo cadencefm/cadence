@@ -70,33 +70,13 @@ impl App {
         Some(ParamRef::Node { node: id, param })
     }
 
-    pub(crate) fn focused_mixer_parameter(&self) -> Option<ParamRef> {
-        self.mixer_parameter(Intent::Inspect)
-    }
-
     fn mixer_parameter(&self, intent: Intent) -> Option<ParamRef> {
-        let rack = self.selected_rack();
-        self.rack_ref(rack)?;
-        match self.mixer_ui().slot() {
-            MixerSlot::Fader => Some(ParamRef::Out {
-                rack,
+        self.mixer_control()?.parameter().or_else(|| {
+            (intent == Intent::Learn).then_some(ParamRef::Out {
+                rack: self.selected_rack(),
                 param: OutParam::Gain,
-            }),
-            MixerSlot::Pan => Some(ParamRef::Out {
-                rack,
-                param: OutParam::Pan,
-            }),
-            MixerSlot::Send(index) => {
-                let (_, target) = self.mixer_focused_send(index)?;
-                Some(ParamRef::Send { rack, target })
-            }
-            MixerSlot::Insert(_) | MixerSlot::Duck(_) | MixerSlot::Output => {
-                (intent == Intent::Learn).then_some(ParamRef::Out {
-                    rack,
-                    param: OutParam::Gain,
-                })
-            }
-        }
+            })
+        })
     }
 
     pub(crate) fn focused_param_address(&self) -> Option<ParamRef> {
@@ -281,7 +261,7 @@ mod tests {
                 }
             })
         );
-        app.workspace
+        app.workspace_mut()
             .select_sample_field(SampleToolbarField::LoopXfade.index());
         assert!(app.learn_target_from_focus().is_none());
         assert!(app.focused_automatable_control_param().is_none());

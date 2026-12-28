@@ -1,4 +1,5 @@
 use super::*;
+use crate::verbs::ObjectVerb;
 
 /// Mixer commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -15,9 +16,13 @@ impl MixerOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
             Self::SelectMixerRack(rack) => {
-                if app.workspace.select_mixer_strip(app.doc.project(), rack) {
+                let owners = app.owners();
+                if owners
+                    .workspace
+                    .select_mixer_strip(owners.doc.project(), rack)
+                {
                     app.follow_deck();
-                    app.feedback.show(app.mixer_slot_status());
+                    app.set_status(app.mixer_slot_status());
                 }
                 Ok(Outcome::default())
             }
@@ -29,18 +34,14 @@ impl MixerOp {
             }
             Self::SelectMixerSlot(slot) => {
                 app.set_mixer_slot(slot);
-                app.feedback.show(app.mixer_slot_status());
+                app.set_status(app.mixer_slot_status());
                 Ok(Outcome::default())
             }
             Self::ToggleRackMute(rack) => {
-                app.set_rack_muted(rack, !app.doc.flags().rack_muted(rack))
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack)))
             }
             Self::ToggleRackSolo(rack) => {
-                if rack == RackRef::Master {
-                    app.feedback.show("Master cannot be soloed".into());
-                    return Ok(Outcome::default());
-                }
-                app.set_rack_solo(rack, !app.doc.flags().rack_solo(rack))
+                app.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack)))
             }
             Self::OpenRackEffect { rack, slot } => {
                 if let Some(device) = app.rack_chain(rack).get(slot).map(|d| d.id) {

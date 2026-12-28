@@ -158,11 +158,11 @@ impl App {
     /// detaches inspection from the previous placement, including in a pin.
     fn focus_new_material(&mut self, id: Id, tile: Option<crate::layout::TileId>) -> Result<()> {
         if let Some(tile) = tile {
-            self.workspace.detach_material(Some(tile), id)?;
+            self.workspace_mut().detach_material(Some(tile), id)?;
             self.select_material_stage_in_tile(tile, id, None, true)
         } else {
             self.select_node(id)?;
-            self.workspace.detach_material(None, id)
+            self.workspace_mut().detach_material(None, id)
         }
     }
 
@@ -172,7 +172,7 @@ impl App {
         body: NodeBody,
         tile: Option<crate::layout::TileId>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         // Standalone newly created nodes have 0 incoming pointers, so ensure a non-empty name
         // to keep them visible in the Bank rather than being collected as unused unnamed nodes.
         let default_base = match &body {
@@ -180,8 +180,8 @@ impl App {
             _ => body.label().to_string(),
         };
         let resolved_name = resolve_named_node(project, name, &default_base)?;
-        let id = self.doc.fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.doc().fresh_ids(1)?[0];
+        let out = self.commit_by_id(
             vec![Edit::PutNode {
                 node: Node::named(id, resolved_name.clone(), body),
             }],
@@ -197,7 +197,7 @@ impl App {
         name: Option<String>,
     ) -> Result<Outcome> {
         let (edit, label) = self.plan_node_rename(node_id, name.as_deref())?;
-        self.commit(vec![edit], label)
+        self.commit_by_id(vec![edit], label)
     }
 
     pub(crate) fn plan_node_rename(
@@ -205,7 +205,7 @@ impl App {
         node_id: Id,
         name: Option<&str>,
     ) -> Result<(Edit, String)> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let existing = project.node(node_id).context("Node missing")?;
         let old_label = existing.display_name();
         let next_name = match name {
@@ -241,7 +241,7 @@ impl App {
 
     pub(crate) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
-        self.commit(
+        self.commit_by_id(
             vec![Edit::ResizeNode { node, length }],
             format!("Resized '{name}' → {length} steps"),
         )
@@ -250,7 +250,7 @@ impl App {
     pub(crate) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let state = if bypassed { "bypassed" } else { "active" };
-        self.commit_material(
+        self.commit(
             vec![Edit::SetNodeBypass { node, bypassed }],
             format!("Node '{name}' {state}"),
         )
@@ -268,7 +268,7 @@ impl App {
         } else {
             format!("Updated step {} on '{name}'", step + 1)
         };
-        self.commit(vec![Edit::SetNote { node, step, events }], label)
+        self.commit_by_id(vec![Edit::SetNote { node, step, events }], label)
     }
 
     pub(crate) fn apply_set_rhythm(
@@ -279,7 +279,7 @@ impl App {
     ) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let verb = if active { "Set" } else { "Cleared" };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetRhythm { node, step, active }],
             format!("{verb} rhythm step {} on '{name}'", step + 1),
         )
@@ -296,16 +296,16 @@ impl App {
             Some(v) => format!("Set step {} on '{name}' → {v:.2}", step + 1),
             None => format!("Cleared breakpoint at step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetValue { node, step, value }], label)
+        self.commit_by_id(vec![Edit::SetValue { node, step, value }], label)
     }
 
     pub(crate) fn apply_vary_node(&mut self, base: Id, name: Option<String>) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let base_node = project.node(base).context("Base node missing")?;
         let base_name = base_node.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{base_name} var"))?;
-        let id = self.doc.fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.doc().fresh_ids(1)?[0];
+        let out = self.commit_by_id(
             vec![Edit::PutNode {
                 node: Node::named(
                     id,
@@ -327,11 +327,11 @@ impl App {
         node_id: Id,
         name: Option<String>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let source = project.node(node_id).context("Node missing")?;
         let source_name = source.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} copy"))?;
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let edit = if let Some((length_steps, events)) = flatten_literal_variation(project, node_id)
         {
             Edit::PutNode {
@@ -365,7 +365,7 @@ impl App {
                 length: period as usize,
             }
         };
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![edit],
             format!("Detached '{source_name}' → '{resolved_name}'"),
         )?;
@@ -384,7 +384,7 @@ impl App {
             Some(_) => format!("Overrode variation step {} on '{name}'", step + 1),
             None => format!("Reverted variation step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetVariationStep { node, step, events }], label)
+        self.commit_by_id(vec![Edit::SetVariationStep { node, step, events }], label)
     }
 
     pub(crate) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
@@ -393,7 +393,7 @@ impl App {
             self.voice_rack(rack).is_some(),
             "Voice Rack {rack} is missing"
         );
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let out = self.commit(
             vec![Edit::PutLane {
                 lane: Lane {
@@ -407,7 +407,7 @@ impl App {
             }],
             format!("Created lane '{clean}'"),
         )?;
-        self.workspace.select_lane(Some(id));
+        self.workspace_mut().select_lane(Some(id));
         self.show_workspace(Workspace::Arrange);
         self.select_at_cursor();
         Ok(out)
@@ -450,7 +450,7 @@ impl App {
         ensure!(self.node(node).is_some(), "Node missing");
         ensure!(start_step >= 0, "Song placement start_step must be >= 0");
         validate_voice_slots(&voice)?;
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let out = self.commit(
             vec![Edit::PutPlacement {
                 lane,
@@ -468,7 +468,7 @@ impl App {
             }],
             format!(
                 "Placed node at bar {}",
-                self.doc
+                self.doc()
                     .project()
                     .bar_map()
                     .bar_at_step(u64::from(start_step.max(0) as u32))
@@ -522,18 +522,18 @@ impl App {
                 None
             }
         };
-        let song_steps = self.doc.project().arrangement_steps() as u32;
+        let song_steps = self.doc().project().arrangement_steps() as u32;
         let remaining = song_steps
             .checked_sub(start_step as u32)
             .context("Placement starts beyond the song")?;
         let duration_steps = duration_steps.unwrap_or(remaining);
         let (node_id, lane_id, rack_id, placement_id) = match &sound {
             PlacedSound::Rack(id) => {
-                let ids = self.doc.fresh_ids(3)?;
+                let ids = self.doc().fresh_ids(3)?;
                 (ids[0], ids[1], *id, ids[2])
             }
             PlacedSound::New(_) => {
-                let ids = self.doc.fresh_ids(4)?;
+                let ids = self.doc().fresh_ids(4)?;
                 (ids[0], ids[1], ids[2], ids[3])
             }
         };
@@ -550,7 +550,7 @@ impl App {
         if let Some(voice_patch) = new_voice {
             let rack_name = crate::unique_name_in(
                 &name,
-                self.doc
+                self.doc()
                     .project()
                     .racks
                     .iter()
@@ -588,7 +588,7 @@ impl App {
             },
         ]);
         // A lane on a Voice Rack that other lanes play goes directly below the last of them.
-        let project = self.doc.project();
+        let project = self.doc().project();
         if let Some(last) = project
             .lanes
             .iter()
@@ -599,7 +599,7 @@ impl App {
                 target_index: last + 1,
             });
         }
-        let out = self.commit(edits, format!("Created lane {name}"))?;
+        let out = self.commit_by_id(edits, format!("Created lane {name}"))?;
         self.show_workspace(Workspace::Arrange);
         self.select_placement(placement_id)?;
         Ok(out)
@@ -607,7 +607,7 @@ impl App {
 
     /// The node `site` reads, and a human-readable label for the reader.
     pub(crate) fn chain_site_reads(&self, site: ChainSite) -> Result<(Id, String)> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         match site {
             ChainSite::Placement(id) => {
                 for lane in &project.lanes {
@@ -657,7 +657,7 @@ impl App {
 
     /// The edit that redirects `site` to read `node`.
     pub(crate) fn chain_site_edit(&self, site: ChainSite, node: Id) -> Result<Edit> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         match site {
             ChainSite::Placement(id) => {
                 for lane in &project.lanes {
@@ -732,12 +732,31 @@ impl App {
 
     /// Keep the Composition Graph's cursor on `target` after a chain change alters columns.
     pub(crate) fn focus_composition_target(&mut self, target: crate::view::CompositionTarget) {
-        self.workspace
-            .reveal_composition_target(self.doc.project(), target);
+        let owners = self.owners();
+        owners
+            .workspace
+            .reveal_composition_target(owners.doc.project(), target);
     }
 
     pub(crate) fn apply_wrap(
         &mut self,
+        site: ChainSite,
+        transform: TransformOp,
+        side: Vec<Id>,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        self.wrap_with(App::commit_by_id, site, transform, side, name)
+    }
+
+    /// Feed `stage` through `transform`, in the scope the Material Rack shows.
+    pub(crate) fn wrap_stage(&mut self, stage: Id, transform: TransformOp) -> Result<Outcome> {
+        let site = ChainSite::Node(stage);
+        self.wrap_with(App::commit, site, transform, Vec::new(), None)
+    }
+
+    fn wrap_with(
+        &mut self,
+        commit: fn(&mut App, Vec<Edit>, String) -> Result<Outcome>,
         site: ChainSite,
         transform: TransformOp,
         side: Vec<Id>,
@@ -749,7 +768,7 @@ impl App {
                 let clean = crate::drafts::form::validate_printable_name("Node", &raw, 120)?;
                 ensure!(
                     !self
-                        .doc
+                        .doc()
                         .project()
                         .nodes
                         .iter()
@@ -766,11 +785,12 @@ impl App {
             main: input,
             side,
         };
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let display = validated_name.clone().unwrap_or_else(|| body.summary());
         let label = format!("{reader} now plays {display}");
         let redirect = self.chain_site_edit(site, id)?;
-        let out = self.commit(
+        let out = commit(
+            self,
             vec![
                 Edit::PutNode {
                     node: Node {
@@ -784,11 +804,11 @@ impl App {
             label,
         )?;
         if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
-            self.workspace.select_node(Some(id));
+            self.workspace_mut().select_node(Some(id));
         }
         self.sync_view();
         self.focus_chain_row(id);
-        if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
+        if self.graph_focused() && self.workspace().graph().mode() == GraphMode::Composition {
             self.focus_composition_target(crate::view::CompositionTarget::Node(id));
         }
         Ok(out)
@@ -796,11 +816,11 @@ impl App {
 
     pub(crate) fn apply_unwrap(&mut self, site: ChainSite, stage: Id) -> Result<Outcome> {
         let prev_comp_target = (self.graph_focused()
-            && self.workspace.graph().mode() == GraphMode::Composition)
+            && self.workspace().graph().mode() == GraphMode::Composition)
             .then(|| self.selected_composition_target())
             .flatten();
         let (top, reader_name) = self.chain_site_reads(site)?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let chain = project.chain(top);
         let pos = chain
             .iter()
@@ -840,9 +860,9 @@ impl App {
         };
         // Unnamed stages with 0 remaining pointers are collected automatically by transaction GC;
         // named stages remain unused in the Bank per spec §3.1.
-        let out = self.commit(vec![redirect], label)?;
+        let out = self.commit_by_id(vec![redirect], label)?;
         if self.selected_node() == Some(stage) {
-            self.workspace.select_node(Some(input));
+            self.workspace_mut().select_node(Some(input));
         }
         self.sync_view();
         self.focus_chain_row(input);
@@ -868,7 +888,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let (top, reader_name) = self.chain_site_reads(site)?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let chain = project.chain(top);
         ensure!(
             chain.len() >= 3,
@@ -964,13 +984,13 @@ impl App {
             first.display_name(),
             second.display_name()
         );
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         if matches!(
             consumer_site,
             ChainSite::Placement(_) | ChainSite::Launch { .. }
         ) && self.selected_node() == Some(second_id)
         {
-            self.workspace.select_node(Some(first_id));
+            self.workspace_mut().select_node(Some(first_id));
         }
         self.sync_view();
         self.focus_chain_row(moved_id);
@@ -982,16 +1002,16 @@ impl App {
         source: Id,
         name: Option<String>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} rhythm"))?;
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let extracted =
-            self.doc
+            self.doc()
                 .project()
                 .extract_rhythm(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
+        let out = self.commit_by_id(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
     }
@@ -1001,16 +1021,16 @@ impl App {
         source: Id,
         name: Option<String>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} contour"))?;
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let extracted =
-            self.doc
+            self.doc()
                 .project()
                 .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
+        let out = self.commit_by_id(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
     }
@@ -1021,11 +1041,11 @@ impl App {
         name: Option<String>,
         tile: Option<crate::layout::TileId>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} fork"))?;
-        let id = self.doc.fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.doc().fresh_ids(1)?[0];
+        let out = self.commit_by_id(
             vec![Edit::ForkNode {
                 source,
                 id,
@@ -1044,11 +1064,11 @@ impl App {
         start: i64,
         length: usize,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} frozen"))?;
-        let id = self.doc.fresh_ids(1)?[0];
-        let out = self.commit(
+        let id = self.doc().fresh_ids(1)?[0];
+        let out = self.commit_by_id(
             vec![Edit::FreezeNode {
                 source,
                 id,
@@ -1065,11 +1085,11 @@ impl App {
     /// The edit that makes the song long enough to hold `end_step`, if it is not already.
     pub(crate) fn grow_song_to(&self, end_step: u32) -> Vec<Edit> {
         let bars = self
-            .doc
+            .doc()
             .project()
             .bar_map()
             .bars_covering(u64::from(end_step));
-        if bars > self.doc.project().bars.get() {
+        if bars > self.doc().project().bars.get() {
             vec![Edit::SetBars { bars }]
         } else {
             Vec::new()
@@ -1085,14 +1105,14 @@ impl App {
         let clean = crate::drafts::form::validate_printable_name("Section", &name, 120)?;
         ensure!(
             !self
-                .doc
+                .doc()
                 .project()
                 .sections
                 .iter()
                 .any(|s| s.name.eq_ignore_ascii_case(&clean)),
             "Section '{clean}' exists"
         );
-        let ids = self.doc.fresh_ids(2)?;
+        let ids = self.doc().fresh_ids(2)?;
         let label = format!("Created section {clean} and placed it");
         let mut edits = self.grow_song_to(start_step.saturating_add(length_steps));
         edits.push(Edit::PutSection {
@@ -1110,17 +1130,17 @@ impl App {
         start_step: u32,
     ) -> Result<Outcome> {
         let section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
             .clone();
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let instance = SectionInstance::new(id, section.id, start_step);
         let label = format!(
             "Placed {} at bar {}",
             section.name,
-            self.doc
+            self.doc()
                 .project()
                 .bar_map()
                 .bar_at_step(u64::from(start_step))
@@ -1137,7 +1157,7 @@ impl App {
     }
 
     pub(crate) fn apply_unplace_section(&mut self, instance_id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let instance = project
             .instances
             .iter()
@@ -1177,7 +1197,7 @@ impl App {
         instance_id: Id,
         start_step: u32,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let instance = project
             .instances
             .iter()
@@ -1217,7 +1237,7 @@ impl App {
         coalesce: Option<(document::CoalesceKey, bool)>,
     ) -> Result<Outcome> {
         let last_end = self
-            .doc
+            .doc()
             .project()
             .instances_of(section.id)
             .last()
@@ -1236,7 +1256,7 @@ impl App {
         let trimmed = crate::drafts::form::validate_printable_name("Section", &name, 120)?;
         ensure!(
             !self
-                .doc
+                .doc()
                 .project()
                 .sections
                 .iter()
@@ -1244,7 +1264,7 @@ impl App {
             "Section '{trimmed}' exists"
         );
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1270,7 +1290,7 @@ impl App {
     ) -> Result<Outcome> {
         ensure!(length_steps > 0, "Section length must be at least 1 bar");
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1278,7 +1298,7 @@ impl App {
         let sec_spb = section
             .conductor
             .time_signature
-            .unwrap_or(self.doc.project().time_signature)
+            .unwrap_or(self.doc().project().time_signature)
             .steps_per_bar() as u32;
         section.length_steps = length_steps;
         let label = format!(
@@ -1312,7 +1332,7 @@ impl App {
         coalesce: Option<bool>,
     ) -> Result<Outcome> {
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1343,7 +1363,7 @@ impl App {
             ensure!(self.node(nid).is_some(), "Node missing");
         }
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1366,7 +1386,7 @@ impl App {
             ConductorSlotParam::Tempo.validate_native(v as f32)?;
         }
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1396,7 +1416,7 @@ impl App {
         if let Some(ts) = time_signature {
             ts.validate()?;
         }
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut section = project
             .section(section_id)
             .context("Section missing")?
@@ -1437,7 +1457,7 @@ impl App {
             ConductorSlotParam::Feel.validate_native(v)?;
         }
         let mut section = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1457,7 +1477,7 @@ impl App {
         instance_id: Id,
         conductor: ConductorSlots,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         validate_conductor_slots(project, &conductor)?;
         let mut instance = project
             .instances
@@ -1482,7 +1502,7 @@ impl App {
         target: Id,
         replacement: Option<Id>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let sec_name = project
             .section(section_id)
             .context("Section missing")?
@@ -1502,7 +1522,7 @@ impl App {
             }
             None => format!("Cleared {sec_name} · {target_name} override"),
         };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetSectionNodeOverride {
                 section: section_id,
                 target,
@@ -1518,7 +1538,7 @@ impl App {
         target: Id,
         replacement: Option<Id>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let instance = project
             .instances
             .iter()
@@ -1542,7 +1562,7 @@ impl App {
             }
             None => format!("Cleared this {sec_name} · {target_name} override"),
         };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetInstanceNodeOverride {
                 instance: instance_id,
                 target,
@@ -1554,7 +1574,7 @@ impl App {
 
     pub(crate) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
         let name = self
-            .doc
+            .doc()
             .project()
             .section(section_id)
             .context("Section missing")?
@@ -1574,9 +1594,9 @@ impl App {
         self.push_back();
         self.set_placement_context(id)?;
         self.show_workspace(Workspace::Pattern);
-        self.workspace.begin_material(EditScope::Placement(id));
-        self.feedback
-            .show("Placement-relative exceptions · shared sources remain linked".into());
+        self.workspace_mut()
+            .begin_material(EditScope::Placement(id));
+        self.set_status("Placement-relative exceptions · shared sources remain linked");
         Ok(Outcome::default())
     }
 
@@ -1601,8 +1621,8 @@ impl App {
             end_step <= cadence_core::material::MAX_SONG_STEPS as u32,
             "Silence range exceeds arrangement bounds"
         );
-        let mut ids = self.doc.transaction_ids();
-        let project = self.doc.project();
+        let mut ids = self.doc().transaction_ids();
+        let project = self.doc().project();
         let silence_at = |rel_start: i32| {
             move |item: &Item| {
                 item.is_silence()
@@ -1769,7 +1789,7 @@ impl App {
                 );
                 let next_start = start_step.unwrap_or(*cur_start);
                 let next_len = length_steps.unwrap_or(*cur_len);
-                self.doc
+                self.doc()
                     .project()
                     .put_silence(block.home, *id, block.lane, next_start, next_len)
                     .context("The section this silence block belongs to is gone")?
@@ -1846,11 +1866,12 @@ impl App {
             cadence_core::material::BlockKind::Play { placement, .. } => {
                 format!(
                     "Updated {}",
-                    self.block_name(block.home, node.unwrap_or(placement.node))
+                    self.song_form()
+                        .block_name(block.home, node.unwrap_or(placement.node))
                 )
             }
             cadence_core::material::BlockKind::Silence { .. } => {
-                format!("Updated {}", self.block_label(&block))
+                format!("Updated {}", self.song_form().block_label(&block))
             }
         };
         self.commit(vec![edit], label)
@@ -1862,7 +1883,7 @@ impl App {
         target: ParamRef,
         node: Id,
     ) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let mut edits = Vec::new();
         push_modulation(
             self.project(),
@@ -1885,7 +1906,7 @@ impl App {
         depth: f32,
         recovery_ms: f32,
     ) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         self.commit(
             vec![Edit::PutDuck {
                 duck: Duck {
@@ -1903,7 +1924,7 @@ impl App {
 
     pub(crate) fn apply_rename_lane(&mut self, lane: Id, name: String) -> Result<Outcome> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, 120)?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut target = project.lane(lane).context("Lane missing")?.clone();
         ensure!(
             !project
@@ -1964,12 +1985,15 @@ impl App {
             vec![Edit::ReorderLane { lane, target_index }],
             format!("Moved lane '{lane_name}' to row {}", target_index + 1),
         )?;
-        self.workspace.bank_lane_reordered(self.doc.project(), lane);
+        let owners = self.owners();
+        owners
+            .workspace
+            .bank_lane_reordered(owners.doc.project(), lane);
         Ok(out)
     }
 
     pub(crate) fn node_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let node = project.node(id).context("Node missing")?;
         let impact = collect_node_delete_impact(project, id);
         let derived = impact.ordered_nodes.len().saturating_sub(1);
@@ -2015,12 +2039,22 @@ impl App {
         if impact.resets_cycle {
             notes.push("cycle timing".into());
         }
-        let display = node.display_name();
+        let subject = match impact.originals.first() {
+            Some(&original) if !node.is_named() => {
+                format!("this copy of '{}'", project.node_name(original))
+            }
+            _ => format!("node '{}'", node.display_name()),
+        };
+        let after = match impact.originals.len() {
+            0 => String::new(),
+            1 => " What it replaced plays again.".into(),
+            places => format!(" What it replaced plays again in {places} places."),
+        };
         if notes.is_empty() {
-            Ok(format!("Delete node '{display}'?"))
+            Ok(format!("Delete {subject}?{after}"))
         } else {
             Ok(format!(
-                "Delete node '{display}' (removes/clears {})?",
+                "Delete {subject} (removes/clears {})?{after}",
                 notes.join(", ")
             ))
         }
@@ -2029,14 +2063,20 @@ impl App {
     pub(crate) fn request_delete_node(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.node_delete_summary(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteNode(id));
-        self.feedback.show(msg);
+        self.set_status(msg);
         Ok(Outcome::default())
     }
 
     pub(crate) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
-        let node_name = project.node(id).context("Node missing")?.display_name();
+        let project = self.doc().project();
+        let node = project.node(id).context("Node missing")?;
         let impact = collect_node_delete_impact(project, id);
+        let subject = match impact.originals.first() {
+            Some(&original) if !node.is_named() => {
+                format!("the copy of '{}'", project.node_name(original))
+            }
+            _ => format!("node '{}'", node.display_name()),
+        };
         let del_nodes: HashSet<Id> = impact.ordered_nodes.iter().copied().collect();
 
         let mut edits = Vec::new();
@@ -2111,6 +2151,9 @@ impl App {
             timing.launch = cadence_core::material::Boundary::Bar;
             edits.push(Edit::SetLiveTiming { timing });
         }
+        for &(scope, target) in &impact.overrides {
+            edits.push(scope.override_edit(target, None)?);
+        }
         // Remove dependent derived nodes before their sources.
         for node_id in impact.ordered_nodes.iter().rev() {
             edits.push(Edit::RemoveNode { id: *node_id });
@@ -2118,24 +2161,29 @@ impl App {
 
         let extra = impact.ordered_nodes.len().saturating_sub(1) + impact.placements;
         let label = if extra > 0 {
-            format!("Deleted node '{node_name}' (+{extra} dependent items)")
+            format!("Deleted {subject} (+{extra} dependent items)")
         } else {
-            format!("Deleted node '{node_name}'")
+            format!("Deleted {subject}")
         };
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         if self
             .selected_node()
             .is_some_and(|sid| del_nodes.contains(&sid))
         {
-            self.workspace
-                .select_node(self.doc.project().nodes.first().map(|n| n.id));
+            let owners = self.owners();
+            match impact.originals.first() {
+                Some(&original) => owners.workspace.focus_material_replacement(original),
+                None => owners
+                    .workspace
+                    .select_node(owners.doc.project().nodes.first().map(|n| n.id)),
+            }
         }
         self.normalize_focus();
         Ok(out)
     }
 
     pub(crate) fn lane_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let lane = project.lane(id).context("Lane missing")?;
         let placements = project.placements_on(lane);
         let launch_slots = lane.launch.len();
@@ -2170,12 +2218,12 @@ impl App {
     pub(crate) fn request_delete_lane(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.lane_delete_summary(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteLane(id));
-        self.feedback.show(msg);
+        self.set_status(msg);
         Ok(Outcome::default())
     }
 
     pub(crate) fn delete_lane_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let lane_name = project.lane(id).context("Lane missing")?.name.clone();
         let old_idx = project.lanes.iter().position(|l| l.id == id).unwrap_or(0);
         let mut edits = Vec::new();
@@ -2186,18 +2234,8 @@ impl App {
         }
         edits.push(Edit::RemoveLane { id });
         let out = self.commit(edits, format!("Deleted lane '{lane_name}'"))?;
-        self.workspace.bank_lane_at(self.doc.project(), old_idx);
-        self.normalize_focus();
-        self.select_at_cursor();
-        Ok(out)
-    }
-
-    pub(crate) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
-        let label = match self.block(id) {
-            Some(block) => format!("Removed {}", self.block_label(&block)),
-            None => "Removed placement".into(),
-        };
-        let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
+        let owners = self.owners();
+        owners.workspace.bank_lane_at(owners.doc.project(), old_idx);
         self.normalize_focus();
         self.select_at_cursor();
         Ok(out)
@@ -2205,7 +2243,7 @@ impl App {
 
     pub(crate) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
         let name = self
-            .doc
+            .doc()
             .project()
             .modulations
             .iter()
@@ -2221,7 +2259,7 @@ impl App {
 
     pub(crate) fn apply_delete_duck(&mut self, id: Id) -> Result<Outcome> {
         let name = self
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -2245,7 +2283,7 @@ impl App {
         recovery_ms: Option<f32>,
     ) -> Result<Outcome> {
         let mut duck = self
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -2291,7 +2329,7 @@ impl App {
         &self,
         time_signature: cadence_core::music::TimeSignature,
     ) -> Vec<Edit> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut candidate = project.clone();
         candidate.time_signature = time_signature;
         let min_steps = candidate.minimum_occupied_steps();
@@ -2348,7 +2386,7 @@ impl App {
         if launch.is_none() && edits.is_none() && late_tolerance_steps.is_none() {
             return Ok(Outcome::default());
         }
-        let mut timing = self.doc.project().timing;
+        let mut timing = self.doc().project().timing;
         if let Some(boundary) = launch {
             timing.launch = boundary;
         }
@@ -2360,7 +2398,7 @@ impl App {
         }
         let label = format!(
             "Live timing · launch {} · edits {} · late tolerance {} steps",
-            timing.launch.label(self.doc.project()),
+            timing.launch.label(self.doc().project()),
             match timing.edits {
                 cadence_core::material::EditTiming::Now => "now",
                 cadence_core::material::EditTiming::Launch => "follow launch",
@@ -2379,6 +2417,10 @@ struct NodeDeleteImpact {
     harmonies: usize,
     filters: usize,
     resets_cycle: bool,
+    /// Where a section or visit plays one of these nodes in place of another.
+    overrides: Vec<(MaterialEditScope, Id)>,
+    /// What each of those places plays again once the node itself is gone.
+    originals: Vec<Id>,
 }
 
 fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpact {
@@ -2437,6 +2479,23 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         project.timing.launch,
         cadence_core::material::Boundary::Cycle { node } if visited.contains(&node)
     );
+    let sections = project.sections.iter().flat_map(|section| {
+        let scope = MaterialEditScope::SharedSection(section.id);
+        section.node_overrides.iter().map(move |copy| (scope, copy))
+    });
+    let visits = project.instances.iter().flat_map(|visit| {
+        let scope = MaterialEditScope::ThisVisit(visit.id);
+        visit.node_overrides.iter().map(move |copy| (scope, copy))
+    });
+    let (mut overrides, mut originals) = (Vec::new(), Vec::new());
+    for (scope, &(target, copy)) in sections.chain(visits) {
+        if visited.contains(&copy) {
+            overrides.push((scope, target));
+            if copy == root_id && !visited.contains(&target) {
+                originals.push(target);
+            }
+        }
+    }
     NodeDeleteImpact {
         ordered_nodes: ordered,
         placements,
@@ -2445,6 +2504,8 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         harmonies,
         filters,
         resets_cycle,
+        overrides,
+        originals,
     }
 }
 

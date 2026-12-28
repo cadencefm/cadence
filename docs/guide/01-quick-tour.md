@@ -18,7 +18,7 @@ Keep one hand on the mouse or trackpad and the other near `W A S D`. Try droppin
 2. While the bass is playing, move the pointer over the name **Saw** in the Mixer. You don’t need to click. Tap `W` to mute the lead, then `W` again to bring it back.
 3. Look at the Score. Your selection is still there. Clicking a strip would have selected it. Pointing let you make a quick change without leaving the phrase.
 
-Each view in a tile is called a **lens**. In Studio, many keys act on the object you point at. Use `S` to solo a strip or `Q` to see the choices for a particular object. After you focus a lens with a key, a parked pointer stays out of the way until you move it again.
+Each view in a tile is called a **lens**. In Studio, many keys act on the object you point at. Use `S` to solo a strip or `Q` to see the choices for a particular object. `Q` works like right-click. It selects the object and opens its menu. After you focus a lens with a key, a parked pointer stays out of the way until you move it again.
 
 ## Change both phrases
 
@@ -142,7 +142,7 @@ Choose **Mix**. If **Output** is hidden, tap `G` → `E` → `5` to show it. The
 
 ## More actions at the pointer
 
-Try `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` to reset and `R` for rename or properties. `D` duplicates where supported and `X` removes the targeted item. Check the target before editing. Right-click for the actions available there.
+Try `A` to audition, `W` to mute or bypass, `S` to solo, `E` or `=` for an exact value, `0` to reset and `R` to rename. `D` duplicates where supported and `X` removes the targeted item. Check the target before editing. Right-click for the actions available there.
 
 Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset. Use `Cmd/Ctrl+Z` to undo and `Cmd/Ctrl+Shift+Z` to redo. `Esc` unwinds the current interaction. For a performance keyboard, toggle **Jam** with `Cmd/Ctrl+J`.
 

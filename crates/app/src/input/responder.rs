@@ -58,13 +58,13 @@ impl PieBinding {
 impl App {
     /// Inspect which responder currently owns primary keyboard focus.
     pub fn active_responder(&self) -> ResponderId {
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Confirm(_)) => ResponderId::Confirm,
             Some(ActiveOverlay::ValueInput(_)) => ResponderId::ValueEntry,
             Some(_) if self.top_overlay_captures_text() => ResponderId::SheetTextCapture,
             Some(ActiveOverlay::Radial(_)) => ResponderId::Radial,
             Some(_) => ResponderId::ModalSheet,
-            None => match self.input.mode() {
+            None => match self.input().mode() {
                 WorkspaceMode::Jam => ResponderId::Jam,
                 WorkspaceMode::Normal => ResponderId::ActiveDeck,
             },
@@ -74,7 +74,7 @@ impl App {
     /// True when the top overlay currently has an active text-entry buffer that must capture
     /// printable characters and `Ctrl+u` without leaking to deck/pie bindings.
     pub(crate) fn top_overlay_captures_text(&self) -> bool {
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Palette(_) | ActiveOverlay::Search { .. }) => true,
             Some(ActiveOverlay::Properties(sheet)) => !sheet.is_chooser(),
             Some(ActiveOverlay::Browser(b)) => b.input.searching(),
@@ -86,8 +86,8 @@ impl App {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
-            }) => self.overlays.help().searching(),
-            Some(ActiveOverlay::Settings) => self.overlays.settings().editing().is_some(),
+            }) => self.overlays().help().searching(),
+            Some(ActiveOverlay::Settings) => self.overlays().settings().editing().is_some(),
             _ => false,
         }
     }
@@ -113,8 +113,9 @@ impl App {
         sustain_notes: bool,
     ) -> Result<Outcome> {
         if key.code == crate::commands::dialog::CANCEL {
-            if let Some(overlay) = self.overlays.top() {
-                self.feedback.dismissing(overlay);
+            let owners = self.owners();
+            if let Some(overlay) = owners.overlays.top() {
+                owners.feedback.dismissing(overlay);
             }
         }
         for responder in RESPONDER_STACK {
@@ -152,7 +153,7 @@ impl App {
                     return ResponderDecision::Consumed(Ok(self.request_quit()));
                 }
                 let (norm, shifted) = crate::commands::normalize_chord_key(key);
-                if !shifted && norm == KeyCode::Char('c') && !self.overlays.is_empty() {
+                if !shifted && norm == KeyCode::Char('c') && !self.overlays().is_empty() {
                     if key.kind == KeyEventKind::Repeat {
                         return ResponderDecision::Consumed(Ok(Outcome::default()));
                     }
@@ -163,7 +164,7 @@ impl App {
 
         match responder {
             ResponderId::Confirm => {
-                if self.overlays.confirm().is_none() {
+                if self.overlays().confirm().is_none() {
                     return ResponderDecision::Pass;
                 }
                 if key
@@ -177,8 +178,8 @@ impl App {
                     crate::commands::dialog::CANCEL | KeyCode::Char('n')
                 ) {
                     if key.kind != KeyEventKind::Repeat {
-                        self.overlays.take_confirm();
-                        self.feedback.show("Cancelled".into());
+                        self.overlays_mut().take_confirm();
+                        self.set_status("Cancelled");
                     }
                     return ResponderDecision::Consumed(Ok(self.release_held()));
                 }
@@ -186,7 +187,7 @@ impl App {
             }
 
             ResponderId::ValueEntry => {
-                if !matches!(self.overlays.top(), Some(ActiveOverlay::ValueInput(_))) {
+                if !matches!(self.overlays().top(), Some(ActiveOverlay::ValueInput(_))) {
                     return ResponderDecision::Pass;
                 }
                 ResponderDecision::Consumed(self.handle_value_input(key))
@@ -213,20 +214,20 @@ impl App {
 
             ResponderId::GlobalEmergency => {
                 // 1. Pending lane-layer second-stroke performance dispatch when no modal blocks it.
-                if self.overlays.is_empty()
+                if self.overlays().is_empty()
                     || self
-                        .overlays
+                        .overlays()
                         .radial()
                         .and_then(|r| r.leader())
                         .is_some_and(|l| l == crate::radial::RadialLeader::Stage)
                 {
-                    if let Some(lane) = self.input.take_lane_layer() {
+                    if let Some(lane) = self.input_mut().take_lane_layer() {
                         if let Some(result) = self.lane_layer_key(lane, key) {
                             return ResponderDecision::Consumed(result);
                         }
                     }
                 } else {
-                    self.input.take_lane_layer();
+                    self.input_mut().take_lane_layer();
                 }
 
                 // 2. Global CUA `Cmd/Ctrl` & `Cmd/Ctrl+Shift` chords allowed in the current context.
@@ -243,14 +244,14 @@ impl App {
             }
 
             ResponderId::Radial => {
-                if !matches!(self.overlays.top(), Some(ActiveOverlay::Radial(_))) {
+                if !matches!(self.overlays().top(), Some(ActiveOverlay::Radial(_))) {
                     return ResponderDecision::Pass;
                 }
                 ResponderDecision::Consumed(self.handle_radial_key(key))
             }
 
             ResponderId::ModalSheet => {
-                if self.overlays.is_empty() {
+                if self.overlays().is_empty() {
                     return ResponderDecision::Pass;
                 }
                 if key.modifiers.contains(KeyModifiers::ALT) {
@@ -267,7 +268,7 @@ impl App {
                     );
                 }
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    if self.input.mode() == WorkspaceMode::Jam
+                    if self.input().mode() == WorkspaceMode::Jam
                         && matches!(key.code, KeyCode::Char('c' | 'C'))
                         && key.kind != KeyEventKind::Repeat
                     {
@@ -275,14 +276,14 @@ impl App {
                     }
                     return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
-                if self.input.mode() != WorkspaceMode::Jam {
+                if self.input().mode() != WorkspaceMode::Jam {
                     return ResponderDecision::Pass;
                 }
                 ResponderDecision::Consumed(self.handle_jam(key, sustain_notes))
             }
 
             ResponderId::ActiveDeck => {
-                if self.input.mode() != WorkspaceMode::Normal {
+                if self.input().mode() != WorkspaceMode::Normal {
                     return ResponderDecision::Pass;
                 }
                 if key.code == crate::commands::dialog::CANCEL {
@@ -297,7 +298,7 @@ impl App {
     }
 
     fn dispatch_top_modal_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Properties(_)) => self.handle_property_sheet(key),
             Some(ActiveOverlay::Browser(_)) => self.handle_browser(key),
             Some(ActiveOverlay::PresetBrowser(_)) => self.handle_preset_browser(key),
@@ -324,13 +325,14 @@ impl App {
                 ..
             }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays.help().searching()
+                    && !(self.overlays().help().searching()
                         && crate::commands::normalize_chord_key(key)
                             == (crate::commands::CLEAR_TEXT, false))
                 {
                     return Ok(Outcome::default());
                 }
-                if !self.overlays.help().searching() && key.code == crate::commands::dialog::CANCEL
+                if !self.overlays().help().searching()
+                    && key.code == crate::commands::dialog::CANCEL
                 {
                     return self.handle_escape();
                 }
@@ -338,7 +340,7 @@ impl App {
             }
             Some(ActiveOverlay::Settings) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !(self.overlays.settings().editing().is_some()
+                    && !(self.overlays().settings().editing().is_some()
                         && crate::commands::normalize_chord_key(key)
                             == (crate::commands::CLEAR_TEXT, false))
                 {

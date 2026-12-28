@@ -159,7 +159,7 @@ fn source_pickers_create_moving_atomically_and_edit_preserves_identity() {
         }
     );
     assert_eq!(a.project().node_period(moving).unwrap(), 320);
-    a.press_keys(["r", "t", "Enter", "1", "2", "Enter", "Enter"])
+    a.press_keys(["e", "t", "Enter", "1", "2", "Enter", "Enter"])
         .unwrap();
     assert_eq!(a.project().node(moving).unwrap().name_str(), Some("Moving"));
     assert_eq!(
@@ -207,7 +207,7 @@ fn cancelling_and_invalid_creation_preserve_score_and_navigation() {
     );
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.cursor(), cursor);
-    assert_eq!(a.workspace(), Workspace::Pattern);
+    assert_eq!(a.active_canvas(), Workspace::Pattern);
     assert_eq!(a.focus(), Focus::Canvas);
     assert_eq!(a.scope(), EditScope::Definition);
     assert_eq!(a.project(), &before);
@@ -632,7 +632,7 @@ fn stopping_preserves_direct_lens_and_step_navigation() {
             a.apply(Action::Stop).unwrap();
         }
         assert!(!a.playing());
-        assert_eq!(a.workspace(), cadence_app::Workspace::Mixer);
+        assert_eq!(a.active_canvas(), cadence_app::Workspace::Mixer);
     }
     harmony(&mut a);
     a.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectPatternStep { step: 24 })

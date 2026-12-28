@@ -1,4 +1,6 @@
 use super::*;
+use crate::layout::ScoreInlineFocus;
+use crate::verbs::ObjectVerb;
 
 /// Score commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +19,7 @@ pub enum ScoreOp {
     },
     QuickAddSection,
     ToggleScoreCompare,
-    SetScoreInlineFocus(crate::layout::ScoreInlineFocus),
+    SetScoreInlineFocus(ScoreInlineFocus),
     CyclePlacementPhase {
         placement_id: Id,
     },
@@ -109,23 +111,25 @@ impl ScoreOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
             Self::SeekArrangeStep { step } => {
-                let max_step = app.doc.project().arrangement_steps().saturating_sub(1) as u32;
+                let max_step = app.doc().project().arrangement_steps().saturating_sub(1) as u32;
                 let clamped = step.min(max_step);
-                app.workspace
-                    .anchor_score_selection(app.doc.project(), None, clamped);
+                let owners = app.owners();
+                owners
+                    .workspace
+                    .anchor_score_selection(owners.doc.project(), None, clamped);
                 app.set_arrange_cursor(None, clamped);
-                app.cue_song(clamped as usize, app.session.performance().playing)
+                app.cue_song(clamped as usize, app.session().performance().playing)
             }
             Self::SelectArrangeSection { instance_id } => {
                 if let Some((start_step, name)) = app
-                    .doc
+                    .doc()
                     .project()
                     .instances
                     .iter()
                     .find(|inst| inst.id == instance_id)
                     .map(|inst| {
                         let name = app
-                            .doc
+                            .doc()
                             .project()
                             .section(inst.section)
                             .map_or_else(|| "Section".to_string(), |s| s.name.clone());
@@ -135,13 +139,13 @@ impl ScoreOp {
                     app.set_arrange_cursor(None, start_step);
                     app.open_section_detail(instance_id, false);
                     let bar = app
-                        .doc
+                        .doc()
                         .project()
                         .bar_map()
                         .bar_at_step(u64::from(start_step))
                         .bar
                         + 1;
-                    app.feedback.show(format!("Section '{name}' · bar {bar}"));
+                    app.set_status(format!("Section '{name}' · bar {bar}"));
                 }
                 Ok(Outcome::default())
             }
@@ -151,7 +155,7 @@ impl ScoreOp {
             }
             Self::SelectFormSection { section_id } => {
                 let instances: Vec<(Id, u32, u32, String)> = app
-                    .doc
+                    .doc()
                     .project()
                     .form()
                     .into_iter()
@@ -159,7 +163,7 @@ impl ScoreOp {
                     .map(|(inst, s)| (inst.id, inst.start_step, s.length_steps, s.name.clone()))
                     .collect();
                 if !instances.is_empty() {
-                    let cur_step = app.workspace.arrange().step;
+                    let cur_step = app.workspace().arrange().step;
                     let cur_idx = instances
                         .iter()
                         .position(|(_, start, len, _)| (*start..*start + *len).contains(&cur_step));
@@ -172,26 +176,26 @@ impl ScoreOp {
                     app.set_arrange_cursor(None, *start_step);
                     app.open_section_detail(*inst_id, false);
                     let bar = app
-                        .doc
+                        .doc()
                         .project()
                         .bar_map()
                         .bar_at_step(u64::from(*start_step))
                         .bar
                         + 1;
                     if instances.len() > 1 {
-                        app.feedback.show(format!(
+                        app.set_status(format!(
                             "Section '{name}' pass {}/{} · bar {bar}",
                             next_idx + 1,
                             instances.len()
                         ));
                     } else {
-                        app.feedback.show(format!("Section '{name}' · bar {bar}"));
+                        app.set_status(format!("Section '{name}' · bar {bar}"));
                     }
                 }
                 Ok(Outcome::default())
             }
             Self::QuickAddSection => {
-                let project = app.doc.project();
+                let project = app.doc().project();
                 let sp_bar = (project.time_signature.steps_per_bar() as u32).max(1);
                 let default_len = sp_bar.saturating_mul(4);
                 let start_step = project
@@ -202,7 +206,7 @@ impl ScoreOp {
                     .unwrap_or_else(|| {
                         let bar = project
                             .bar_map()
-                            .bar_at_step(u64::from(app.workspace.arrange().step));
+                            .bar_at_step(u64::from(app.workspace().arrange().step));
                         bar.start_step as u32
                     });
                 let mut n = project.sections.len().saturating_add(1);
@@ -218,21 +222,24 @@ impl ScoreOp {
                     n += 1;
                 };
                 let out = app.apply_create_section(name, start_step, default_len)?;
-                app.set_arrange_cursor(None, start_step);
-                app.workspace.reveal_form();
+                match app.song_form().section_starting_at(u64::from(start_step)) {
+                    Some(section) => app.address_section(section, start_step),
+                    None => app.set_arrange_cursor(None, start_step),
+                }
+                app.workspace_mut().reveal_form();
                 Ok(out)
             }
             Self::ToggleScoreCompare => {
-                let on = app.workspace.toggle_score_compare();
-                app.feedback.show(if on {
-                    "Score Compare ON (input vs output)".into()
+                let on = app.workspace_mut().toggle_score_compare();
+                app.set_status(if on {
+                    "Score Compare ON (input vs output)"
                 } else {
-                    "Score Compare OFF".into()
+                    "Score Compare OFF"
                 });
                 Ok(Outcome::default())
             }
             Self::SetScoreInlineFocus(focus) => {
-                app.workspace.set_score_inline(focus);
+                app.workspace_mut().set_score_inline(focus);
                 Ok(Outcome::default())
             }
             Self::CyclePlacementPhase { placement_id } => app.nudge_score_control(
@@ -264,17 +271,20 @@ impl ScoreOp {
                     lane: lane_id,
                     slot: cadence_core::params::VoiceSlotParam::Transpose,
                 };
-                app.nudge_param(addr, delta, false, app.input.drag().is_active())
+                app.nudge_param(addr, delta, false, app.input().drag().is_active())
             }
             Self::SelectArrangeLane { lane_id } => {
                 if app.lane(lane_id).is_some() {
                     app.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
-                    app.workspace.anchor_score_selection(
-                        app.doc.project(),
+                    let owners = app.owners();
+                    owners.workspace.anchor_score_selection(
+                        owners.doc.project(),
                         Some(lane_id),
-                        app.workspace.arrange().step,
+                        owners.workspace.arrange().step,
                     );
-                    app.workspace.select_lane(Some(lane_id));
+                    app.workspace_mut().select_lane(Some(lane_id));
+                    app.workspace_mut()
+                        .set_score_inline(ScoreInlineFocus::Lane(lane_id));
                     app.select_at_cursor();
                 }
                 Ok(Outcome::default())
@@ -284,10 +294,10 @@ impl ScoreOp {
                 Ok(Outcome::default())
             }
             Self::ToggleLaneMute { lane_id } => {
-                app.set_lane_muted(lane_id, !app.effective_lane_muted(lane_id))
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane_id)))
             }
             Self::ToggleLaneSolo { lane_id } => {
-                app.set_lane_solo(lane_id, !app.effective_lane_solo(lane_id))
+                app.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane_id)))
             }
             Self::CreateAndPlacePatternAt { lane_id, step } => {
                 app.create_and_place_pattern_on_lane(lane_id, step)

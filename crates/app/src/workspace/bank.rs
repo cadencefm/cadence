@@ -5,7 +5,7 @@ use crate::input::MaterialQuery;
 use crate::layout::{DeckKind, TileId};
 use crate::pointer::{BankPane, HoveredEntity};
 use crate::view::BankCapacity;
-use crate::{App, EditScope, Id, Launchable, Project, RackRef};
+use crate::{App, EditScope, EntityRef, Id, Launchable, Project, RackRef};
 use cadence_core::material::Node;
 use std::collections::HashMap;
 
@@ -25,14 +25,17 @@ impl Window {
         if delta == 0 || total == 0 {
             return;
         }
+        self.hold(total, rows, selected);
         let limit = total.saturating_sub(rows.unwrap_or(1));
-        let first = match (self.panned, rows) {
-            (false, Some(rows)) => {
-                crate::view::mixer_detail_scroll_window(selected, total, rows, self.first)
-            }
-            _ => self.first,
-        };
-        self.first = first.min(limit).saturating_add_signed(delta).min(limit);
+        self.first = self.first.saturating_add_signed(delta).min(limit);
+    }
+
+    /// Stay where the list is drawn now, so the row under the pointer is still there afterwards.
+    fn hold(&mut self, total: usize, rows: Option<usize>, selected: Option<usize>) {
+        if let (false, Some(rows)) = (self.panned, rows) {
+            self.first = crate::view::mixer_detail_scroll_window(selected, total, rows, self.first);
+        }
+        self.first = self.first.min(total.saturating_sub(rows.unwrap_or(1)));
         self.panned = true;
     }
 
@@ -206,10 +209,9 @@ impl BankUiState {
                 if slot != resolved.slot_index {
                     return None;
                 }
-                self.material_active = false;
-                self.lanes.panned = true;
+                self.hold_lanes(project);
             }
-            BankTarget::Slot { .. } => self.material_active = false,
+            BankTarget::Slot { .. } => self.hold_lanes(project),
             BankTarget::Edge { end } => {
                 self.lanes
                     .edge(end, project.lanes.len(), self.capacity.map(|c| c.lanes))
@@ -218,6 +220,13 @@ impl BankUiState {
         }
         self.set_position(resolved.position(), Some(resolved.lane));
         Some(resolved)
+    }
+
+    fn hold_lanes(&mut self, project: &Project) {
+        self.material_active = false;
+        let rows = self.capacity.map(|c| c.lanes);
+        self.lanes
+            .hold(project.lanes.len(), rows, Some(self.launch.lane));
     }
 
     fn set_position(&mut self, next: LaunchPosition, lane: Option<Id>) {
@@ -260,11 +269,11 @@ impl BankUiState {
 
 impl App {
     pub fn bank_ui(&self) -> &BankUiState {
-        self.workspace.bank()
+        self.workspace().bank()
     }
     pub fn bank_viewport_context(&self, tile: TileId) -> Option<crate::view::BankViewportContext> {
         let bank = &self
-            .workspace
+            .workspace()
             .lens_at(DeckKind::Bank, Some(tile))?
             .state
             .bank;
@@ -290,14 +299,30 @@ impl App {
     }
 
     pub fn set_bank_viewport(&mut self, tile: TileId, capacity: BankCapacity) {
-        self.workspace.update_bank_viewport(Some(tile), capacity);
+        self.workspace_mut()
+            .update_bank_viewport(Some(tile), capacity);
+    }
+
+    /// Pick the phrase in a Bank row and leave the list where it is.
+    pub(crate) fn pick_bank_material(&mut self, index: usize) -> Option<Id> {
+        let shown: Vec<Id> = self.visible_nodes().iter().map(|node| node.id).collect();
+        let picked = *shown.get(index)?;
+        let selected = self.selected_node();
+        let row = shown.iter().position(|&id| Some(id) == selected);
+        self.workspace_mut().hold_bank_material(shown.len(), row);
+        Some(picked)
     }
 
     pub(crate) fn bank_slot(&self) -> Option<BankSlot> {
         self.bank_ui().current(self.project())
     }
     pub(crate) fn bank_target_is_material(&self) -> bool {
-        self.workspace.bank_pane() == BankPane::Material
+        self.workspace().bank_pane() == BankPane::Material
+    }
+    /// Whether the Bank's keys act on its launch grid, and not on a section or the Material list.
+    pub(crate) fn bank_slot_addressed(&self) -> bool {
+        !self.bank_target_is_material()
+            && !matches!(self.addressed_object(), Some(EntityRef::Section(_)))
     }
 }
 
@@ -436,9 +461,11 @@ impl Workspace {
         self.bank_mut().material_active = pane == BankPane::Material;
     }
 
-    pub(crate) fn pick_bank_material(&mut self) {
+    fn hold_bank_material(&mut self, count: usize, selected: Option<usize>) {
         self.focus_bank_pane(BankPane::Material);
-        self.bank_mut().material.panned = true;
+        let bank = self.bank_mut();
+        let rows = bank.capacity.map(|c| c.material);
+        bank.material.hold(count, rows, selected);
     }
 
     pub(crate) fn reset_bank_pan(&mut self) {

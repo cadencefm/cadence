@@ -5,7 +5,7 @@ use cadence_core::assets::SampleRelocation;
 use cadence_core::rack::ModuleSampleKey;
 
 impl Document {
-    fn record_saved_at(
+    pub(in crate::app) fn record_saved_at(
         &mut self,
         project: Project,
         base: PathBuf,
@@ -32,14 +32,14 @@ impl App {
         locator: &str,
         parent: &Path,
     ) -> Option<String> {
-        let loaded = match self.overlays.preview_document(&self.doc) {
+        let loaded = match self.overlays().preview_document(self.doc()) {
             Some(base) => base.samples.get(&key).cloned(),
             None => self.rack_sample(key).map(|s| s.resolved_path.clone()),
         };
         self.saved_locator(locator, loaded, parent)
     }
 
-    pub(super) fn saved_locator(
+    pub(crate) fn saved_locator(
         &self,
         locator: &str,
         loaded: Option<PathBuf>,
@@ -48,17 +48,17 @@ impl App {
         let explicit = locator.starts_with("./") || locator.starts_with("../");
         let resolved = loaded
             .or_else(|| self.resolve_library_sample_path(locator))
-            .or_else(|| explicit.then(|| self.doc.asset_base().join(locator)))?;
-        let resolved = crate::host_io::canonical_location(self.io.as_ref(), &resolved);
+            .or_else(|| explicit.then(|| self.doc().asset_base().join(locator)))?;
+        let resolved = crate::host_io::canonical_location(self.io().as_ref(), &resolved);
         if !explicit
             && !resolved.starts_with(parent)
-            && !resolved.starts_with(self.doc.asset_base())
+            && !resolved.starts_with(self.doc().asset_base())
         {
-            if let Some(label) = self.assets.sample_label(&resolved) {
+            if let Some(label) = self.assets().sample_label(&resolved) {
                 // Project files take precedence over library labels. A
                 // destination-local namesake must not replace the recording.
-                if !self.io.is_file(&parent.join(&label))
-                    && !self.io.is_file(&parent.join("samples").join(&label))
+                if !self.io().is_file(&parent.join(&label))
+                    && !self.io().is_file(&parent.join("samples").join(&label))
                 {
                     return Some(label);
                 }
@@ -69,9 +69,9 @@ impl App {
 
     fn saved_project(&self, parent: &Path) -> (Project, SampleRelocation) {
         let source = self
-            .overlays
-            .preview_document(&self.doc)
-            .map_or_else(|| self.doc.project(), |base| &base.project);
+            .overlays()
+            .preview_document(self.doc())
+            .map_or_else(|| self.doc().project(), |base| &base.project);
         let mut paths = SampleRelocation::default();
         paths.include(source, |key, locator| {
             self.relativize_sample_locator(key, locator, parent)
@@ -83,38 +83,34 @@ impl App {
 
     /// Export a project copy without changing Quick Save or undo.
     pub fn save_project(&self, path: &Path) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
+        let parent = absolute_parent_with_io(self.io().as_ref(), path)?;
         let (saved, _) = self.saved_project(&parent);
-        atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), path)
+        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), path)
     }
 
     pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
-        let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
+        let parent = absolute_parent_with_io(self.io().as_ref(), &path)?;
         let preview = self.cancel_active_preview_browser()?;
         let (saved, mut paths) = self.saved_project(&parent);
-        let base_changed = parent != *self.doc.asset_base();
+        let base_changed = parent != *self.doc().asset_base();
         let samples_changed = base_changed || paths.changes_paths();
         let takes = if samples_changed {
             // A sampler's active decoded buffer may not be the one used by
             // an older state. Resolve history against the original catalog.
             let resolve = |locator: &str| self.saved_locator(locator, None, &parent);
-            self.doc.history.include_samples(&mut paths, resolve);
+            self.doc().history.include_samples(&mut paths, resolve);
             Some(
-                self.session
-                    .prepare_take_move(self.io.as_ref(), &mut paths, resolve)?,
+                self.session()
+                    .prepare_take_move(self.io().as_ref(), &mut paths, resolve)?,
             )
         } else {
             None
         };
         paths.validate()?;
-        atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
-        self.doc
-            .record_saved_at(saved, parent, path.clone(), &paths);
-        if paths.changes_paths() {
-            self.session.relocate_samples(&paths);
-        }
+        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), &path)?;
+        self.record_save(saved, parent, path.clone(), &paths);
         if let Some(prepared) = takes {
-            self.session.finish_take_move(prepared);
+            self.session_mut().finish_take_move(prepared);
         }
         if base_changed {
             self.refresh_catalogs(state::CatalogRefresh::Project);
@@ -122,7 +118,7 @@ impl App {
         if samples_changed {
             self.sync_loaded_samples();
         }
-        self.feedback.show(format!("Saved {}", path.display()));
+        self.set_status(format!("Saved {}", path.display()));
         self.note_project_success(&path);
         let mut out = Outcome {
             samples_changed,

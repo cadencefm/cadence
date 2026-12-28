@@ -398,6 +398,9 @@ impl Click<'_> {
             HitTarget::Mixer(MixerHit::Mute(rack) | MixerHit::Solo(rack)) => {
                 apply_op(app, MixerOp::SelectMixerRack(rack), outcome, redraw);
             }
+            HitTarget::Macros(MacroHit::AssignHandle(index)) => {
+                apply_op(app, PerformanceOp::SelectMacro { index }, outcome, redraw);
+            }
             _ => {}
         }
     }

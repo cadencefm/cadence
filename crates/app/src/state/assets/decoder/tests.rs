@@ -76,7 +76,7 @@ fn assert_failed_without_edit(app: &App, text: &str) {
 fn decoder_panic_clears_pending_intents_and_worker_can_load_next_request() {
     let (_folder, mut app) = fixture();
     let panic_once = AtomicBool::new(true);
-    app.assets.decoder.worker = Some(
+    app.assets_mut().decoder.worker = Some(
         BrowserLoader::with_decoder(move |job| {
             assert!(
                 !panic_once.swap(false, Ordering::Relaxed),
@@ -103,7 +103,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    app.assets_mut().decoder.worker = Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
@@ -111,7 +111,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     app.press_keys(["A", "Enter"]).unwrap();
     assert!(matches!(
-        app.assets.decoder.selection,
+        app.assets().decoder.selection,
         Selection::Decoding {
             submitted: true,
             ..
@@ -121,7 +121,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     drop(results);
     app.poll_browser_updates().unwrap();
     assert_failed_without_edit(&app, "disconnected");
-    assert!(app.assets.decoder.worker.is_none());
+    assert!(app.assets().decoder.worker.is_none());
     app.press_keys(["r"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
@@ -135,7 +135,7 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
     let (results, rx) = mpsc::sync_channel(1);
     drop(jobs);
     drop(results);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    app.assets_mut().decoder.worker = Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
@@ -153,7 +153,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
     let (_folder, mut app) = fixture();
     let (tx, jobs) = mpsc::sync_channel(1);
     let (results, rx) = mpsc::sync_channel(1);
-    app.assets.decoder.worker = Some(BrowserLoader {
+    app.assets_mut().decoder.worker = Some(BrowserLoader {
         tx,
         rx,
         active: Arc::new(AtomicU64::new(0)),
@@ -165,7 +165,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
     assert_eq!(obsolete.path, current.path);
     assert_ne!(obsolete.token, current.token);
     app.press_keys(["A"]).unwrap();
-    let sample = app.io.load_sample_file(&current.path, None).unwrap();
+    let sample = app.io().load_sample_file(&current.path, None).unwrap();
     results
         .send(BrowserResult {
             job: obsolete,
@@ -174,7 +174,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         .unwrap();
     assert!(app.poll_browser_updates().unwrap().audition.is_none());
     assert!(app.browser_busy());
-    assert!(app.assets.prepared_sample().is_none());
+    assert!(app.assets().prepared_sample().is_none());
     app.press_keys(["/", "t", "Enter"]).unwrap();
     results
         .send(BrowserResult {
@@ -183,7 +183,7 @@ fn late_decode_cannot_satisfy_another_request_for_the_same_path() {
         })
         .unwrap();
     assert!(app.poll_browser_updates().unwrap().audition.is_none());
-    assert!(app.assets.prepared_sample().is_some());
+    assert!(app.assets().prepared_sample().is_some());
     assert!(!app.has_pending_or_active_audition());
     assert!(!app.dirty());
 }
@@ -236,7 +236,7 @@ fn choose_sampler(app: &mut App, path: &str, template: &str) {
         id: "pulse".into(),
         name: "Tuned".into(),
         category: Some(if template == "d" { "Kit" } else { "Sampler" }.into()),
-        path: app.doc.asset_base().join("pulse.json"),
+        path: app.doc().asset_base().join("pulse.json"),
         patch,
     };
     app.set_preset_catalog(PresetCatalog::from_entries(vec![], vec![entry], vec![]));
@@ -296,7 +296,7 @@ fn leaving_the_preset_selection_retires_a_late_sample() {
         let (_folder, mut app) = fixture();
         let (tx, jobs) = mpsc::sync_channel(1);
         let (results, rx) = mpsc::sync_channel(1);
-        app.assets.decoder.worker = Some(BrowserLoader {
+        app.assets_mut().decoder.worker = Some(BrowserLoader {
             tx,
             rx,
             active: Arc::new(AtomicU64::new(0)),
@@ -304,7 +304,7 @@ fn leaving_the_preset_selection_retires_a_late_sample() {
         choose_sampler(&mut app, "./tone.wav", "s");
         assert!(app.has_pending_or_active_audition());
         let obsolete = jobs.try_recv().unwrap();
-        let sample = app.io.load_sample_file(&obsolete.path, None).unwrap();
+        let sample = app.io().load_sample_file(&obsolete.path, None).unwrap();
         match key {
             "reload" => app.reload_presets(),
             "stop" => {

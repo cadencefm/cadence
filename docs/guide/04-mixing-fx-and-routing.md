@@ -20,7 +20,7 @@ Try Afterglow’s first Drop at bar 25. Select **Anthem Lead** and follow its ca
 Double-click a strip’s name to open its Sound Rack. The Mixer strip and the rack share the same inserts and output. A Bus, Return or Master has audio processing controls without a keyboard map or playable zones.
 
 - Drag a fader, pan control or send level. Hold `Shift` during a drag for small adjustments. Double-click a fader or press `E` over it for a precise value such as `-3 dB`. Press `0` to reset a control. If you have a [live adjustment](05-macros-and-modulation.md#ride-release-or-keep), the first reset releases it.
-- Point at a strip, fader or pan control for `W` mute and `S` solo. Master has mute only. Over an insert, `W` toggles bypass and `S` leaves the mix alone. Over a send, output, duck row or empty Mixer header, neither key changes the sound. Use `F` over the Mixer to reset its view. These quick gestures preserve focus and selection. Click the strip to select it.
+- Point anywhere on a strip and press `W` to mute it or `S` to solo it. Master has mute only. Over an insert, `W` bypasses that effect instead. Over an empty Mixer header, neither key changes the sound. Use `F` over the Mixer to reset its view. These quick gestures preserve focus and selection. Click the strip to select it.
 - Click an insert to select it. Double-click the insert to open its controls.
 - Right-click the strip’s name for **Add Chain FX** and **Routing & Sends**. Right-clicking a dial or fader opens that parameter’s controls instead. Press `C` over the Mixer to open the add picker for the selected rack.
 
@@ -74,6 +74,8 @@ In Iron Circuit, double-click **Pad Gate** on the **Gate Pad** strip. This is a 
 ## Trace the whole project
 
 Choose **Song Map** with `Z` → `D` → `4`. Use the graph’s mode buttons or `V` over it to choose a view. Click a card to highlight related paths. Open an object with a double-click or `Enter`. Scroll to pan. Use `F` to frame the view again.
+
+To hear what a card contributes, point at it while the song plays. `S` solos a lane and `W` mutes it. Over an effect, or a transform that can be skipped, `W` bypasses it. Stop the song and press `A` to hear a phrase alone on the instrument that plays it. During playback `A` adds it to the mix at the next launch boundary. Press `A` again to stop it.
 
 **Signal Graph** answers “Where does this sound go?” Follow a lane into its rack, inserts, buses and returns. Look for send, sidechain and modulation connections when a change seems to affect an unexpected strip. Use `C` for connection choices. Check both endpoints before unlinking a cable.
 

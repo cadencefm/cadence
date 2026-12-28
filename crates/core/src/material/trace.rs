@@ -607,9 +607,7 @@ impl Project {
             {
                 let (effective_side, side_scope) =
                     self.resolve_node_override(ctx.override_scope, authored_side);
-                let side_name = self
-                    .node(effective_side)
-                    .map_or_else(|| format!("Node {effective_side}"), |n| n.display_name());
+                let side_name = self.node_name(effective_side);
                 let mut record = |offset, value| {
                     side_inputs.push(SideInputTrace {
                         input_index,

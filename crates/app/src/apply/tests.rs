@@ -281,11 +281,8 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         app.apply(Action::Undo).unwrap();
         assert_eq!(app.project(), &scoped);
 
-        app.execute_radial_command(RadialCommand::SetNodeValueMode {
-            node_id: source,
-            mode: initial,
-        })
-        .unwrap();
+        app.execute_radial_command(StageCommand::SetValueMode(initial).on(source))
+            .unwrap();
         let mut expected = scoped.clone();
         let NodeBody::Values { mode, .. } = &mut expected.node_mut(replacement).unwrap().body
         else {
@@ -680,7 +677,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         at: None,
     })
     .unwrap();
-    assert_eq!(app.workspace.arrange().step, sec1_start);
+    assert_eq!(app.workspace().arrange().step, sec1_start);
 
     app.apply(Action::Play { playing: true }).unwrap();
     let sec0 = app.project().sections[0].id;
@@ -689,7 +686,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         at: Some(Boundary::Bar),
     })
     .unwrap();
-    assert!(app.session.performance().pending_timeline().is_some());
+    assert!(app.session().performance().pending_timeline().is_some());
     app.apply(Action::Stop).unwrap();
 
     // KeepOverride (single lane & all lanes) + undo.
@@ -833,18 +830,18 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(Some(lane0), 16);
     assert_eq!(app.selected_lane(), Some(lane0));
-    assert_eq!(app.workspace.arrange().step, 16);
+    assert_eq!(app.workspace().arrange().step, 16);
 
     // Graph & dual-live Bank focus.
     app.open_deck(DeckKind::Graph).unwrap();
     app.set_graph_mode(GraphMode::Composition);
-    assert_eq!(app.workspace.graph().mode(), GraphMode::Composition);
+    assert_eq!(app.workspace().graph().mode(), GraphMode::Composition);
     app.open_deck(DeckKind::Bank).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
 
     // Devices tab.
     app.open_devices_tab(DevicesTab::Audio);
-    assert_eq!(app.capture.devices().tab, DevicesTab::Audio);
+    assert_eq!(app.capture().devices().tab, DevicesTab::Audio);
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Midi));
 
     // Object deck openers + Rack tab/slot + control cursor.
@@ -853,17 +850,17 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_rack(rack0_ref).unwrap();
     assert_eq!(app.detail(), Detail::Rack(rack0_ref));
     app.set_rack_tab(RackTab::Patchbay);
-    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
+    assert_eq!(app.workspace().rack_ui().tab, RackTab::Patchbay);
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(1);
-    assert_eq!(app.workspace.rack_ui().panel_slot, 1);
+    assert_eq!(app.workspace().rack_ui().panel_slot, 1);
     app.set_control_cursor(1);
-    assert!(app.workspace.control_cursor() <= 1);
+    assert!(app.workspace().control_cursor() <= 1);
 
     app.open_lane(lane0).unwrap();
     assert_eq!(app.selected_lane(), Some(lane0));
     assert_eq!(
-        app.workspace.score_state().inline_focus,
+        app.workspace().score_state().inline_focus,
         crate::layout::ScoreInlineFocus::Lane(lane0)
     );
 
@@ -871,7 +868,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_placement(placement0).unwrap();
     assert_eq!(app.selected_placement(), Some(placement0));
     assert_eq!(
-        app.workspace.score_state().inline_focus,
+        app.workspace().score_state().inline_focus,
         crate::layout::ScoreInlineFocus::Placement(placement0)
     );
 
@@ -921,7 +918,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
             .position(|&t| t == HelpTab::SoundFx)
             .unwrap()
     );
-    assert_eq!(app.overlays.card_scroll().unwrap(), 2);
+    assert_eq!(app.overlays().card_scroll().unwrap(), 2);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
     assert!(app.song_properties_view().is_some());
@@ -954,9 +951,9 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 #[test]
 fn rename_rack_and_section_duplicate_name_guards() {
     let mut app = App::new_in_memory(Project::demo(), "guards.json".into()).unwrap();
-    let rack0 = app.doc.project().racks[0].id;
-    let orig_name = app.doc.project().racks[0].name.clone();
-    let rack1_name = app.doc.project().racks[1].name.clone();
+    let rack0 = app.doc().project().racks[0].id;
+    let orig_name = app.doc().project().racks[0].name.clone();
+    let rack1_name = app.doc().project().racks[1].name.clone();
 
     // Action::RenameRack trims whitespace, supports Undo/Redo, and rejects empty/colliding names.
     app.apply(Action::RenameRack {

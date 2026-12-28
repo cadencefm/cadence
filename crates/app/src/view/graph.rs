@@ -8,7 +8,7 @@ use super::composition::{
     is_visible_node, lane_nodes, visible_upstream_inputs, walk_inline_input, CompositionEdgeKind,
 };
 use crate::{kind_label, App};
-use cadence_core::material::{Id, Node, NodeBody, Project};
+use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
@@ -21,6 +21,18 @@ pub enum GraphTarget {
     Macro(u8),
     Rack(RackRef),
     Effect(Id),
+}
+
+impl From<GraphTarget> for cadence_core::params::EntityRef {
+    fn from(target: GraphTarget) -> Self {
+        match target {
+            GraphTarget::Node(id) => Self::Node(id),
+            GraphTarget::Lane(id) => Self::Lane(id),
+            GraphTarget::Macro(index) => Self::Macro(index),
+            GraphTarget::Rack(rack) => Self::Rack(rack),
+            GraphTarget::Effect(id) => Self::Effect(id),
+        }
+    }
 }
 
 impl From<super::CompositionTarget> for GraphTarget {
@@ -293,16 +305,14 @@ impl GraphTarget {
 impl App {
     pub(crate) fn selected_graph_target(&self) -> Option<GraphTarget> {
         let cols = GraphTarget::columns(self.project());
-        let (col, row) = self.workspace.graph().signal().resolve(&cols);
+        let (col, row) = self.workspace().graph().signal().resolve(&cols);
         cols.get(col)?.get(row).copied()
     }
 
     pub(crate) fn graph_target_label(&self, target: GraphTarget) -> String {
         let project = self.project();
         match target {
-            GraphTarget::Node(id) => project
-                .node(id)
-                .map_or_else(|| format!("Node {id}"), Node::display_name),
+            GraphTarget::Node(id) => project.node_name(id),
             GraphTarget::Lane(id) => project
                 .lane(id)
                 .map_or_else(|| format!("Lane {id}"), |l| l.name.clone()),
@@ -518,7 +528,8 @@ impl App {
         let signal = self.resolve_signal_follow_cell(&GraphTarget::columns(self.project()));
         let composition = self
             .resolve_composition_follow_cell(&super::CompositionTarget::columns(self.project()));
-        self.workspace.seed_graph_cursors(tile, signal, composition);
+        self.workspace_mut()
+            .seed_graph_cursors(tile, signal, composition);
     }
 
     fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
@@ -636,7 +647,7 @@ impl App {
                 ) = match target {
                     GraphTarget::Node(id) => {
                         let node = project.node(id);
-                        let name = node.map_or_else(|| format!("Node {id}"), Node::display_name);
+                        let name = project.node_name(id);
                         let bypassed = node.is_some_and(|n| {
                             matches!(
                                 &n.body,
@@ -674,7 +685,7 @@ impl App {
                         let lane = project.lane(id);
                         let name = lane.map_or_else(|| format!("Lane {id}"), |x| x.name.clone());
                         let muted = self.flags().lane_muted(id);
-                        let active = self.session.performance().lane_state(id).is_some();
+                        let active = self.session().performance().lane_state(id).is_some();
                         let badge = if muted {
                             "MUTED"
                         } else if active {
@@ -1012,9 +1023,7 @@ impl App {
             let src_hit = matches!(target, GraphTarget::Node(nid) if m.node == nid);
             let dst_hit = target_matches_param_dst(project, target, m.target);
             if src_hit || dst_hit {
-                let node_name = project
-                    .node(m.node)
-                    .map_or_else(|| "?".into(), Node::display_name);
+                let node_name = project.node_name(m.node);
                 out.push((
                     GraphCable::Modulation(m.id),
                     format!("MOD {}", m.name),
@@ -1044,9 +1053,7 @@ impl App {
                                dev_id: Id,
                                dev_name: &str,
                                node_id: Id| {
-            let node_name = project
-                .node(node_id)
-                .map_or_else(|| "?".into(), Node::display_name);
+            let node_name = project.node_name(node_id);
             out.push((
                 GraphCable::FilterEnv {
                     device: dev_id,
@@ -1182,7 +1189,7 @@ mod tests {
         };
         snap.track_ids[0] = r0_id;
 
-        let view = app.build_graph_view(&snap, false, app.workspace.graph().signal());
+        let view = app.build_graph_view(&snap, false, app.workspace().graph().signal());
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

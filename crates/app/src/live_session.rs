@@ -176,7 +176,9 @@ impl LiveSession {
         self.from_here = false;
         self.last_export = None;
         self.takes.growing_keeps.clear();
-        self.transport = Transport::default();
+        self.transport.restart(0);
+        self.transport.loop_region = None;
+        self.transport.parked = None;
     }
 
     #[inline]

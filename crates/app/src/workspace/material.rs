@@ -212,6 +212,17 @@ impl DeckState {
 }
 
 impl Workspace {
+    /// The scope a phrase edit follows. A focused Material Rack edits in the scope it shows, and
+    /// every other lens edits the shared source.
+    pub(crate) fn phrase_scope(&self) -> MaterialEditScope {
+        self.layout
+            .focused()
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .map_or_else(MaterialEditScope::default, |deck| {
+                deck.state.material.edit_scope
+            })
+    }
+
     fn material_deck_mut(&mut self, tile: TileId) -> Result<&mut Deck> {
         self.layout
             .deck_mut(tile)

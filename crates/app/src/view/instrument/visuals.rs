@@ -554,7 +554,7 @@ impl App {
         let step = ctx.query_time.max(0.0).floor() as u64;
         let bpm = self
             .project()
-            .tempo_at(step, self.session.performance().live_values());
+            .tempo_at(step, self.session().performance().live_values());
         let rate_label = if l.sync {
             format!(
                 "{:.1} steps ({})",
@@ -627,7 +627,7 @@ impl App {
                 let step = query_time.max(0.0).floor() as u64;
                 let bpm = self
                     .project()
-                    .tempo_at(step, self.session.performance().live_values());
+                    .tempo_at(step, self.session().performance().live_values());
                 let rate_label = if l.sync {
                     format!(
                         "{:.1} steps ({})",
