@@ -2899,18 +2899,10 @@ impl App {
                     return Ok(out);
                 }
                 *slot = chosen;
-                let scope = self
-                    .layout()
-                    .deck(tile)
-                    .context("Material Rack closed")?
-                    .state
-                    .material
-                    .edit_scope;
+                let scope = self.workspace().material_state().edit_scope;
                 let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.edit_from(Some(tile), |app| {
-                    app.commit_material(vec![Edit::PutNode { node }], label)
-                })?;
+                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
                 let effective = self
                     .project()
                     .resolve_node_override(scope.override_scope(), authored)

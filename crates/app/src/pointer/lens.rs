@@ -87,15 +87,8 @@ impl LensHover {
         self.mixer()
     }
 
-    /// Whether the lens still draws exactly what was under the pointer.
-    pub(crate) fn is_current(&self, app: &App) -> bool {
-        self.source.is_current(app)
-    }
-
-    /// Focus the lens and select the item. Edits made since the pointer was there are fine as
-    /// long as the lens still shows the same subject.
     pub(crate) fn reveal(self, app: &mut App, tile: Option<TileId>) -> Option<()> {
-        if tile != Some(self.source.tile) || !self.source.has_subject(app) {
+        if tile != Some(self.source.tile) || !self.source.is_current(app) {
             return None;
         }
         app.focus_tile(self.source.tile);

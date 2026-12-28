@@ -827,12 +827,9 @@ impl App {
             }
         }
         let next = self
-            .pattern_viewport_context(Some(self.workspace().edit_tile()))
-            .0
-            .and_then(|shown| {
-                let copy = targets.get(&scope.authored_stage_id(self.project(), shown))?;
-                Some((shown, *copy))
-            });
+            .selected_node()
+            .and_then(|id| targets.get(&scope.authored_stage_id(self.project(), id)))
+            .copied();
         prefix.append(&mut edits);
         self.doc().inherit_material_drivers(&mut prefix)?;
         let out = self.commit_inner(prefix, label, gesture, None, rides)?;
@@ -841,8 +838,8 @@ impl App {
                 menu.follow_copy(source, copy);
             }
         }
-        if let Some((shown, copy)) = next {
-            self.workspace_mut().show_material_replacement(shown, copy);
+        if let Some(id) = next {
+            self.workspace_mut().focus_material_replacement(id);
         }
         Ok(out)
     }

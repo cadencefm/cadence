@@ -17,9 +17,6 @@ mod mixer_shortcuts;
 #[path = "pointer_hit_dispatch/sample_markers.rs"]
 mod sample_markers;
 
-#[path = "pointer_hit_dispatch/menus_in_place.rs"]
-mod menus_in_place;
-
 #[path = "pointer_hit_dispatch/pointed_objects.rs"]
 mod pointed_objects;
 

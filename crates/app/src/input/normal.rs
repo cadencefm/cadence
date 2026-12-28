@@ -118,9 +118,6 @@ impl App {
     /// Return `None` when a stale projected hit must consume the command,
     /// preventing a fallback to an unrelated selection.
     pub(crate) fn sync_hovered_selection_for_action(&mut self) -> Option<()> {
-        if self.pointed_is_stale() {
-            return None;
-        }
         self.hovered_context()
             .map_or(Some(()), |hov| self.select_pointed(hov))
     }
@@ -134,14 +131,6 @@ impl App {
             return Some(());
         }
         self.sync_hovered_selection_for_action()
-    }
-
-    /// Whether the lens under the pointer has changed since it was drawn.
-    pub(crate) fn pointed_is_stale(&self) -> bool {
-        matches!(
-            self.hovered_context().and_then(|at| at.entity),
-            Some(HoveredEntity::Lens(hit)) if !hit.is_current(self)
-        )
     }
 
     /// Move focus and selection to a place the pointer was over.
@@ -198,18 +187,12 @@ impl App {
                 voice,
                 ..
             } => {
-                if self.selected_node() != Some(node_id) {
-                    return None;
-                }
-                if !self.has_pattern_multi_selection() {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
                     self.focus_material_voice(step, voice);
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
-                if self.selected_node() != Some(node_id) {
-                    return None;
-                }
-                if !self.has_pattern_multi_selection() {
+                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
                     self.set_cursor(step);
                 }
             }

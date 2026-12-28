@@ -509,7 +509,7 @@ impl Workspace {
         if let Some(lane) = lane {
             self.select_rack(RackRef::Rack(lane.rack));
         }
-        self.follow_placement(project, anchor);
+        self.follow_placement(anchor);
     }
 
     pub(crate) fn set_score_inline(&mut self, target: ScoreInlineFocus) {
@@ -597,7 +597,7 @@ impl Workspace {
             .is_some_and(|d| d.kind == DeckKind::Arrange)
         {
             let anchor = lane.and_then(|id| Self::score_material_at(project, id, step));
-            self.follow_placement(project, anchor);
+            self.follow_placement(anchor);
         }
     }
 

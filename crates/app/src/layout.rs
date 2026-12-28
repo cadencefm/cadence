@@ -451,14 +451,6 @@ impl MaterialRackState {
         }
     }
 
-    /// The stage this rack shows for `id`: the copy its scope owns, or `id` itself.
-    pub(crate) fn stage_in_scope(&self, project: &cadence_core::material::Project, id: Id) -> Id {
-        let authored = self.edit_scope.authored_stage_id(project, id);
-        project
-            .resolve_node_override(self.edit_scope.override_scope(), authored)
-            .0
-    }
-
     /// Placement Out has its own switch. Intermediate monitors are ordered
     /// by pin time so overflow always replaces the oldest surviving stage.
     pub(crate) fn toggle_monitor(

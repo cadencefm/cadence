@@ -1,8 +1,8 @@
-//! A `Q` menu edits what it was opened over, at the detail it was opened at, even while the
-//! player is working in another lens.
+//! `Q` and right-click open the same menu in the same place, and it acts on exactly what is under
+//! the pointer.
 use super::*;
 use cadence_app::layout::MaterialEditScope;
-use cadence_app::pointer::{MaterialOp, ScoreOp, WorkspaceOp};
+use cadence_app::pointer::{MaterialOp, ScoreOp};
 use cadence_core::music::{ChordTone, Pitch};
 
 fn q_at(app: &mut App, [x, y]: [f32; 2]) {
@@ -23,121 +23,163 @@ fn q(app: &mut App, target: HitTarget) {
     q_at(app, at);
 }
 
+/// `Q` as a plain key press, the way a script sends it.
+fn typed_q(app: &mut App, target: HitTarget) {
+    let (frame, dl) = render_frame(app);
+    let [x, y] = visible_hit_point(&dl, target);
+    let mods = PointerMods::default();
+    let over = PointerEvent::Move { x, y, mods };
+    PointerController::new().handle_event_at(Instant::now(), over, app, &frame, dl.hits());
+    app.press_keys(["q"]).unwrap();
+}
+
+fn right_click(app: &mut App, target: HitTarget) {
+    let (frame, dl) = render_frame(app);
+    let [x, y] = visible_hit_point(&dl, target);
+    let mods = PointerMods::default();
+    let click = SyntheticPointerGesture::RightClick { x, y, mods };
+    PointerController::new().apply_synthetic_gesture(click, app, &frame, dl.hits());
+}
+
 fn drawn(app: &App, wanted: impl Fn(HitTarget) -> bool) -> HitTarget {
     let (_, dl) = render_frame(app);
     let mut targets = dl.hits().entries().iter().map(|entry| entry.target);
     targets.find(|&target| wanted(target)).expect("a target")
 }
 
-/// A phrase made by a transform with a dial, open in a Material Rack beside the Score.
-fn stage_beside_the_score() -> (App, u64, u64) {
-    let mut app = demo_app("scope");
+/// Score on the left with the keys, and `other` beside it under the pointer.
+fn score_beside(other: DeckKind) -> App {
+    let mut app = demo_app("menus");
+    app.press_keys(["z", "d", "1"]).unwrap();
+    app.open_deck(other).unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.clear_hover_suppression();
+    app
+}
+
+/// Everything the next key would act on.
+fn place(app: &App) -> impl PartialEq + std::fmt::Debug {
+    (
+        app.layout().focus(),
+        app.selected_lane(),
+        app.selected_placement(),
+        app.selected_node(),
+        app.selected_rack(),
+        app.arrange_ui().step,
+        (app.cursor(), app.note_voice()),
+    )
+}
+
+/// One visible target of each kind in the lens beside the Score.
+fn one_of_each(app: &App) -> Vec<HitTarget> {
+    let (_, dl) = render_frame(app);
+    let mut kinds = std::collections::HashSet::new();
+    dl.hits()
+        .entries()
+        .iter()
+        .filter(|entry| {
+            let [x, y] = entry.shape.anchor_point();
+            dl.hits().hit_test(x, y).map(|top| top.target) == Some(entry.target)
+        })
+        .map(|entry| entry.target)
+        .filter(|target| !matches!(target, HitTarget::Chrome(_)))
+        .filter(|target| {
+            let name = format!("{target:?}");
+            kinds.insert(name.split([' ', '{', '0']).next().unwrap().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn q_and_right_click_open_the_same_menu_in_the_same_place() {
+    for lens in [
+        DeckKind::Pattern,
+        DeckKind::Rack,
+        DeckKind::Mixer,
+        DeckKind::Bank,
+        DeckKind::Macros,
+        DeckKind::Orbit,
+        DeckKind::Graph,
+    ] {
+        for target in one_of_each(&score_beside(lens)) {
+            let [by_key, by_click, typed] = [q, right_click, typed_q].map(|open| {
+                let mut app = score_beside(lens);
+                open(&mut app, target);
+                let menu = app.radial().map(|menu| menu.active_ring().unwrap());
+                let items = menu.map(|ring| {
+                    let labels = ring.petals.iter().map(|petal| petal.label.clone());
+                    (ring.title.clone(), labels.collect::<Vec<_>>())
+                });
+                (items, format!("{:?}", place(&app)))
+            });
+            assert_eq!(by_key, by_click, "{target:?}");
+            assert_eq!(typed.0, by_click.0, "{target:?}");
+        }
+    }
+}
+
+#[test]
+fn deleting_a_note_from_its_menu_takes_you_to_that_note() {
+    let mut app = score_beside(DeckKind::Pattern);
+    let cursor = app.cursor();
+    let note = drawn(
+        &app,
+        |t| matches!(t, HitTarget::Pattern(PatternHit::NoteBar { step, .. }) if step != cursor),
+    );
+    let HitTarget::Pattern(PatternHit::NoteBar { step, .. }) = note else {
+        unreachable!()
+    };
+    let node = app.selected_node();
+    let notes = |app: &App, step| app.value_of(node, app.scope(), step).unwrap();
+    let (here, there) = (notes(&app, cursor), notes(&app, step));
+    q(&mut app, note);
+    app.press_keys(["x"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    assert_eq!(app.cursor(), step);
+    assert_ne!(notes(&app, step), there);
+    assert_eq!(notes(&app, cursor), here);
+}
+
+#[test]
+fn right_clicking_a_macro_handle_selects_that_macro() {
+    let mut app = score_beside(DeckKind::Macros);
+    right_click(&mut app, HitTarget::Macros(MacroHit::AssignHandle(1)));
+    assert_eq!(app.macro_ui().slot(), 1);
+}
+
+#[test]
+fn a_dial_keeps_turning_once_a_visit_has_its_own_stage() {
+    let mut app = demo_app("turns");
     app.press_keys(["z", "d", "1"]).unwrap();
     let project = app.project();
     let (lane_id, placement) = project
         .lanes
         .iter()
         .find_map(|lane| {
-            let dials = |node| {
-                let body = &project.node(node).unwrap().body;
+            let mut placements = lane.placements.iter();
+            let placement = placements.find(|p| {
+                let body = &project.node(p.node).unwrap().body;
                 matches!(body, NodeBody::Apply { .. }) && !body.supported_params().is_empty()
-            };
-            let placement = lane.placements.iter().find(|p| dials(p.node))?;
+            })?;
             Some((lane.id, placement.clone()))
         })
         .expect("a transformed phrase");
+    let start_step = placement.start_step as u32;
+    let visit = project.instance_at(u64::from(start_step)).unwrap().0.id;
     app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
         lane_id,
         placement_id: placement.id,
-        start_step: placement.start_step.max(0) as u32,
+        start_step,
     })
     .unwrap();
-    (app, placement.id, placement.node)
-}
-
-/// The visit that plays a placement, and the placement's first step.
-fn visit_of(app: &App, placement: u64) -> (u64, u32) {
-    let mut placements = app.project().lanes.iter().flat_map(|lane| &lane.placements);
-    let start = placements.find(|p| p.id == placement).unwrap().start_step;
-    let (visit, _) = app.project().instance_at(start as u64).unwrap();
-    (visit.id, start as u32)
-}
-
-fn edit_in(app: &mut App, scope: MaterialEditScope, focused: DeckKind) {
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    let scope = MaterialEditScope::ThisVisit(visit);
     app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
         .unwrap();
-    let focused = app.layout().find_kind(focused).unwrap();
-    app.apply_pointer_op(WorkspaceOp::FocusTile(focused))
-        .unwrap();
-}
-
-fn turn_dial(app: &mut App) {
-    let dial = drawn(app, |target| {
+    let dial = drawn(&app, |target| {
         matches!(target, HitTarget::Pattern(PatternHit::TransformDial { .. }))
     });
-    q(app, dial);
-}
-
-#[test]
-fn a_dial_turned_from_the_score_follows_the_racks_edit_scope() {
-    for typed in [false, true] {
-        let (mut app, placement, node) = stage_beside_the_score();
-        let (visit, _) = visit_of(&app, placement);
-        let shared = app.project().node(node).unwrap().clone();
-        edit_in(
-            &mut app,
-            MaterialEditScope::ThisVisit(visit),
-            DeckKind::Arrange,
-        );
-        turn_dial(&mut app);
-        if typed {
-            app.press_keys(["="]).unwrap();
-            let text = cadence_app::KeyStep::text("1");
-            app.press_keys([cadence_app::KeyStep::stroke("Ctrl+u"), text])
-                .unwrap();
-            app.press_keys(["Enter"]).unwrap();
-        } else {
-            app.press_keys(["Right"]).unwrap();
-        }
-        assert_eq!(app.project().node(node).unwrap(), &shared);
-        let own = &app.project().instance(visit).unwrap().node_overrides;
-        assert_eq!(own.len(), 1, "{}", app.status());
-        assert_eq!(app.layout().focused().unwrap().kind, DeckKind::Arrange);
-        let rack_scope = |app: &App| {
-            let (frame, _) = render_frame(app);
-            let rack = find_pattern_view(&frame).material_rack.as_ref().unwrap();
-            rack.edit_scope
-        };
-        assert_eq!(rack_scope(&app), MaterialEditScope::ThisVisit(visit));
-        app.press_keys(["Esc", "Ctrl+z"]).unwrap();
-        let own = &app.project().instance(visit).unwrap().node_overrides;
-        assert!(own.is_empty());
-        assert_eq!(rack_scope(&app), MaterialEditScope::ThisVisit(visit));
-    }
-
-    let (mut app, placement, node) = stage_beside_the_score();
-    let shared = app.project().node(node).unwrap().clone();
-    edit_in(
-        &mut app,
-        MaterialEditScope::PlacementLocal(placement),
-        DeckKind::Arrange,
-    );
-    turn_dial(&mut app);
-    let _ = app.press_keys(["Right"]);
-    assert_eq!(app.project().node(node).unwrap(), &shared);
-}
-
-#[test]
-fn repeated_turns_keep_moving_the_visits_own_stage() {
-    let (mut app, placement, _) = stage_beside_the_score();
-    let (visit, _) = visit_of(&app, placement);
-    edit_in(
-        &mut app,
-        MaterialEditScope::ThisVisit(visit),
-        DeckKind::Arrange,
-    );
-    turn_dial(&mut app);
+    q(&mut app, dial);
     let mut seen = Vec::new();
     for _ in 0..3 {
         app.press_keys(["Right"]).unwrap();
@@ -145,31 +187,6 @@ fn repeated_turns_keep_moving_the_visits_own_stage() {
         seen.push(app.project().node(own).unwrap().body.clone());
     }
     assert!(seen[0] != seen[1] && seen[1] != seen[2], "{seen:?}");
-}
-
-#[test]
-fn a_phrase_edited_from_the_score_ignores_the_scope_of_the_focused_rack() {
-    let (mut app, placement, node) = stage_beside_the_score();
-    let (visit, _) = visit_of(&app, placement);
-    let shared = app.project().node(node).unwrap().clone();
-    edit_in(
-        &mut app,
-        MaterialEditScope::ThisVisit(visit),
-        DeckKind::Pattern,
-    );
-    let shown = drawn(&app, |target| {
-        matches!(target, HitTarget::Arrange(ArrangeHit::Placement { placement_id, .. })
-            if placement_id == placement)
-    });
-    q(&mut app, shown);
-    app.press_keys(["1", "Right"]).unwrap();
-    assert_ne!(app.project().node(node).unwrap(), &shared);
-    assert!(app
-        .project()
-        .instance(visit)
-        .unwrap()
-        .node_overrides
-        .is_empty());
 }
 
 #[test]
@@ -292,51 +309,5 @@ fn a_header_button_answers_for_its_own_lens() {
         q(&mut app, HitTarget::Chrome(button));
         assert_eq!(app.radial().unwrap().active_ring().unwrap().title, own);
         app.press_keys(["Esc"]).unwrap();
-    }
-}
-
-#[test]
-fn a_notes_menu_does_nothing_once_its_lens_shows_another_phrase() {
-    let mut app = demo_app("stale");
-    app.press_keys(["z", "d", "1"]).unwrap();
-    let notes = |app: &App, id| match &app.project().node(id).unwrap().body {
-        NodeBody::Notes { events, .. } => Some(events.clone()),
-        _ => None,
-    };
-    let phrases: Vec<_> = app.project().nodes.iter().map(|node| node.id).collect();
-    let phrases = phrases.into_iter().filter(|&id| notes(&app, id).is_some());
-    let phrases: Vec<_> = phrases.collect();
-    app.apply(Action::SelectNode { node: phrases[0] }).unwrap();
-    app.open_deck(DeckKind::Arrange).unwrap();
-    let note = drawn(&app, |target| {
-        matches!(target, HitTarget::Pattern(PatternHit::NoteBar { .. }))
-    });
-    let before: Vec<_> = phrases.iter().map(|&id| notes(&app, id)).collect();
-    q(&mut app, note);
-    app.apply(Action::SelectNode { node: phrases[1] }).unwrap();
-    app.press_keys(["x"]).unwrap();
-    let after: Vec<_> = phrases.iter().map(|&id| notes(&app, id)).collect();
-    assert_eq!(after, before);
-}
-
-#[test]
-fn a_rack_keeps_its_scope_through_undo_and_the_scores_cursor() {
-    let (mut app, placement, _) = stage_beside_the_score();
-    let (visit, start) = visit_of(&app, placement);
-    let scope = MaterialEditScope::ThisVisit(visit);
-    edit_in(&mut app, scope, DeckKind::Arrange);
-    let shown = |app: &App| {
-        let (frame, _) = render_frame(app);
-        let rack = find_pattern_view(&frame).material_rack.as_ref().unwrap();
-        rack.edit_scope
-    };
-    turn_dial(&mut app);
-    app.press_keys(["Right", "Right", "Esc"]).unwrap();
-    app.apply_pointer_op(ScoreOp::SeekArrangeStep { step: start + 2 })
-        .unwrap();
-    assert_eq!(shown(&app), scope);
-    for step in ["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z", "Ctrl+Shift+z"] {
-        app.press_keys([step]).unwrap();
-        assert_eq!(shown(&app), scope, "{step}");
     }
 }

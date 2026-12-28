@@ -5,9 +5,8 @@ use super::{
     PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialPetal,
     RadialRing, RadialTarget, RootMaterialKind,
 };
-use crate::editing::NotePlace;
 use crate::layout::{DeckKind, TileId};
-use crate::pointer::{HoveredContext, HoveredEntity};
+use crate::pointer::HoveredEntity;
 use crate::rack_item::RackItem;
 use crate::verbs::ObjectVerb;
 use crate::view::{CompositionTarget, GraphTarget};
@@ -668,16 +667,6 @@ impl App {
 
     /// Build the root [`RadialRing`] (`<= 8` capsule petals) for any [`RadialTarget`].
     pub fn build_radial_ring(&self, target: RadialTarget) -> RadialRing {
-        self.build_radial_ring_at(target, None)
-    }
-
-    /// Build the menu for `target` as it stands where a key was pressed.
-    pub(super) fn build_radial_ring_at(
-        &self,
-        target: RadialTarget,
-        pointed: Option<&HoveredContext>,
-    ) -> RadialRing {
-        let tile = pointed.and_then(|at| at.tile);
         match target {
             RadialTarget::Leader(leader) => self.build_leader_radial_ring(leader),
             RadialTarget::FocusedParam { address } => {
@@ -690,8 +679,9 @@ impl App {
                 start_step,
             } => self.build_arrange_placement_ring(lane_id, placement_id, start_step),
             RadialTarget::ArrangeLane { lane_id } => {
-                let step = match pointed.and_then(|at| at.entity.as_ref()) {
-                    Some(&HoveredEntity::ArrangeLane { step, .. }) => step,
+                // New material lands where the pointer is along the lane, not at the cursor.
+                let step = match self.hovered_context().and_then(|at| at.entity) {
+                    Some(HoveredEntity::ArrangeLane { lane_id: id, step }) if id == lane_id => step,
                     _ => None,
                 };
                 let step = step.unwrap_or_else(|| self.workspace().arrange().step);
@@ -700,9 +690,7 @@ impl App {
             RadialTarget::ArrangeSection { instance_id } => {
                 self.build_arrange_section_ring(instance_id)
             }
-            RadialTarget::PatternStep { node_id, step } => {
-                self.build_pattern_ring(node_id, step, self.note_place(pointed))
-            }
+            RadialTarget::PatternStep { node_id, step } => self.build_pattern_ring(node_id, step),
             RadialTarget::MaterialNode { node_id } => self.build_material_node_ring(node_id),
             RadialTarget::NewMaterial { tile } => self.build_new_material_ring(tile),
             RadialTarget::RackModule {
@@ -745,7 +733,7 @@ impl App {
                 col,
                 row,
             } => self.build_graph_ring(is_composition, col, row),
-            RadialTarget::MacroSlot { index } => self.build_macro_ring(index, pointed),
+            RadialTarget::MacroSlot { index } => self.build_macro_ring(index),
             RadialTarget::ChainStage {
                 site,
                 node_id,
@@ -756,7 +744,7 @@ impl App {
             RadialTarget::BranchPattern { tile, node_id } => {
                 self.build_branch_pattern_ring(tile, node_id)
             }
-            RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck, tile),
+            RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck),
         }
     }
 
@@ -1460,8 +1448,8 @@ impl App {
         RadialRing::new(format!("SECTION · {sec_name}"), subtitle, petals)
     }
 
-    fn build_pattern_ring(&self, node_id: Id, step: usize, place: NotePlace) -> RadialRing {
-        let scope = self.workspace().pattern_scope_at(place.tile);
+    fn build_pattern_ring(&self, node_id: Id, step: usize) -> RadialRing {
+        let scope = self.workspace().pattern_scope();
         let node = self.node(node_id);
         let name = node.map_or_else(|| "Pattern".to_string(), Node::display_name);
         let subtitle = Some(format!("Step {}", step + 1));
@@ -1616,7 +1604,7 @@ impl App {
             use cadence_core::music::NeoRiemannianOp;
 
             let has_step_note = matches!(
-                self.value_at(node_id, step, place),
+                self.value_of(Some(node_id), scope, step),
                 Ok(NodeValue::Notes(ref evs)) if !evs.is_empty()
             );
 
@@ -1841,11 +1829,11 @@ impl App {
             ];
             if matches!(scope, EditScope::Definition) && is_literal {
                 if let Ok(cadence_core::material::NodeValue::Notes(ref evs)) =
-                    self.value_at(node_id, step, place)
+                    self.value_of(Some(node_id), scope, step)
                 {
                     let (root_midi, scale) = self.editing_key();
                     let voices = crate::editing::step_voices_sorted_in_key(root_midi, scale, evs);
-                    if let Some(v) = voices.get(place.voice).or_else(|| voices.first()) {
+                    if let Some(v) = voices.get(self.note_voice()).or_else(|| voices.first()) {
                         let prefers_flats =
                             cadence_core::music::key_prefers_flats(root_midi, scale);
                         let row_name = cadence_core::music::note_name_in_key(v.midi, prefers_flats);
@@ -3585,11 +3573,7 @@ impl App {
         RadialRing::new(title, subtitle, petals)
     }
 
-    fn build_macro_ring(&self, index: u8, pointed: Option<&HoveredContext>) -> RadialRing {
-        let binding = match pointed.and_then(|at| at.entity.as_ref()) {
-            Some(HoveredEntity::MacroSlot { binding, .. }) => *binding,
-            _ => self.macro_ui().binding(),
-        };
+    fn build_macro_ring(&self, index: u8) -> RadialRing {
         let slot_num = usize::from(index) + 1;
         let mac_name = self.doc().project().macro_control(index).map_or_else(
             || format!("M{slot_num}"),
@@ -3628,7 +3612,7 @@ impl App {
                 false,
             ),
         ];
-        if let Some(binding) = binding {
+        if let Some(binding) = self.macro_ui().binding() {
             let has_binding = self
                 .doc()
                 .project()
@@ -3659,7 +3643,7 @@ impl App {
         )
     }
 
-    fn build_deck_generic_ring(&self, deck: DeckKind, tile: Option<TileId>) -> RadialRing {
+    fn build_deck_generic_ring(&self, deck: DeckKind) -> RadialRing {
         if deck == DeckKind::Output {
             let petals = vec![
                 self.tile_zoom_petal('f'),
@@ -3835,9 +3819,8 @@ impl App {
         }
 
         let mut petals = Vec::new();
-        let is_focused_deck = self.focused_deck_kind() == Some(deck)
-            && tile.is_none_or(|tile| tile == self.layout().focus());
-        if deck == DeckKind::Pattern && self.can_edit_notes_at(tile) {
+        let is_focused_deck = self.focused_deck_kind() == Some(deck);
+        if deck == DeckKind::Pattern && self.can_edit_current_node_notes() {
             petals.push(RadialPetal::action(
                 'c',
                 "Toggle Phrase Bloom",
@@ -3863,11 +3846,7 @@ impl App {
         if matches!(
             deck,
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
-        ) || (deck == DeckKind::Rack
-            && self
-                .workspace()
-                .lens_at(deck, tile)
-                .is_some_and(|deck| deck.state.rack.tab == RackTab::Patchbay))
+        ) || (deck == DeckKind::Rack && self.workspace().rack_ui().tab == RackTab::Patchbay)
         {
             petals.push(RadialPetal::action(
                 'z',

@@ -5,19 +5,10 @@
 //! stacking (`o`), single-voice deletion (`x`), and whole-step clear (`X`).
 mod transform;
 use super::*;
-use crate::layout::TileId;
-use crate::pointer::{HoveredContext, HoveredEntity};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::music::{
     Pitch, StepCondition, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER,
 };
-
-/// The Material Rack tile and voice that a note menu describes. No tile means the active one.
-#[derive(Clone, Copy)]
-pub(crate) struct NotePlace {
-    pub(crate) tile: Option<TileId>,
-    pub(crate) voice: usize,
-}
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -1010,32 +1001,6 @@ impl App {
         Ok(out)
     }
 
-    /// Whether the Material Rack in `tile` shows notes that can be edited there.
-    pub(crate) fn can_edit_notes_at(&self, tile: Option<TileId>) -> bool {
-        let (node, _, _) = self.pattern_viewport_context(tile);
-        self.workspace()
-            .material_context_at(self.project(), tile)
-            .can_edit_notes_of(node)
-    }
-
-    pub(crate) fn value_at(&self, node: Id, step: usize, place: NotePlace) -> Result<NodeValue> {
-        let workspace = self.workspace();
-        workspace
-            .material_context_at(self.project(), place.tile)
-            .value_of(Some(node), workspace.pattern_scope_at(place.tile), step)
-    }
-
-    /// The Material Rack tile and voice a note menu describes.
-    pub(crate) fn note_place(&self, pointed: Option<&HoveredContext>) -> NotePlace {
-        let pointed = pointed.filter(|at| at.deck == Some(DeckKind::Pattern));
-        let tile = pointed.and_then(|at| at.tile);
-        let voice = match pointed.and_then(|at| at.entity.as_ref()) {
-            Some(HoveredEntity::PatternNote { voice, .. }) => *voice,
-            _ => self.workspace().pattern_at(tile).position.voice(),
-        };
-        NotePlace { tile, voice }
-    }
-
     /// Read `(normalized_0_1, default_normalized_0_1, formatted_value_label)` for a top-ring
     /// Pattern Note [`crate::radial::NoteSculptField`] (`Velocity`, `Gate`, `Probability`).
     pub(crate) fn read_note_sculpt_field(
@@ -1043,12 +1008,14 @@ impl App {
         node_id: Id,
         step: usize,
         field: crate::radial::NoteSculptField,
-        place: NotePlace,
     ) -> Option<(f32, f32, String)> {
         use crate::radial::NoteSculptField;
         use cadence_core::params::NodeParam;
 
-        let NodeValue::Notes(events) = self.value_at(node_id, step, place).ok()? else {
+        let NodeValue::Notes(events) = self
+            .value_of(Some(node_id), self.workspace().pattern_scope(), step)
+            .ok()?
+        else {
             return None;
         };
         if events.is_empty() {
@@ -1056,7 +1023,7 @@ impl App {
         }
         let (root_midi, scale) = self.editing_key();
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
-        let voice = *voices.get(place.voice.min(voices.len().saturating_sub(1)))?;
+        let voice = *voices.get(self.note_voice().min(voices.len().saturating_sub(1)))?;
         Some(match field {
             NoteSculptField::Velocity => (
                 NodeParam::NotesVel.normalize(voice.properties.velocity.as_f32()),

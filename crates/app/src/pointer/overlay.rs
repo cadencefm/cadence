@@ -89,13 +89,6 @@ impl App {
         let stamp = self.overlay_stamp().context("Radial menu did not open")?;
         Ok((out, stamp))
     }
-
-    /// `Q` held as a marking gesture. The same menu as a tap, centered on the gesture.
-    pub fn begin_target_radial(&mut self, [x, y]: [f32; 2]) -> Result<(Outcome, OverlayStamp)> {
-        let out = self.open_target_radial_at(RadialOrigin::Pointer { x, y });
-        let stamp = self.overlay_stamp().context("Radial menu did not open")?;
-        Ok((out, stamp))
-    }
 }
 
 impl OverlayStamp {

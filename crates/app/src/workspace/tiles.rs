@@ -108,15 +108,6 @@ impl TileWorkspace {
             .voice_rack(project)
             .and_then(|rack| self.sampler_target_for_rack(project, rack));
         self.layout.retarget_unpinned(|tile| {
-            let rack = &tile.deck.state.material;
-            let shows_selection = tile.deck.kind == DeckKind::Pattern
-                && selection
-                    .node()
-                    .map(|id| Target::Node(rack.stage_in_scope(project, id)))
-                    == Some(tile.deck.target);
-            if shows_selection {
-                return None;
-            }
             tile.deck
                 .kind
                 .follow_target(selection, || visit, || sampler)
@@ -239,7 +230,6 @@ impl TileWorkspace {
 
     fn inspect_placement(
         &mut self,
-        project: &Project,
         at: MaterialOccurrence,
         output: Id,
         cursor: usize,
@@ -268,25 +258,21 @@ impl TileWorkspace {
         };
         self.layout.set_focus(tile);
         let deck = self.layout.deck_mut(tile).context("Material Rack closed")?;
-        deck.bind_placement(project, at, output, cursor);
+        deck.bind_placement(at, output, cursor);
         if is_silence {
             deck.state.material.trace_open = true;
         }
         Ok(())
     }
 
-    pub(crate) fn follow_placement(
-        &mut self,
-        project: &Project,
-        anchor: Option<(MaterialOccurrence, Id, usize)>,
-    ) {
+    pub(crate) fn follow_placement(&mut self, anchor: Option<(MaterialOccurrence, Id, usize)>) {
         if let Some((_, output, _)) = anchor {
             self.select_node(Some(output));
         }
         let selected = self.arrange().placement;
         self.layout.following_materials_mut(|deck| match anchor {
             Some((at, output, cursor)) => {
-                deck.bind_placement(project, at, output, cursor);
+                deck.bind_placement(at, output, cursor);
                 deck.state.material.trace_open |= selected != Some(at.placement);
             }
             None if deck.state.material.occurrence.is_some() => {
@@ -313,18 +299,14 @@ impl TileWorkspace {
         self.layout.rebind_materials(previous, current);
     }
 
-    /// Keep showing a stage after an edit gave its scope a copy of its own.
-    pub(crate) fn show_material_replacement(&mut self, shown: Id, copy: Id) {
-        if self.subject.node() == Some(shown) {
-            self.select_node(Some(copy));
-        }
-        let tile = self.edit_tile();
+    pub(crate) fn focus_material_replacement(&mut self, id: Id) {
+        self.select_node(Some(id));
         if let Some(deck) = self
             .layout
-            .deck_mut(tile)
+            .focused_mut()
             .filter(|d| d.kind == DeckKind::Pattern)
         {
-            deck.target = Target::Node(copy);
+            deck.target = Target::Node(id);
         }
     }
 }
@@ -502,10 +484,7 @@ impl App {
         output: Id,
         cursor: usize,
     ) -> Result<()> {
-        let owners = self.owners();
-        owners
-            .workspace
-            .inspect_placement(owners.doc.project(), at, output, cursor)?;
+        self.workspace_mut().inspect_placement(at, output, cursor)?;
         self.feedback_mut().clear();
         self.workspace_mut().layout.set_zoom(false);
         self.finish_tile_navigation();

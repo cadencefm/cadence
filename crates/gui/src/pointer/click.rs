@@ -448,25 +448,14 @@ impl PointerController {
             other => (other, entry.bounds),
         };
 
-        self.focus_and_select_entity(
-            x,
-            y,
-            effective_target,
-            effective_bounds,
+        let Some(rad_target) = self.select_for_menu(
+            (effective_target, effective_bounds),
+            [x, y],
+            app,
             frame,
             hits,
-            app,
             &mut outcome,
             &mut redraw,
-        );
-
-        let effective_tile = resolve_tile_at(x, y, effective_target, frame, hits);
-        let Some(rad_target) = radial_target_for_hit(
-            effective_target,
-            effective_bounds,
-            [x, y],
-            effective_tile,
-            frame,
         ) else {
             if matches!(frame.overlay, Some(OverlayView::Radial(_))) {
                 act_on_ring(frame, RingOp::Close, app, &mut outcome, &mut redraw);
@@ -504,6 +493,24 @@ impl PointerController {
         }
     }
 
+    /// Focus and select what is under the pointer, and name its menu. Right-click, a still press
+    /// and `Q` all start here, so they lead to the same menu in the same place.
+    #[allow(clippy::too_many_arguments)]
+    fn select_for_menu(
+        &mut self,
+        (target, bounds): (HitTarget, Rect),
+        [x, y]: [f32; 2],
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) -> Option<RadialTarget> {
+        self.focus_and_select_entity(x, y, target, bounds, frame, hits, app, outcome, redraw);
+        let tile = resolve_tile_at(x, y, target, frame, hits);
+        radial_target_for_hit(target, bounds, [x, y], tile, frame)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_stationary_target_pie(
         &mut self,
@@ -523,19 +530,15 @@ impl PointerController {
             self.last_radial_request = None;
             return None;
         }
-        self.focus_and_select_entity(
-            x,
-            y,
-            entry.target,
-            entry.bounds,
+        let rad_target = self.select_for_menu(
+            (entry.target, entry.bounds),
+            [x, y],
+            app,
             frame,
             hits,
-            app,
             outcome,
             redraw,
-        );
-        let tile = resolve_tile_at(x, y, entry.target, frame, hits);
-        let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, frame)?;
+        )?;
         apply_op(
             app,
             OverlayOp::OpenRadial {
@@ -567,28 +570,39 @@ impl PointerController {
         self.cancel_active_drag(app);
         let [x, y] = self.cursor_pos.unwrap_or(fallback_pos);
         let mut outcome = Outcome::default();
+        let mut redraw = true;
         let mut radial_req = None;
 
-        let menu = if let Some(leader) = pie.leader() {
-            app.begin_pointer_radial(RadialTarget::Leader(leader), [x, y])
+        let target = if let Some(leader) = pie.leader() {
+            RadialTarget::Leader(leader)
+        } else if let Some(entry) = self
+            .cursor_pos
+            .and_then(|[x, y]| hits.hit_test(x, y).copied())
+            .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
+            .filter(|_| !frame.interaction.hover_suppressed)
+        {
+            let req = RadialRequest {
+                target: entry.target,
+                anchor_x: x,
+                anchor_y: y,
+            };
+            self.last_radial_request = Some(req);
+            radial_req = Some(req);
+            self.select_for_menu(
+                (entry.target, entry.bounds),
+                [x, y],
+                app,
+                frame,
+                hits,
+                &mut outcome,
+                &mut redraw,
+            )
+            .unwrap_or(frame.interaction.focus)
         } else {
-            self.sync_hover_with_app(app, frame, hits);
-            if let Some(hovered) = self
-                .hovered
-                .filter(|h| !matches!(h.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
-            {
-                let req = RadialRequest {
-                    target: hovered.target,
-                    anchor_x: x,
-                    anchor_y: y,
-                };
-                self.last_radial_request = Some(req);
-                radial_req = Some(req);
-            }
-            app.begin_target_radial([x, y])
+            frame.interaction.focus
         };
         self.right_ray = RadialRayGesture::begin(
-            menu.ok(),
+            app.begin_pointer_radial(target, [x, y]).ok(),
             &mut outcome,
             RayTrigger::PieKey(pie.key()),
             [x, y],
@@ -596,7 +610,7 @@ impl PointerController {
 
         PointerResult {
             outcome,
-            redraw: true,
+            redraw,
             cursor: self.current_cursor(frame),
             radial: radial_req,
             hovered: self.hovered.map(|h| h.target),

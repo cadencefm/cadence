@@ -95,8 +95,6 @@ pub(crate) struct Workspace {
     fallback_graph: GraphLensState,
     fallback_mixer: MixerUiState,
     fallback_control_cursor: usize,
-    /// The lens an edit is being made from while the player stays in another.
-    edit_from: Option<TileId>,
 }
 
 impl Workspace {
@@ -124,7 +122,6 @@ impl Workspace {
             fallback_graph: Default::default(),
             fallback_mixer: Default::default(),
             fallback_control_cursor: 0,
-            edit_from: None,
         }
     }
 
@@ -206,12 +203,7 @@ impl Workspace {
 
     /// Authoritative [`EditScope`] for the active Material Rack tile.
     pub(crate) fn pattern_scope(&self) -> EditScope {
-        self.pattern_scope_at(None)
-    }
-
-    pub(crate) fn pattern_scope_at(&self, tile: Option<TileId>) -> EditScope {
-        self.pattern_at(tile)
-            .material
+        self.material_state()
             .edit_scope
             .local_placement()
             .map_or(EditScope::Definition, EditScope::Placement)

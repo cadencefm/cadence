@@ -860,7 +860,6 @@ impl App {
     ) -> Option<RadialHaloView> {
         let (state, inline_val) = self.overlays().radial_with_inline_value_input()?;
         let ring = state.active_ring()?;
-        let place = self.note_place(state.pointed());
         let query_time = self.live_query_time(snapshot);
         let mut cache = crate::view::live_params::LiveParamCache::for_snapshot(snapshot);
         let selected =
@@ -986,7 +985,7 @@ impl App {
                         field,
                     } => {
                         let (base_norm, default_norm, value_label, disabled) =
-                            match self.read_note_sculpt_field(*node_id, *step, *field, place) {
+                            match self.read_note_sculpt_field(*node_id, *step, *field) {
                                 Some((norm, def, label)) => (norm, Some(def), label, false),
                                 None => (0.0, None, "Empty".into(), true),
                             };

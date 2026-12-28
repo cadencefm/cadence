@@ -2,7 +2,6 @@
 //! Step queries borrow the song without moving the cursor.
 use super::{DeckKind, MaterialRackState, Selection, Target, Workspace};
 use crate::editing::{step_voices_sorted_in_key, StepVoiceInfo};
-use crate::layout::TileId;
 use crate::{view::GraphTarget, BankPane, RackRef};
 use crate::{Edit, EditScope, NodeBody, NodeType, NodeValue, NoteEvent, Project, StepCondition};
 use anyhow::{bail, ensure, Context, Result};
@@ -149,21 +148,12 @@ impl Workspace {
     }
 
     pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {
-        self.material_context_at(project, None)
-    }
-
-    /// Material as one Material Rack tile hears it. `None` is the active tile.
-    pub(crate) fn material_context_at<'a>(
-        &self,
-        project: &'a Project,
-        tile: Option<TileId>,
-    ) -> MaterialContext<'a> {
         MaterialContext {
             project,
             selection: self.selection(),
             song_step: self.arrange().step,
-            scope: self.pattern_scope_at(tile),
-            occurrence: self.pattern_at(tile).material.occurrence,
+            scope: self.pattern_scope(),
+            occurrence: self.material_state().occurrence,
         }
     }
 }
@@ -410,11 +400,7 @@ impl<'a> MaterialContext<'a> {
     }
 
     pub(crate) fn can_edit_current_node_notes(&self) -> bool {
-        self.can_edit_notes_of(self.selection.node())
-    }
-
-    pub(crate) fn can_edit_notes_of(&self, node: Option<Id>) -> bool {
-        let Some(id) = node else {
+        let Some(id) = self.selection.node() else {
             return false;
         };
         match self.scope {
