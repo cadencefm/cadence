@@ -1,4 +1,5 @@
 use super::*;
+use crate::rack_item::RackItem;
 use crate::verbs::ObjectVerb;
 
 /// Voice operations require the rack and zone captured by [`LensSource`].
@@ -70,17 +71,15 @@ impl SoundOp {
                 Ok(Outcome::default())
             }
             Self::ToggleRackModuleBypass { module_id } => {
-                let Some(module) = app
-                    .voice_patch(rack)
-                    .and_then(|v| v.zone(zone)?.module(module_id))
-                else {
-                    return Ok(Outcome::default());
+                let object = EntityRef::Module {
+                    rack,
+                    zone,
+                    module: module_id,
                 };
-                if !module.kind.tag().is_bypassable() {
-                    let rack = RackRef::Rack(rack);
-                    return app.set_rack_muted(rack, !app.doc().flags().rack_muted(rack));
+                match RackItem::new(app.project(), RackRef::Rack(rack), object) {
+                    Some(item) => app.run_verb_on_rack_item(item, ObjectVerb::Switch),
+                    None => Ok(Outcome::default()),
                 }
-                app.apply_rack_set_module_bypass(rack, zone, module_id, !module.bypassed)
             }
             Self::ToggleRackZoneMuted { zone_index } | Self::ToggleRackZoneSolo { zone_index } => {
                 let Some(target) = app
@@ -89,11 +88,15 @@ impl SoundOp {
                 else {
                     return Ok(Outcome::default());
                 };
-                if matches!(self, Self::ToggleRackZoneMuted { .. }) {
-                    app.apply_rack_set_zone_muted(rack, target.id, !target.muted)
+                let verb = if matches!(self, Self::ToggleRackZoneMuted { .. }) {
+                    ObjectVerb::Switch
                 } else {
-                    app.apply_rack_set_zone_solo(rack, target.id, !target.solo)
-                }
+                    ObjectVerb::Solo
+                };
+                app.run_object_command(verb.on(EntityRef::Zone {
+                    rack,
+                    zone: target.id,
+                }))
             }
             Self::ToggleRackKitGrid => {
                 let owners = app.owners();
@@ -276,7 +279,9 @@ impl ChainOp {
                 app.apply_rack_remove_modulator(rack, modulator)
             }
             Self::RemoveRackModLink { rack, link } => app.apply_rack_remove_mod_link(rack, link),
-            Self::ToggleEffectBypass { device_id } => app.toggle_effect_bypass(device_id),
+            Self::ToggleEffectBypass { device_id } => {
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(device_id)))
+            }
             Self::OpenEffectDevice(device_id) => {
                 if app.effect(device_id).is_some() {
                     app.open_effect(device_id)?;
@@ -284,15 +289,10 @@ impl ChainOp {
                 Ok(Outcome::default())
             }
             Self::ToggleFocusedEffectBypass => {
-                if let Some(device) = app.focused_effect() {
-                    return app.toggle_effect_bypass(device);
-                }
-                if let Detail::Rack(rack) = app.detail() {
-                    if let RackChainFocus::Effect(device) = app.rack_chain_focus(rack) {
-                        return app.toggle_effect_bypass(device);
-                    }
-                }
-                Ok(Outcome::default())
+                let device = app
+                    .focused_effect()
+                    .context("Open an effect to bypass it")?;
+                app.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(device)))
             }
         }
     }

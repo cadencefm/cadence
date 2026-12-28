@@ -6,6 +6,7 @@ use super::{
     RadialRing, RadialTarget, RootMaterialKind,
 };
 use crate::layout::{DeckKind, TileId};
+use crate::rack_item::RackItem;
 use crate::verbs::ObjectVerb;
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, RackTab, SampleEditOp};
@@ -118,7 +119,59 @@ fn add_module_petals(rack_id: Id, zone_id: u16) -> Vec<RadialPetal> {
         .collect()
 }
 
+impl RadialTarget {
+    pub(crate) fn of_rack_item(item: RackItem) -> Self {
+        let owner = item.rack();
+        match item.object() {
+            EntityRef::Effect(device_id) => Self::Effect {
+                rack: owner,
+                device_id,
+            },
+            EntityRef::RackMod { rack, modulator } => Self::RackModulator { rack, modulator },
+            EntityRef::Zone { rack, zone } => Self::RackZone {
+                rack_id: rack,
+                zone_id: zone,
+            },
+            EntityRef::Module { rack, zone, module } => Self::RackModule {
+                rack_id: rack,
+                zone_id: zone,
+                module_id: module,
+            },
+            EntityRef::Cable { rack, zone, cable } => Self::RackCable {
+                rack_id: rack,
+                zone_id: zone,
+                cable_id: cable,
+            },
+            _ => Self::MixerRack { rack: owner },
+        }
+    }
+}
+
 impl App {
+    /// The Quick page and an empty Patchbay select no module, so their menu opens on the
+    /// zone's first one, or on the zone itself.
+    fn quick_page_module(&self) -> Option<RadialTarget> {
+        let rack_id = self.detail_voice_rack_id()?;
+        let on_channel_row = self
+            .focused_control()
+            .is_some_and(|control| control.channel_object().is_some());
+        if on_channel_row || !matches!(self.focused_rack_item()?.object(), EntityRef::Rack(_)) {
+            return None;
+        }
+        let zone = self.active_rack_zone(rack_id)?;
+        Some(match zone.modules.first() {
+            Some(module) => RadialTarget::RackModule {
+                rack_id,
+                zone_id: zone.id,
+                module_id: module.id,
+            },
+            None => RadialTarget::RackZone {
+                rack_id,
+                zone_id: zone.id,
+            },
+        })
+    }
+
     /// Resolve the authoritative [`RadialTarget`] for `Q` (Target/Context Pie):
     /// hover-first against whatever parameter or entity is under the cursor,
     /// falling back cleanly to the focused deck's selected entity.
@@ -276,81 +329,16 @@ impl App {
                     }
                 }
             }
-            NormalScope::DetailRackPanel
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                let rack_id = self
-                    .detail_voice_rack_id()
-                    .or_else(|| self.selected_voice_rack_id());
-                if let Some(rack_id) = rack_id {
-                    if let Some(patch) = self.voice_patch(rack_id) {
-                        let z_idx = self.active_zone_index(rack_id, patch);
-                        if let Some(zone) = patch.zones.get(z_idx) {
-                            let zone_id = zone.id;
-                            match self.workspace().rack_ui().tab {
-                                RackTab::Zones => {
-                                    return RadialTarget::RackZone { rack_id, zone_id };
-                                }
-                                RackTab::Patchbay => {
-                                    if let Some(cable_id) = self
-                                        .workspace()
-                                        .rack_ui()
-                                        .patchbay_cable_id
-                                        .filter(|&cid| zone.cable(cid).is_some())
-                                    {
-                                        return RadialTarget::RackCable {
-                                            rack_id,
-                                            zone_id,
-                                            cable_id,
-                                        };
-                                    }
-                                    if let Some(module_id) = self
-                                        .focused_patchbay_module_in(zone)
-                                        .or_else(|| zone.modules.first().map(|m| m.id))
-                                    {
-                                        return RadialTarget::RackModule {
-                                            rack_id,
-                                            zone_id,
-                                            module_id,
-                                        };
-                                    }
-                                }
-                                RackTab::Panel => {
-                                    match self.focused_control().and_then(|c| c.channel_object()) {
-                                        Some(EntityRef::Effect(device_id)) => {
-                                            return RadialTarget::Effect {
-                                                rack: RackRef::Rack(rack_id),
-                                                device_id,
-                                            };
-                                        }
-                                        Some(_) => {
-                                            return RadialTarget::MixerRack {
-                                                rack: RackRef::Rack(rack_id),
-                                            };
-                                        }
-                                        None => {}
-                                    }
-                                    if let Some(module_id) = self
-                                        .rack_ui_for(rack_id)
-                                        .focused_module(zone)
-                                        .or_else(|| zone.modules.first().map(|m| m.id))
-                                    {
-                                        return RadialTarget::RackModule {
-                                            rack_id,
-                                            zone_id,
-                                            module_id,
-                                        };
-                                    }
-                                }
-                            }
-                            return RadialTarget::RackZone { rack_id, zone_id };
-                        }
-                    }
-                }
-                RadialTarget::DeckGeneric {
+            | NormalScope::DetailRackZones => self
+                .quick_page_module()
+                .or_else(|| self.focused_rack_item().map(RadialTarget::of_rack_item))
+                .unwrap_or(RadialTarget::DeckGeneric {
                     deck: DeckKind::Rack,
-                }
-            }
+                }),
             NormalScope::Orbit => {
                 if let Some(pid) = self.selected_placement() {
                     if let Some(block) = self.block(pid) {
@@ -381,29 +369,6 @@ impl App {
                 RadialTarget::DeckGeneric {
                     deck: DeckKind::Effect,
                 }
-            }
-            NormalScope::Mixer => {
-                let rack = self.selected_rack();
-                match self.focused_effect() {
-                    Some(device_id) => RadialTarget::Effect { rack, device_id },
-                    None => RadialTarget::MixerRack { rack },
-                }
-            }
-            NormalScope::DetailRackBus => {
-                let rack = self.detail_rack().unwrap_or(self.selected_rack());
-                match self.rack_chain_focus(rack) {
-                    crate::RackChainFocus::Effect(device_id) => {
-                        return RadialTarget::Effect { rack, device_id };
-                    }
-                    crate::RackChainFocus::Modulator(modulator) => {
-                        return RadialTarget::RackModulator { rack, modulator };
-                    }
-                    crate::RackChainFocus::Overview | crate::RackChainFocus::Out => {}
-                }
-                if let Some(device_id) = self.focused_effect() {
-                    return RadialTarget::Effect { rack, device_id };
-                }
-                RadialTarget::MixerRack { rack }
             }
             NormalScope::Sample => {
                 if let Some((rack_id, zone_id, module_id)) = self.focused_sample_target() {

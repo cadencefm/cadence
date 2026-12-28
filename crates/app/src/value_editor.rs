@@ -1095,15 +1095,6 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_rack_rename_module(
-        &mut self,
-        rack: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        self.begin_rename_entity(EntityRef::Module { rack, zone, module })
-    }
-
     pub(crate) fn begin_rack_rename_pin(&mut self, rack: Id, pin_index: usize) -> Result<Outcome> {
         let rack_obj = self.rack(rack).context("Rack missing")?;
         let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
@@ -2886,8 +2877,12 @@ mod tests {
             .is_err());
 
         // Module rename routes through ValueInputTarget::RenameEntity(EntityRef::Module { .. }).
-        app.begin_rack_rename_module(rack_id, zone_id, mod_id)
-            .unwrap();
+        app.begin_rename_entity(EntityRef::Module {
+            rack: rack_id,
+            zone: zone_id,
+            module: mod_id,
+        })
+        .unwrap();
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys([KeyStep::text("LeadOsc"), KeyStep::stroke("Enter")])
             .unwrap();

@@ -1,7 +1,6 @@
 //! Eurorack Modular Rack controller: 3-tab Instrument Deck state (`Panel`, `Patchbay`, `Zones`),
 //! 2D Patchbay navigation, and module/cable/pin workflows.
 use super::*;
-use crate::verbs::ObjectVerb;
 
 use cadence_core::rack::{
     cable_default_amount, compile_zone_graph, format_cable_amount, InPort, ModuleKindTag, PanelPin,
@@ -221,11 +220,6 @@ impl App {
         ))
     }
 
-    /// Currently active Panel pill `(pill_index, Option<module_id>)` for Voice Rack `rack_id`.
-    pub(crate) fn active_panel_pill(&self, rack_id: Id) -> Option<(usize, Option<u16>)> {
-        self.active_panel_pill_for(rack_id, self.rack_ui_for(rack_id))
-    }
-
     /// Select the Panel pill showing `module_id` (switching to `RackTab::Panel`).
     pub(crate) fn focus_rack_module_panel(&mut self, rack_id: Id, module_id: u16) {
         let owners = self.owners();
@@ -285,66 +279,20 @@ impl App {
         }
     }
 
-    pub(crate) fn rename_focused_rack_item(&mut self, rack_id: Id) -> Result<Outcome> {
-        if self.voice_patch(rack_id).is_none() {
-            return self.run_object_command(
-                ObjectVerb::Rename.on(EntityRef::Rack(RackRef::Rack(rack_id))),
-            );
+    /// The pin selected on the Quick page of a Sound Rack's panel.
+    pub(crate) fn selected_quick_pin(&self) -> Option<(Id, usize)> {
+        let rack = self.detail_voice_rack_id()?;
+        let whole = EntityRef::Rack(RackRef::Rack(rack));
+        if !self.deck_focused() || self.focused_rack_item()?.object() != whole {
+            return None;
         }
-        match self.workspace().rack_ui().tab {
-            RackTab::Patchbay => {
-                if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
-                    if let Some(mod_id) = self.focused_patchbay_module_in(&zone) {
-                        return self.begin_rack_rename_module(rack_id, zone.id, mod_id);
-                    }
-                }
-                self.run_object_command(
-                    ObjectVerb::Rename.on(EntityRef::Rack(RackRef::Rack(rack_id))),
-                )
-            }
-            RackTab::Panel => {
-                if self.channel_row_focused() {
-                    return self.run_channel_verb(ObjectVerb::Rename);
-                }
-                if let Some((_, Some(mod_id))) = self.active_panel_pill(rack_id) {
-                    if let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) {
-                        return self.begin_rack_rename_module(rack_id, zone_id, mod_id);
-                    }
-                }
-                if let Some(ctrl) = self.selected_control() {
-                    if ctrl.group == "QUICK" {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            if let Some((r_id, target)) = addr.as_voice() {
-                                if r_id == rack_id {
-                                    if let Some(pin_idx) = self.voice_patch(rack_id).and_then(|p| {
-                                        p.panel_pins.iter().position(|pin| pin.target == target)
-                                    }) {
-                                        return self.begin_rack_rename_pin(rack_id, pin_idx);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                self.run_object_command(
-                    ObjectVerb::Rename.on(EntityRef::Rack(RackRef::Rack(rack_id))),
-                )
-            }
-            RackTab::Zones => {
-                if let Some(ctrl) = self.selected_control() {
-                    if matches!(ctrl.group, "ZONE" | "VOICE") {
-                        return self.begin_zone_field_value_input(
-                            rack_id,
-                            ZoneControl::Name,
-                            String::new(),
-                        );
-                    }
-                }
-                self.run_object_command(
-                    ObjectVerb::Rename.on(EntityRef::Rack(RackRef::Rack(rack_id))),
-                )
-            }
-        }
+        let ControlTarget::Param(address) = self.selected_control()?.target else {
+            return None;
+        };
+        let (_, target) = address.as_voice()?;
+        let pins = &self.voice_patch(rack)?.panel_pins;
+        let pin = pins.iter().position(|pin| pin.target == target)?;
+        Some((rack, pin))
     }
 
     pub(crate) fn rack_patchbay_connect(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
@@ -395,18 +343,6 @@ impl App {
             return Some(self.begin_param_value_input(addr, String::new()));
         }
         Some(self.open_rack_select_cable_picker(rack_id, zone.id, &attached))
-    }
-
-    pub(crate) fn rack_patchbay_delete_focused(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
-        let zone = self.active_rack_zone(rack_id)?.clone();
-        let focused_mod = self.rack_ui_for(rack_id).patchbay_module(&zone);
-        if let Some(cid) = self.rack_ui_for(rack_id).patchbay_cable_id {
-            return Some(self.apply_rack_disconnect_cable(rack_id, zone.id, cid));
-        }
-        let Some(mod_id) = focused_mod else {
-            return Some(Ok(Outcome::default()));
-        };
-        Some(self.apply_rack_remove_module(rack_id, zone.id, mod_id))
     }
 
     pub(crate) fn rack_patchbay_enter(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
@@ -488,7 +424,7 @@ impl App {
     /// Reorder the active Quick Panel pin.
     #[cfg(test)]
     pub(crate) fn reorder_panel_pin(&mut self, rack_id: Id, delta: isize) -> Result<Outcome> {
-        let Some((_, None)) = self.active_panel_pill(rack_id) else {
+        let Some((_, None)) = self.active_panel_pill_for(rack_id, self.rack_ui_for(rack_id)) else {
             return Ok(Outcome::default());
         };
         let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) else {
@@ -557,21 +493,6 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn delete_focused_panel_module(&mut self, rack_id: Id) -> Result<Outcome> {
-        let Some((_, module_opt)) = self.active_panel_pill(rack_id) else {
-            return Ok(Outcome::default());
-        };
-        let Some(module_id) = module_opt else {
-            self.set_status("Select a module to delete it · use the pin menu to unpin a control");
-            return Ok(Outcome::default());
-        };
-        let zone_id = self
-            .active_rack_zone(rack_id)
-            .context("Active zone missing")?
-            .id;
-        self.apply_rack_remove_module(rack_id, zone_id, module_id)
-    }
-
     /// Pin or unpin any Rack/Zone/Module/Cable `ParamRef` on its owning Rack Quick Panel.
     pub(crate) fn rack_toggle_pin_address(&mut self, addr: ParamRef) -> Result<Outcome> {
         let Some((rack_id, target)) = addr.as_voice() else {
@@ -628,14 +549,6 @@ impl App {
                 format!("Cable c{cable}")
             }
         }
-    }
-
-    pub(crate) fn delete_active_rack_zone(&mut self, rack_id: Id) -> Result<Outcome> {
-        let zone_id = self
-            .active_rack_zone(rack_id)
-            .context("Active zone missing")?
-            .id;
-        self.remove_rack_zone(rack_id, zone_id)
     }
 
     pub(crate) fn remove_rack_zone(&mut self, rack: Id, zone: u16) -> Result<Outcome> {

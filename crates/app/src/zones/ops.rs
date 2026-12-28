@@ -409,7 +409,8 @@ impl App {
 
     pub(crate) fn apply_zone_remove(&mut self, rack_opt: Option<Id>) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack_opt)?;
-        self.delete_active_rack_zone(id)
+        let zone = self.active_rack_zone(id).context("Active zone missing")?.id;
+        self.remove_rack_zone(id, zone)
     }
 
     pub(crate) fn apply_zone_set_sample(

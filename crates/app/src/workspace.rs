@@ -6,6 +6,7 @@ use crate::layout::{
     DeckKind, DeckState, Layout, MaterialEditScope, MaterialRackState, ScoreLensState, Target,
     TileId,
 };
+use crate::rack_item::RackItem;
 mod bank;
 pub use bank::BankUiState;
 pub(crate) use bank::{is_bank_material, BankSlot, BankTarget};
@@ -282,11 +283,10 @@ impl App {
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
             Some((DeckKind::Pattern, _)) => self.selected_node().map(EntityRef::Node),
-            Some((DeckKind::Rack, Target::Rack(r))) => Some(EntityRef::Rack(r)),
-            Some((DeckKind::Rack, _)) => Some(EntityRef::Rack(self.selected_rack())),
-            Some((DeckKind::Mixer, _)) => self
-                .mixer_control()
-                .and_then(|control| control.channel_object()),
+            Some((DeckKind::Rack | DeckKind::Mixer, _)) => Some(
+                self.focused_rack_item()
+                    .map_or(EntityRef::Rack(self.selected_rack()), |item| item.object()),
+            ),
             Some((DeckKind::Arrange, _)) => {
                 self.workspace().score_state().addressed(self.project())
             }
@@ -425,10 +425,8 @@ impl App {
                 ctx.entity = hov
                     .tile
                     .and_then(|tile| hit.current_mixer(self, tile))
-                    .and_then(|(rack, slot)| match slot {
-                        Some(slot) => mixer::control(self.project(), rack, slot)?.channel_object(),
-                        None => Some(EntityRef::Rack(rack)),
-                    });
+                    .and_then(|(rack, slot)| RackItem::in_mixer(self.project(), rack, slot))
+                    .map(RackItem::object);
             }
             Some(HoveredEntity::MacroSlot { index, .. }) => {
                 ctx.entity = Some(EntityRef::Macro(index));

@@ -119,7 +119,7 @@ impl App {
         if let (true, Detail::Effect(id)) = (self.deck_focused(), self.detail()) {
             return Some(id);
         }
-        match self.focused_control()?.channel_object()? {
+        match self.focused_rack_item()?.object() {
             EntityRef::Effect(id) => Some(id),
             _ => None,
         }

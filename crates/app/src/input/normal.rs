@@ -485,45 +485,8 @@ impl App {
         if let Some(point) = self.mixer_point() {
             return Some(self.run_verb_at_mixer(&point, ObjectVerb::Switch));
         }
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
-            return Some(self.toggle_effect_bypass(device_id));
-        }
-        if let Some(HoveredEntity::RackModule {
-            rack_id,
-            zone_id,
-            module_id,
-            ..
-        }) = hovered_entity
-        {
-            if let Some((bypassed, bypassable)) = self.voice_patch(rack_id).and_then(|p| {
-                let m = p.zone(zone_id)?.module(module_id)?;
-                Some((m.bypassed, m.kind.tag().is_bypassable()))
-            }) {
-                if bypassable {
-                    return Some(
-                        self.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed),
-                    );
-                }
-                let rack = RackRef::Rack(rack_id);
-                return Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack))));
-            }
-        }
-        if let Some(HoveredEntity::RackZone {
-            rack_id, zone_id, ..
-        }) = hovered_entity
-        {
-            if self
-                .voice_patch(rack_id)
-                .is_some_and(|p| p.zone(zone_id).is_some())
-            {
-                return Some(
-                    self.run_object_command(ObjectVerb::Switch.on(EntityRef::Zone {
-                        rack: rack_id,
-                        zone: zone_id,
-                    })),
-                );
-            }
+        if let Some(item) = self.hovered_rack_item() {
+            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Switch));
         }
         self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
@@ -541,9 +504,11 @@ impl App {
                 };
                 Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(id))))
             }
-            NormalScope::Mixer | NormalScope::DetailRackBus => {
-                Some(self.run_channel_verb(ObjectVerb::Switch))
-            }
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::Switch),
             NormalScope::PatternDerived | NormalScope::GraphComposition => {
                 if let Some(node) = self.selected_node_object() {
                     if matches!(node.body, NodeBody::Apply { .. }) {
@@ -563,48 +528,6 @@ impl App {
                 }
             }
             NormalScope::Macros => self.invert_macro_focused(),
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.workspace().rack_ui().tab == RackTab::Panel
-                        && self.channel_row_focused()
-                    {
-                        return Some(self.run_channel_verb(ObjectVerb::Switch));
-                    }
-                    if self.workspace().rack_ui().tab == RackTab::Zones
-                        || self.workspace().rack_ui().kit_grid
-                    {
-                        if let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) {
-                            return Some(self.run_object_command(ObjectVerb::Switch.on(
-                                EntityRef::Zone {
-                                    rack: rack_id,
-                                    zone: zone_id,
-                                },
-                            )));
-                        }
-                    } else if let Some((zone_id, module_id, bypassed)) =
-                        self.voice_patch(rack_id).and_then(|p| {
-                            let idx = self.active_zone_index(rack_id, p);
-                            let zone = p.zones.get(idx)?;
-                            let mid = self.rack_ui_for(rack_id).focused_module(zone)?;
-                            let m = zone.module(mid)?;
-                            m.kind
-                                .tag()
-                                .is_bypassable()
-                                .then_some((zone.id, mid, m.bypassed))
-                        })
-                    {
-                        return Some(
-                            self.apply_rack_set_module_bypass(
-                                rack_id, zone_id, module_id, !bypassed,
-                            ),
-                        );
-                    }
-                }
-                let rack = self.active_track_rack()?;
-                Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack))))
-            }
             _ => {
                 let rack = self.active_track_rack()?;
                 Some(self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack))))
@@ -616,28 +539,8 @@ impl App {
         if let Some(point) = self.mixer_point() {
             return Some(self.run_verb_at_mixer(&point, ObjectVerb::Solo));
         }
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
-        if let Some(HoveredEntity::RackZone {
-            rack_id, zone_id, ..
-        }) = hovered_entity
-        {
-            if self
-                .voice_patch(rack_id)
-                .is_some_and(|p| p.zone(zone_id).is_some())
-            {
-                return Some(
-                    self.run_object_command(ObjectVerb::Solo.on(EntityRef::Zone {
-                        rack: rack_id,
-                        zone: zone_id,
-                    })),
-                );
-            }
-        }
-        if let Some(HoveredEntity::RackModule { rack_id, .. }) = hovered_entity {
-            if self.rack(rack_id).is_some() {
-                let rack = RackRef::Rack(rack_id);
-                return Some(self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack))));
-            }
+        if let Some(item) = self.hovered_rack_item() {
+            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Solo));
         }
         self.sync_hovered_selection_for_action()?;
         let scope = self.normal_scope();
@@ -649,32 +552,11 @@ impl App {
                 let lane = self.addressed_lane_to("solo")?;
                 Some(self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane))))
             }
-            NormalScope::Mixer | NormalScope::DetailRackBus => {
-                Some(self.run_channel_verb(ObjectVerb::Solo))
-            }
-            NormalScope::DetailRackPanel
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.workspace().rack_ui().tab == RackTab::Zones
-                        || self.workspace().rack_ui().kit_grid
-                    {
-                        if let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) {
-                            return Some(self.run_object_command(ObjectVerb::Solo.on(
-                                EntityRef::Zone {
-                                    rack: rack_id,
-                                    zone: zone_id,
-                                },
-                            )));
-                        }
-                    }
-                }
-                let rack = self.active_track_rack()?;
-                if rack == RackRef::Master {
-                    return None;
-                }
-                Some(self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack))))
-            }
+            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::Solo),
             _ => {
                 let rack = self.active_track_rack()?;
                 if rack == RackRef::Master {
@@ -788,24 +670,10 @@ impl App {
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
         self.sync_hovered_selection_for_action()?;
+        if let Some(item) = self.hovered_rack_item() {
+            return Some(self.run_verb_on_rack_item(item, ObjectVerb::Rename));
+        }
         let hovered = match self.hovered_context().and_then(|h| h.entity) {
-            Some(HoveredEntity::RackZone {
-                rack_id, zone_id, ..
-            }) => Some(EntityRef::Zone {
-                rack: rack_id,
-                zone: zone_id,
-            }),
-            Some(HoveredEntity::RackModule {
-                rack_id,
-                zone_id,
-                module_id,
-                ..
-            }) => Some(EntityRef::Module {
-                rack: rack_id,
-                zone: zone_id,
-                module: module_id,
-            }),
-            Some(HoveredEntity::Effect { device_id, .. }) => Some(EntityRef::Effect(device_id)),
             Some(HoveredEntity::MacroSlot { index, .. }) => Some(EntityRef::Macro(index)),
             Some(HoveredEntity::PatternSource { node_id }) => Some(EntityRef::Node(node_id)),
             Some(HoveredEntity::BankMaterial { index }) => self
@@ -819,20 +687,22 @@ impl App {
         }
         let scope = self.normal_scope();
         match scope {
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                let id = self.detail_voice_rack_id()?;
-                Some(self.rename_focused_rack_item(id))
-            }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 let Detail::Effect(id) = self.detail() else {
                     return None;
                 };
                 Some(self.run_object_command(ObjectVerb::Rename.on(EntityRef::Effect(id))))
             }
-            NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
-            NormalScope::Mixer => Some(self.run_channel_verb(ObjectVerb::Rename)),
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                if let Some((rack, pin)) = self.selected_quick_pin() {
+                    return Some(self.begin_rack_rename_pin(rack, pin));
+                }
+                self.run_rack_verb(ObjectVerb::Rename)
+            }
             NormalScope::Macros => {
                 let slot = self.macro_ui().slot();
                 Some(self.run_object_command(ObjectVerb::Rename.on(EntityRef::Macro(slot))))
@@ -1016,9 +886,7 @@ impl App {
             | NormalScope::DetailRackBus
             | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                Some(self.run_channel_verb(ObjectVerb::DeleteContainer))
-            }
+            | NormalScope::DetailRackZones => self.run_rack_verb(ObjectVerb::DeleteContainer),
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 let Detail::Effect(id) = self.detail() else {
                     return None;
@@ -1057,7 +925,7 @@ impl App {
                 Some(self.open_rack_add_zone_picker(id))
             }
             NormalScope::Mixer | NormalScope::DetailRackBus => {
-                let rack = self.focused_channel();
+                let rack = self.focused_rack_item()?.rack();
                 Some(self.open_mixer_add_picker(rack))
             }
             NormalScope::Bank if !self.bank_target_is_material() => Some(self.bank_parts_add()),
@@ -1118,11 +986,6 @@ impl App {
             }
             _ => Some(self.open_current()),
         }
-    }
-
-    pub(crate) fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
-        let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
-        self.apply_set_effect_bypass(device, bypassed)
     }
 
     pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
@@ -1186,17 +1049,6 @@ impl App {
         }
     }
 
-    fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
-        if let Some(rack) = self.detail_rack() {
-            if let RackChainFocus::Modulator(modulator) = self.rack_chain_focus(rack) {
-                return self.run_object_command(
-                    ObjectVerb::Rename.on(EntityRef::RackMod { rack, modulator }),
-                );
-            }
-        }
-        self.run_channel_verb(ObjectVerb::Rename)
-    }
-
     pub(crate) fn execute_delete_or_unlink(
         &mut self,
         scope: NormalScope,
@@ -1226,26 +1078,18 @@ impl App {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.delete_sample_slice_at_cursor(inst, zone, module))
             }
-            NormalScope::DetailRackPanel => {
-                if let Some(result) = self.unlink_focused_control_link() {
-                    return Some(result);
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackZones
+            | NormalScope::DetailRackBus => {
+                if self.hovered_rack_item().is_none() {
+                    if let Some(result) = self.unlink_focused_control_link() {
+                        return Some(result);
+                    }
                 }
-                if self.channel_row_focused() {
-                    return Some(self.run_channel_verb(ObjectVerb::Delete));
-                }
-                let id = self.detail_voice_rack_id()?;
-                Some(self.delete_focused_panel_module(id))
+                self.run_rack_verb(ObjectVerb::Delete)
             }
-            NormalScope::DetailRackPatchbay => {
-                let id = self.detail_voice_rack_id()?;
-                self.rack_patchbay_delete_focused(id)
-            }
-            NormalScope::DetailRackZones => {
-                if let Some(result) = self.unlink_focused_control_link() {
-                    return Some(result);
-                }
-                let id = self.detail_voice_rack_id()?;
-                Some(self.delete_active_rack_zone(id))
+            NormalScope::Mixer | NormalScope::DetailRackPatchbay => {
+                self.run_rack_verb(ObjectVerb::Delete)
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 if let Some(result) = self.unlink_focused_control_link() {
@@ -1256,13 +1100,6 @@ impl App {
                 );
                 Some(Ok(Outcome::default()))
             }
-            NormalScope::DetailRackBus => {
-                if let Some(result) = self.unlink_focused_control_link() {
-                    return Some(result);
-                }
-                Some(self.run_channel_verb(ObjectVerb::Delete))
-            }
-            NormalScope::Mixer => Some(self.run_channel_verb(ObjectVerb::Delete)),
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
                 if self.arrange_selection().has_placements() {
                     return Some(self.delete_arrange_multi_selection());

@@ -156,6 +156,11 @@ impl App {
         }
     }
 
+    fn toggle_effect_bypass(&mut self, device: Id) -> Result<Outcome> {
+        let bypassed = !self.effect(device).context("Effect missing")?.1.bypassed;
+        self.apply_set_effect_bypass(device, bypassed)
+    }
+
     fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),

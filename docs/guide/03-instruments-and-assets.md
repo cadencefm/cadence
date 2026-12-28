@@ -62,6 +62,8 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 
 With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
 
+To hear what one part adds to the sound, point at it or select it in any tab and press `W`. A module or insert is bypassed and a zone is muted. **Out** has no bypass, so `W` there mutes the whole rack. `X` removes that part, whether it is a module, cable, zone, insert, send or duck. Undo brings it back.
+
 A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
 
 ## Preview a preset before creating a rack

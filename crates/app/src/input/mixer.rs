@@ -1,16 +1,16 @@
 //! A quick Mixer gesture may address a different tile without navigating to it.
 use super::*;
-use crate::channel::ChannelRow;
 use crate::commands::NormalVerb;
 use crate::layout::TileId;
 use crate::pointer::HoveredEntity;
+use crate::rack_item::RackItem;
 use crate::verbs::ObjectVerb;
 
 /// The Mixer tile under the pointer and the strip row there, if any. A header or empty
 /// space still consumes the key. Only the absence of a point lets the focused lens answer.
 pub(super) struct MixerPoint {
     pub tile: Option<TileId>,
-    row: Option<ChannelRow>,
+    row: Option<RackItem>,
 }
 
 impl App {
@@ -29,7 +29,7 @@ impl App {
             (Some(id), Some(HoveredEntity::Lens(hit))) => hit.current_mixer(self, id),
             _ => None,
         };
-        let row = hit.and_then(|(rack, slot)| ChannelRow::in_mixer(self.project(), rack, slot));
+        let row = hit.and_then(|(rack, slot)| RackItem::in_mixer(self.project(), rack, slot));
         Some(MixerPoint { tile, row })
     }
 
@@ -38,8 +38,8 @@ impl App {
         point: &MixerPoint,
         verb: ObjectVerb,
     ) -> Result<Outcome> {
-        match &point.row {
-            Some(row) => self.run_verb_on_channel_row(row, verb),
+        match point.row {
+            Some(row) => self.run_verb_on_rack_item(row, verb),
             None => {
                 self.set_status("Point at a strip to mute or solo it");
                 Ok(Outcome::default())
@@ -54,7 +54,7 @@ impl App {
             return None;
         }
         let keys = self.binding_hints();
-        let Some(row) = &point.row else {
+        let Some(row) = point.row else {
             return keys
                 .key(NormalVerb::FitFrameZoom)
                 .map(|key| format!("{key} fit Mixer"));
