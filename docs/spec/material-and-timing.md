@@ -50,7 +50,7 @@ Every audio/CV signal strip in a project is a **`Rack`** terminating in a **mand
 - **Curated Quick Pins (`panel_pins: Vec<PanelPin>`, `0..=16`):** Performance-surface shortcuts into any zone, module, cable, or strip parameter of the Rack.
 
 ### 1.2 Universal `EntityRef` & `ParamRef` / `ParamSpec`
-- **One `EntityRef`:** Closed enum identifying any addressable object (`Song`, `Section`, `Instance`, `Node`, `Lane`, `Placement`, `Rack`, `Zone`, `Module`, `Cable`, `Pin`, `Send`, `Duck`, `Macro`) so structural verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) share one implementation.
+- **One `EntityRef`:** Closed enum identifying any addressable object (`Song`, `Section`, `Instance`, `Node`, `Lane`, `Placement`, `Rack`, `Zone`, `Module`, `Cable`, `Pin`, `Effect`, `Send`, `Duck`, `Modulation`, `RackMod`, `RackModLink`, `Macro`) so structural verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) share one implementation.
 - **One `ParamRef` + `ParamSpec` contract:** Every controllable parameter across Racks, Zones, voice Modules, Cables, Out strips, Sends, Effects, Rack Modulators and their Links, Nodes, Lanes, Placements, Song, Sections, and Macros exposes one authoritative `ParamSpec` describing bounds, law/taper, unit, default, parse, format, normalize/denormalize, nudge, reset, and capability class:
   - **`AddressClass::Sound`:** Automatable Rack, Zone, Module, Cable, Out strip, Send, Effect, Rack Modulator, modulation link and sound-only Macro parameters (heard immediately via fast sound-only updates).
   - **`AddressClass::Score`:** `Node`, `Lane`, `Placement`, `Song`, `Section`, and score-bound Macros (recompiles score window and lands on edit boundary).
@@ -177,7 +177,7 @@ A bar selection identifies a transport interval. Use the recorded meter and time
 Both full song compilation and sliding-ring live compilation emit one flat, zero-allocation-friendly `ScoreWindow`:
 
 - **`time_signature`, `bpm`, and optional `step_bpm`:** Effective per-step tempo map aligned to step ranges (omitted when tempo is uniform so sound-only tempo updates apply instantaneously).
-- **`racks` (`CompiledRack` array):** Each Rack carries its compiled voice-zone DAGs (Kahn topological order with deterministic `z-1` feedback flags, `lifetime_envs`, `env_gated_vcas`, and `post_gate_tail_slots` covering every tail-holding module including `Filter`, `Drive`, `LoFi`, `Resonator`, and `Out`), compiled rack-level processor/modulator graph, `OutStrip` parameters, sends, ducks, and topological routing order with differential PDC delays.
+- **`racks` (`ScoreRack` array):** Each Rack carries its compiled voice-zone DAGs (Kahn topological order with deterministic `z-1` feedback flags, `lifetime_envs`, `env_gated_vcas`, and `post_gate_tail_slots` covering every tail-holding module including `Filter`, `Drive`, `LoFi`, `Resonator`, and `Out`), compiled rack-level processor/modulator graph, `OutStrip` parameters, sends, ducks, and topological routing order with differential PDC delays.
 - **`events` + `step_ranges` + `locks`:** Flattened hits sorted by `(step_slot, offset, rack_idx, lane_order)` for O(1) RT lookup, carrying `lane_id` (for ducks), fractional `offset`, resolved MIDI/velocity/gate, inline chord tones, and per-note parameter lock slices.
 - **`mod_lanes` & `provenance`:** Sparse normalized automation lanes obeying the **Value Rule** (unmodulated parameters emit no lane and read native values directly), plus event provenance for inspection.
 
