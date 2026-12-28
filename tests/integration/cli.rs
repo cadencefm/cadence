@@ -2,9 +2,10 @@ use crate::common;
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
 use cadence_core::mixer::LiveFlags;
+use cadence_core::store::SessionDir;
 use cadence_core::take::{Take, TakeChange};
 use cadence_engine::audio::{render_schedule_pcm, RenderReport};
-use cadence_formats::project::{load_document, load_project, save_document};
+use cadence_formats::project::{load_document, load_project, save_document, SessionRecovery};
 use cadence_formats::take::load_take;
 use serde_json::{json, Value};
 use std::{
@@ -80,8 +81,13 @@ fn assert_success(output: &Output) {
 }
 
 fn stdio(directory: &Path, input: Vec<u8>) -> Output {
+    stdio_with(directory, &[], input)
+}
+
+fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
     let mut child = cadence(directory)
         .args(["--stdio", "--silent"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -144,6 +150,45 @@ fn unsupported_project_is_rejected_before_replacing_the_session() {
         assert_eq!(rows[1][key], rows[3][key], "{key}");
     }
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn recovery_notice_holds_until_recovered_work_is_saved() {
+    let dir = tempdir().unwrap();
+    let song = dir.path().join("song.json");
+    let mut project = exported_demo();
+    save(&project, &song);
+    project.bpm = cadence_core::domain::Bpm::new(151.0).unwrap();
+    let session = SessionDir::at(dir.path().join("session"));
+    SessionRecovery::start(&session, &project, &LiveFlags::default()).unwrap();
+
+    let launch = |extra: &[&str], actions: &[Value]| -> Value {
+        let mut args = vec!["--project", "song.json", "--session-dir", "session"];
+        args.extend(extra);
+        let input = actions
+            .iter()
+            .chain([&json!({"op":"get_state"})])
+            .flat_map(|action| format!("{}\n", json!({"action":action})).into_bytes())
+            .collect();
+        let output = stdio_with(dir.path(), &args, input);
+        assert_success(&output);
+        responses(&output).pop().unwrap()
+    };
+    let offers_recovery = |state: &Value| state["status"].as_str().unwrap().contains("--recover");
+
+    let state = launch(&[], &[]);
+    assert!(offers_recovery(&state), "{}", state["status"]);
+    assert_eq!(state["dirty"], false);
+
+    let state = launch(&["--recover"], &[]);
+    assert_eq!(state["project"]["bpm"], 151.0);
+    assert_eq!(state["dirty"], true);
+    assert!(offers_recovery(&launch(&[], &[])));
+
+    launch(&["--recover"], &[json!({"op":"save","path":song})]);
+    assert_eq!(load_project(&song).unwrap().bpm.as_f64(), 151.0);
+    let state = launch(&[], &[]);
+    assert!(!offers_recovery(&state), "{}", state["status"]);
 }
 
 #[test]

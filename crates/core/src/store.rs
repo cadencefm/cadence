@@ -329,7 +329,7 @@ fn sync_directory(dir: &Path) {
 fn sync_directory(_dir: &Path) {}
 
 /// Per-project session state directory holding an exclusive instance lock,
-/// crash-recovery autosave (`recovery.json`), and auto-recorded session takes.
+/// crash-recovery snapshots, and auto-recorded session takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionDir {
     root: PathBuf,
@@ -414,10 +414,6 @@ impl SessionDir {
 
     pub fn lock_path(&self) -> PathBuf {
         self.root.join("lock")
-    }
-
-    pub fn recovery_path(&self) -> PathBuf {
-        self.root.join("recovery.json")
     }
 
     pub fn takes_dir(&self) -> PathBuf {
@@ -521,12 +517,38 @@ impl SessionDir {
         bail!("Could not acquire session lock at {}", lock_path.display())
     }
 
-    pub fn has_recovery(&self) -> bool {
-        self.recovery_path().is_file()
+    /// The snapshot of the most recent interrupted session, if any remain.
+    pub fn latest_recovery_path(&self) -> Result<Option<PathBuf>> {
+        Ok(self.latest_recovery()?.map(|(_, path)| path))
     }
 
-    pub fn clear_recovery(&self) {
-        let _ = fs::remove_file(self.recovery_path());
+    /// An unused snapshot path that orders after every snapshot already here:
+    /// `recovery.json`, then `recovery-2.json`, `recovery-3.json` and so on.
+    pub fn next_recovery_path(&self) -> Result<PathBuf> {
+        let number = match self.latest_recovery()? {
+            None => return Ok(self.root.join("recovery.json")),
+            Some((latest, _)) => latest
+                .checked_add(1)
+                .context("Recovery snapshot numbers exhausted")?,
+        };
+        Ok(self.root.join(format!("recovery-{number}.json")))
+    }
+
+    fn latest_recovery(&self) -> Result<Option<(u32, PathBuf)>> {
+        let reading = || format!("Reading session directory {}", self.root.display());
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).with_context(reading),
+        };
+        let mut latest = None;
+        for entry in entries {
+            let entry = entry.with_context(reading)?;
+            if let Some(number) = recovery_number(&entry.file_name().to_string_lossy()) {
+                latest = latest.max(Some((number, entry.path())));
+            }
+        }
+        Ok(latest)
     }
 
     /// Allocate a unique path for a new auto-recorded session take.
@@ -624,6 +646,14 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+fn recovery_number(file_name: &str) -> Option<u32> {
+    let suffix = file_name.strip_prefix("recovery")?.strip_suffix(".json")?;
+    if suffix.is_empty() {
+        return Some(1);
+    }
+    suffix.strip_prefix('-')?.parse().ok()
+}
+
 fn read_lock_pid(path: &Path) -> Option<u32> {
     let bytes = read_bounded(path, 64).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
@@ -677,20 +707,36 @@ mod tests {
     }
 
     #[test]
-    fn session_dir_recovery_presence_and_prune_keeps_newest_takes() {
+    fn recovery_paths_never_reuse_a_snapshot_and_order_numerically() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
-        fs::create_dir_all(session.root()).unwrap();
+        assert_eq!(session.latest_recovery_path().unwrap(), None);
 
-        assert!(!session.has_recovery());
-        write_atomic(&session.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-            buf.extend_from_slice(b"{}\n");
-            Ok(())
-        })
-        .unwrap();
-        assert!(session.has_recovery());
-        session.clear_recovery();
-        assert!(!session.has_recovery());
+        for number in 1..=11 {
+            let path = session.next_recovery_path().unwrap();
+            assert!(!path.exists());
+            write_atomic(&path, MAX_RECOVERY_BYTES, |buf| {
+                buf.extend_from_slice(b"{}\n");
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(session.latest_recovery_path().unwrap(), Some(path));
+            assert_eq!(fs::read_dir(session.root()).unwrap().count(), number);
+        }
+
+        // Removing an older snapshot leaves the order of the others intact.
+        fs::remove_file(session.root().join("recovery.json")).unwrap();
+        fs::write(session.root().join("recovery-notes.json"), "{}").unwrap();
+        assert_eq!(
+            session.next_recovery_path().unwrap(),
+            session.root().join("recovery-12.json")
+        );
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionDir::at(dir.path().join("session"));
 
         // Create 25 takes and prune down to 20.
         let mut paths = Vec::new();

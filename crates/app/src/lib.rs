@@ -312,7 +312,7 @@ pub struct Outcome {
     pub inspection: Option<InspectionReport>,
     pub quit: bool,
     /// True when the user explicitly confirmed `"Discard & Quit"`, instructing the host
-    /// to clear any crash-recovery autosave snapshot before exiting.
+    /// to end the running session's crash-recovery snapshot before exiting.
     pub discard_recovery: bool,
     /// Outgoing semantic MIDI feedback packets (OLED display, RGB pad/transport LEDs, CC echo).
     pub midi_feedback: Vec<cadence_core::midi_map::MidiFeedback>,

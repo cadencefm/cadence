@@ -33,7 +33,7 @@ Useful options when starting a session include the following.
 | `--sample-roots-only` | Limit browsing to explicitly supplied sample roots. Project-relative samples still resolve. |
 | `--list-midi` | List ports and exit. Use `--midi-in NAME` and `--midi-out NAME` to select ports by name at launch. See [MIDI setup](06-devices-audio-and-midi.md#connect-a-midi-controller). |
 | `--session-dir DIR` | Choose a session directory for locks, recovery data, takes and the default control socket |
-| `--recover` | Restore the session recovery snapshot. Inspect the result and save it to the desired location. |
+| `--recover` | Bring back the unsaved work from the last interrupted session. Listen, then save to keep it, or quit and choose **Discard & Quit** to let it go. If an earlier interrupted session also left unsaved work, launch with `--recover` again to bring that back next. **Save As** keeps it beside the version you already saved. |
 
 ## Render audio
 

@@ -9,7 +9,7 @@ use cadence_core::store::{
     read_bounded, write_atomic, SessionDir, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
 };
 use serde::{de::DeserializeOwned, Deserialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Read only the identity first. Unknown fields are skipped here so the field
 /// order of an incompatible file cannot mask its version. The full DTO is strict.
@@ -97,25 +97,49 @@ pub fn save_document(path: &Path, project: &Project, flags: &LiveFlags) -> Resul
     })
 }
 
-/// Atomically write a crash-recovery snapshot inside `session` without touching the user's saved project.
-pub fn write_session_recovery(
-    session: &SessionDir,
-    project: &Project,
-    flags: &LiveFlags,
-) -> Result<()> {
-    project.validate()?;
-    write_atomic(&session.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-        write_document_json(&mut *buf, project, flags)
-    })
+/// A crash-recovery snapshot that belongs to the running session, which either
+/// started it or restored it.
+///
+/// Rewriting and removing a snapshot both need this handle. A snapshot left by an
+/// interrupted session gets one only through [`SessionRecovery::restore`], so
+/// autosaving, saving or discarding other work cannot reach it.
+#[derive(Debug)]
+pub struct SessionRecovery {
+    path: PathBuf,
 }
 
-/// Load and validate a crash-recovery snapshot from `session` if one exists.
-pub fn load_session_recovery(session: &SessionDir) -> Result<Option<(Project, LiveFlags)>> {
-    let path = session.recovery_path();
-    if !path.is_file() {
-        return Ok(None);
+impl SessionRecovery {
+    /// Save unsaved work beside any snapshots already in `session`.
+    pub fn start(session: &SessionDir, project: &Project, flags: &LiveFlags) -> Result<Self> {
+        let recovery = Self {
+            path: session.next_recovery_path()?,
+        };
+        recovery.update(project, flags)?;
+        Ok(recovery)
     }
-    let bytes = read_bounded(&path, MAX_RECOVERY_BYTES)?;
-    let (project, flags) = parse_document_json(&bytes).context("Invalid recovery snapshot")?;
-    Ok(Some((project, flags)))
+
+    /// Read the newest snapshot in `session` and take it over. A snapshot that
+    /// cannot be read stays where it is.
+    pub fn restore(session: &SessionDir) -> Result<Option<(Self, Project, LiveFlags)>> {
+        let Some(path) = session.latest_recovery_path()? else {
+            return Ok(None);
+        };
+        let (project, flags) = read_bounded(&path, MAX_RECOVERY_BYTES)
+            .and_then(|bytes| parse_document_json(&bytes))
+            .with_context(|| format!("Cannot restore recovery snapshot {}", path.display()))?;
+        Ok(Some((Self { path }, project, flags)))
+    }
+
+    /// Atomically replace this snapshot without touching the user's saved project.
+    pub fn update(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
+        project.validate()?;
+        write_atomic(&self.path, MAX_RECOVERY_BYTES, |buf| {
+            write_document_json(&mut *buf, project, flags)
+        })
+    }
+
+    /// Delete this snapshot once its work is saved or discarded.
+    pub fn remove(self) {
+        let _ = std::fs::remove_file(self.path);
+    }
 }
