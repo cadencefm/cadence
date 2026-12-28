@@ -1,4 +1,5 @@
 //! Sound Rack tile transitions and port selection.
+use super::graph::GraphView;
 use super::{GraphPage, GraphViewport, GraphZoom, Workspace};
 use crate::layout::{DeckKind, Target, TileId};
 use crate::rack::patchbay_columns;
@@ -108,11 +109,15 @@ impl RackUiState {
     }
 
     fn reveal_module(&mut self, zone: &RackZone, module: u16) -> bool {
+        self.move_to_module(zone, module, GraphView::Centered)
+    }
+
+    fn move_to_module(&mut self, zone: &RackZone, module: u16, view: GraphView) -> bool {
         let columns = patchbay_columns(zone);
         let Some((col, row)) = GraphPage::locate(&columns, module) else {
             return false;
         };
-        self.patchbay.reveal(col, row);
+        self.patchbay.go_to((col, row), view);
         self.patchbay_cable_id = None;
         true
     }
@@ -120,7 +125,7 @@ impl RackUiState {
     fn repair_patchbay(&mut self, zone: &RackZone) -> Option<u16> {
         let columns = patchbay_columns(zone);
         let (col, row) = self.patchbay_position(&columns);
-        self.patchbay.reveal(col, row);
+        self.patchbay.go_to((col, row), GraphView::Centered);
         self.patchbay_cable_id = self
             .patchbay_cable_id
             .filter(|&id| zone.cable(id).is_some());
@@ -462,6 +467,27 @@ impl Workspace {
         zone_id: u16,
         module: u16,
     ) -> bool {
+        self.move_to_patchbay_module(project, rack, (zone_id, module), GraphView::Centered)
+    }
+
+    /// Choose the module under the pointer, without moving the view.
+    pub(crate) fn point_at_patchbay_module(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        zone_id: u16,
+        module: u16,
+    ) -> bool {
+        self.move_to_patchbay_module(project, rack, (zone_id, module), GraphView::Still)
+    }
+
+    fn move_to_patchbay_module(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        (zone_id, module): (u16, u16),
+        view: GraphView,
+    ) -> bool {
         let Some(patch) = project.voice_patch(rack) else {
             return false;
         };
@@ -472,7 +498,7 @@ impl Workspace {
         else {
             return false;
         };
-        self.addressed_rack(rack).reveal_module(zone, module)
+        self.addressed_rack(rack).move_to_module(zone, module, view)
     }
 
     pub(crate) fn reveal_added_module(
@@ -500,7 +526,7 @@ impl Workspace {
         let ui = self.addressed_rack(rack);
         let zone = patch.zones.get(patch.clamp_zone_index(ui.zone_cursor))?;
         let module = *patchbay_columns(zone).get(col)?.get(row)?;
-        ui.patchbay.reveal(col, row);
+        ui.patchbay.go_to((col, row), GraphView::Still);
         ui.patchbay_cable_id = None;
         Some(module)
     }
@@ -515,14 +541,12 @@ impl Workspace {
         };
         let cols = patchbay_columns(zone);
         let (col, _) = ui.patchbay_position(&cols);
-        ui.patchbay.reveal(
-            col,
-            if end {
-                cols[col].len().saturating_sub(1)
-            } else {
-                0
-            },
-        );
+        let row = if end {
+            cols[col].len().saturating_sub(1)
+        } else {
+            0
+        };
+        ui.patchbay.go_to((col, row), GraphView::Centered);
         ui.patchbay_cable_id = None;
     }
 

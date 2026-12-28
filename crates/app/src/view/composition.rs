@@ -933,7 +933,11 @@ impl App {
             .collect();
 
         CompositionDeckView {
-            viewport: page.viewport(),
+            viewport: if follow_selection {
+                page.viewport_following((selected_col, selected_row))
+            } else {
+                page.viewport_showing((selected_col, selected_row))
+            },
             columns,
             edges,
             selected_col,

@@ -1,7 +1,8 @@
 //! A direct key acts on the object under the pointer, or on the selection when the pointer
 //! is over a place that is not an object.
 use super::*;
-use cadence_app::pointer::ScoreOp;
+use cadence_app::pointer::{ScoreOp, WorkspaceOp};
+use cadence_core::material::TransformOp;
 use cadence_core::mixer::{RackModKindTag, RackModTarget};
 
 fn point(app: &mut App, pointer: &mut PointerController, target: HitTarget) {
@@ -286,4 +287,291 @@ fn over_empty_mixer_space_a_key_acts_on_the_selected_row() {
     point(&mut app, &mut pointer, header);
     app.press_keys(["x"]).unwrap();
     assert!(!has_insert(&app, DRIVE) || !has_insert(&app, DELAY));
+}
+
+/// A graph with more stages than a column can show, showing one from the middle. It either
+/// has focus or follows the stage chosen in the Score's tile.
+fn crowded_graph(mode: GraphMode, focused: bool) -> App {
+    let mut project = Project::demo();
+    let bypassable = |node: &&Node| node.body.can_bypass();
+    let stage = project.nodes.iter().find(bypassable).unwrap().clone();
+    let first = project.nodes.iter().map(|node| node.id).max().unwrap() + 1;
+    project.nodes.extend((first..first + 60).map(|id| Node {
+        id,
+        name: Some(format!("Stage {id}")),
+        ..stage.clone()
+    }));
+    let mut app = App::new_in_memory(project, "crowded.json".into()).unwrap();
+    app.apply(Action::SelectNode { node: first + 45 }).unwrap();
+    // Song Map opens on the selected stage.
+    app.press_keys(["z", "d", "4"]).unwrap();
+    app.set_graph_mode(mode);
+    if !focused {
+        app.press_keys(["2"]).unwrap();
+        app.apply(Action::SelectNode { node: first + 30 }).unwrap();
+    }
+    app
+}
+
+/// Every card and cable of the graph with a spot the pointer can reach, and that spot.
+fn reachable(app: &App) -> Vec<(HitTarget, [f32; 2])> {
+    let (_, dl) = render_frame(app);
+    let hits = dl.hits();
+    let mut found = Vec::<(HitTarget, [f32; 2])>::new();
+    for entry in hits.entries() {
+        let [x, y] = entry.shape.anchor_point();
+        let on_graph = matches!(
+            entry.target,
+            HitTarget::Graph(
+                GraphHit::SignalNode { .. } | GraphHit::CompNode { .. } | GraphHit::SignalCable(_)
+            )
+        );
+        if on_graph
+            && hits.hit_test(x, y).map(|top| top.target) == Some(entry.target)
+            && found.iter().all(|(known, _)| *known != entry.target)
+        {
+            found.push((entry.target, [x, y]));
+        }
+    }
+    found
+}
+
+/// Every card the graph draws, and where.
+fn card_places(app: &App) -> Vec<(HitTarget, [f32; 2])> {
+    let (_, dl) = render_frame(app);
+    let drawn = dl.hits().entries().iter();
+    drawn
+        .filter(|entry| {
+            matches!(
+                entry.target,
+                HitTarget::Graph(GraphHit::SignalNode { .. } | GraphHit::CompNode { .. })
+            )
+        })
+        .map(|entry| (entry.target, entry.bounds.center()))
+        .collect()
+}
+
+/// What is now drawn at `at`.
+fn under(app: &App, [x, y]: [f32; 2]) -> Option<HitTarget> {
+    let (_, dl) = render_frame(app);
+    dl.hits().hit_test(x, y).map(|entry| entry.target)
+}
+
+/// The card the graph draws as chosen.
+fn graph_cursor(app: &App) -> HitTarget {
+    let (frame, _) = render_frame(app);
+    let mut views = frame.decks.iter().map(|slot| &slot.view);
+    let cursor = views.find_map(|view| match view {
+        DeckView::Graph(graph) => Some(GraphHit::SignalNode {
+            col: graph.selected_col,
+            row: graph.selected_row,
+        }),
+        DeckView::Composition(graph) => Some(GraphHit::CompNode {
+            col: graph.selected_col,
+            row: graph.selected_row,
+        }),
+        _ => None,
+    });
+    HitTarget::Graph(cursor.unwrap())
+}
+
+fn shows_its_cursor(app: &App) -> bool {
+    let cursor = graph_cursor(app);
+    reachable(app).iter().any(|(card, _)| *card == cursor)
+}
+
+const GRAPHS: [(GraphMode, bool); 4] = [
+    (GraphMode::Signal, true),
+    (GraphMode::Signal, false),
+    (GraphMode::Composition, true),
+    (GraphMode::Composition, false),
+];
+
+#[test]
+fn a_click_in_a_graph_leaves_every_card_where_it_was() {
+    for (mode, focused) in GRAPHS {
+        let still = crowded_graph(mode, focused);
+        let cards = card_places(&still);
+        assert!(cards.len() > 10, "{mode:?}: {cards:?}");
+        for (hit, _) in reachable(&still) {
+            let mut app = crowded_graph(mode, focused);
+            click(&mut app, &mut PointerController::new(), hit);
+            assert_eq!(card_places(&app), cards, "{hit:?}, focused {focused}");
+        }
+    }
+}
+
+#[test]
+fn w_twice_over_a_graph_card_restores_it() {
+    for (mode, focused) in GRAPHS {
+        let mut bypassed = 0;
+        for (card, at) in reachable(&crowded_graph(mode, focused)) {
+            let mut app = crowded_graph(mode, focused);
+            let mut pointer = PointerController::new();
+            let song = app.project().clone();
+            point(&mut app, &mut pointer, card);
+            if app.press_keys(["w"]).is_err() || *app.project() == song {
+                continue;
+            }
+            bypassed += 1;
+            let again = under(&app, at).unwrap();
+            point(&mut app, &mut pointer, again);
+            app.press_keys(["w"]).unwrap();
+            assert_eq!(*app.project(), song, "{mode:?} {card:?}: {}", app.status());
+        }
+        assert!(bypassed > 5, "{mode:?}: {bypassed} stages");
+    }
+}
+
+#[test]
+fn a_graph_shows_its_selection_after_a_zoom_or_a_choice_made_elsewhere() {
+    for (mode, focused) in GRAPHS {
+        for (card, _) in reachable(&crowded_graph(mode, focused)) {
+            let mut app = crowded_graph(mode, focused);
+            click(&mut app, &mut PointerController::new(), card);
+            if matches!(card, HitTarget::Graph(GraphHit::SignalCable(_))) {
+                continue;
+            }
+            for _ in 0..4 {
+                app.zoom_deck_horizontal(DeckKind::Graph, 1.25);
+                app.zoom_deck_vertical(DeckKind::Graph, 1.25);
+                assert!(shows_its_cursor(&app), "{mode:?} {card:?} zoomed in");
+            }
+
+            let mut app = crowded_graph(mode, focused);
+            click(&mut app, &mut PointerController::new(), card);
+            app.press_keys(["2"]).unwrap();
+            let node = app.project().nodes.last().unwrap().id;
+            app.apply(Action::SelectNode { node }).unwrap();
+            assert!(shows_its_cursor(&app), "{mode:?} {card:?}, then another");
+        }
+    }
+}
+
+#[test]
+fn undoing_the_stage_a_graph_is_on_leaves_the_next_click_in_place() {
+    let undone = || {
+        let mut project = Project::empty();
+        let steps = vec![true; 16];
+        project.nodes.extend((1..=60).map(|id| {
+            let steps = steps.clone();
+            Node::named(id, format!("Gate {id}"), NodeBody::Rhythm { steps })
+        }));
+        let mut app = App::new_in_memory(project, "sources.json".into()).unwrap();
+        app.apply(Action::SelectNode { node: 30 }).unwrap();
+        app.press_keys(["z", "d", "4"]).unwrap();
+        app.set_graph_mode(GraphMode::Signal);
+        let shift = NodeBody::Apply {
+            op: TransformOp::Shift { steps: 1 },
+            main: 30,
+            side: Vec::new(),
+            bypassed: false,
+        };
+        let node = Node::named(61, "Late", shift);
+        let edits = vec![Edit::PutNode { node }];
+        app.apply(Action::Transaction { edits }).unwrap();
+        let late = HitTarget::Graph(GraphHit::SignalNode { col: 1, row: 0 });
+        click(&mut app, &mut PointerController::new(), late);
+        app.apply(Action::Undo).unwrap();
+        app
+    };
+    let still = undone();
+    let cards = card_places(&still);
+    for (hit, _) in reachable(&still) {
+        let mut app = undone();
+        click(&mut app, &mut PointerController::new(), hit);
+        assert_eq!(card_places(&app), cards, "{hit:?}");
+    }
+}
+
+#[test]
+fn choosing_a_cables_source_in_another_lens_shows_it() {
+    let crowded = || crowded_graph(GraphMode::Signal, true);
+    let mut hidden = 0;
+    for (cable, _) in reachable(&crowded()) {
+        let mut app = crowded();
+        click(&mut app, &mut PointerController::new(), cable);
+        if shows_its_cursor(&app) {
+            continue;
+        }
+        // Its source is the phrase whose choice lands on the same card.
+        let source = graph_cursor(&app);
+        app.press_keys(["1"]).unwrap();
+        let mut nodes = app.project().nodes.clone().into_iter().map(|node| node.id);
+        let found = nodes.any(|node| {
+            app.apply(Action::SelectNode { node }).unwrap();
+            graph_cursor(&app) == source
+        });
+        if !found {
+            continue;
+        }
+        hidden += 1;
+        assert!(shows_its_cursor(&app), "{cable:?}");
+    }
+    assert!(hidden > 0, "no cable had its source off screen");
+}
+
+#[test]
+fn pinning_a_graph_keeps_the_chosen_stage_in_both() {
+    for (mode, other) in [
+        (GraphMode::Signal, GraphMode::Composition),
+        (GraphMode::Composition, GraphMode::Signal),
+    ] {
+        let mut app = crowded_graph(other, false);
+        let graph = app.layout().find_kind(DeckKind::Graph).unwrap();
+        let chosen = graph_cursor(&app);
+        app.set_graph_mode(mode);
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(graph))
+            .unwrap();
+        app.set_graph_mode(other);
+        assert_eq!(graph_cursor(&app), chosen, "pinned while showing {mode:?}");
+    }
+}
+
+#[test]
+fn clicking_one_graph_leaves_the_card_chosen_in_the_other() {
+    let mut app = crowded_graph(GraphMode::Composition, true);
+    let tile = app.layout().focus();
+    let (card, _) = reachable(&app)[3];
+    click(&mut app, &mut PointerController::new(), card);
+    app.set_graph_mode(GraphMode::Signal);
+    app.press_keys(["2"]).unwrap();
+    let node = app.project().nodes.last().unwrap().id;
+    app.apply(Action::SelectNode { node }).unwrap();
+    let header = HitTarget::Chrome(ChromeHit::TileHeader(tile));
+    click(&mut app, &mut PointerController::new(), header);
+    app.set_graph_mode(GraphMode::Composition);
+    assert_eq!(graph_cursor(&app), card);
+}
+
+#[test]
+fn a_patchbay_module_stays_under_the_pointer_when_zoomed_in() {
+    let zoomed = || {
+        let mut app = demo_app("patchbay");
+        let mut racks = app.project().racks.iter();
+        let rack = racks.find(|rack| rack.voice_patch().is_some()).unwrap().id;
+        app.open_rack(RackRef::Rack(rack)).unwrap();
+        app.set_rack_tab(RackTab::Patchbay);
+        app.zoom_deck_horizontal(DeckKind::Rack, 1.5);
+        app
+    };
+    let (_, dl) = render_frame(&zoomed());
+    let drawn = dl.hits().entries().iter();
+    let modules: Vec<_> = drawn
+        .filter(|entry| matches!(entry.target, HitTarget::Rack(RackHit::PatchbayNode { .. })))
+        .filter(|entry| entry.bounds.right() <= entry.clip.right())
+        .map(|entry| entry.target)
+        .collect();
+    assert!(modules.len() > 2, "{modules:?}");
+    for module in modules {
+        let at = visible_hit_point(&dl, module);
+        let mut app = zoomed();
+        click(&mut app, &mut PointerController::new(), module);
+        assert_eq!(under(&app, at), Some(module), "after a click");
+
+        let mut app = zoomed();
+        point(&mut app, &mut PointerController::new(), module);
+        app.press_keys(["r", "Esc"]).unwrap();
+        assert_eq!(under(&app, at), Some(module), "after a key");
+    }
 }
