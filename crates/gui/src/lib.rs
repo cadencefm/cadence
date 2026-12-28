@@ -707,7 +707,7 @@ struct GuiApp<'a> {
     /// Next ~60 Hz display-paced frame deadline during active audio playback/metering.
     next_frame_at: Option<Instant>,
     /// Latest cached [`AudioSnapshot`] shared across `RedrawRequested` and `about_to_wait`
-    /// so each frame queries `host.snapshot()` at most once.
+    /// so a frame queries `host.snapshot()` again only when the host has changed since.
     cached_snapshot: Option<AudioSnapshot>,
     snapshot_phase: SnapshotCachePhase,
     /// Tracks previous `about_to_wait` active-audio state so every `true -> false` falling edge
@@ -748,15 +748,16 @@ impl GuiApp<'_> {
         if result.quit {
             return result;
         }
-        self.redraw_needed |= result.redraw;
         match self.app.poll_browser_updates() {
             Ok(out) => {
+                result.redraw |= out.changed || !out.transport.is_empty();
                 if let Err(err) = self.host.apply_outcome(self.app, &out) {
                     self.app.set_status(format!("Audio: {err:#}"));
                 }
             }
             Err(err) => self.app.set_status(format!("{err:#}")),
         }
+        self.redraw_needed |= result.redraw;
         if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
             self.update_viewport_metrics(lw, lh);
         }
@@ -780,8 +781,22 @@ impl GuiApp<'_> {
             self.redraw_needed = true;
             result.redraw = true;
         }
+        if result.redraw {
+            self.discard_cached_snapshot();
+        }
         result.quit |= host_polled.quit;
         result
+    }
+
+    /// Starts a frame with what the app and the engine agree on now, or `None` to quit.
+    /// Dispatching comes first, so a snapshot from before it is never observed.
+    fn begin_redraw(&mut self) -> Option<AudioSnapshot> {
+        if self.poll_background().quit {
+            return None;
+        }
+        let snapshot = self.take_or_fetch_redraw_snapshot();
+        self.observe_transport_and_midi(&snapshot);
+        Some(snapshot)
     }
 
     fn observe_transport_and_midi(&mut self, snapshot: &AudioSnapshot) {
@@ -792,10 +807,12 @@ impl GuiApp<'_> {
         }
     }
 
-    fn invalidate_pending_redraw_snapshot(&mut self) {
-        if self.snapshot_phase == SnapshotCachePhase::ReadyForRedraw {
-            self.snapshot_phase = SnapshotCachePhase::Idle;
-        }
+    /// A snapshot captured before the app dispatched an outcome describes the
+    /// transport that the outcome replaced, and predates its `pending` flag.
+    /// Observing it would undo the gesture in the app until the next frame.
+    fn discard_cached_snapshot(&mut self) {
+        self.cached_snapshot = None;
+        self.snapshot_phase = SnapshotCachePhase::Idle;
     }
 
     fn take_or_fetch_redraw_snapshot(&mut self) -> AudioSnapshot {
@@ -973,7 +990,7 @@ impl GuiApp<'_> {
                 }
             }
             self.redraw_needed = true;
-            self.invalidate_pending_redraw_snapshot();
+            self.discard_cached_snapshot();
             if !self.is_hidden() {
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
@@ -1027,7 +1044,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         self.update_viewport_metrics(lw, lh);
                     }
                     self.redraw_needed = true;
-                    self.invalidate_pending_redraw_snapshot();
                     if !self.is_hidden() {
                         if let Some(gpu) = &self.gpu {
                             gpu.window.request_redraw();
@@ -1156,7 +1172,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 let release = self.app.release_held();
                 let _ = self.host.apply_outcome(self.app, &release);
                 self.redraw_needed = true;
-                self.invalidate_pending_redraw_snapshot();
+                self.discard_cached_snapshot();
                 if !self.is_hidden() {
                     if let Some(gpu) = &self.gpu {
                         gpu.window.request_redraw();
@@ -1377,7 +1393,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                                         self.update_viewport_metrics(lw, lh);
                                     }
                                     self.redraw_needed = true;
-                                    self.invalidate_pending_redraw_snapshot();
+                                    self.discard_cached_snapshot();
                                     if !self.is_hidden() {
                                         if let Some(gpu) = &self.gpu {
                                             gpu.window.request_redraw();
@@ -1440,7 +1456,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             gpu.hits_valid = false;
                         }
                         self.redraw_needed = true;
-                        self.invalidate_pending_redraw_snapshot();
+                        self.discard_cached_snapshot();
                         if !self.is_hidden() {
                             if let Some(gpu) = &self.gpu {
                                 gpu.window.request_redraw();
@@ -1470,7 +1486,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     self.update_viewport_metrics(lw, lh);
                 }
                 self.redraw_needed = true;
-                self.invalidate_pending_redraw_snapshot();
+                self.discard_cached_snapshot();
                 if !self.is_hidden() {
                     if let Some(gpu) = &self.gpu {
                         gpu.window.request_redraw();
@@ -1478,13 +1494,11 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if self.poll_background().quit {
+                let Some(snapshot) = self.begin_redraw() else {
                     self.shutdown();
                     event_loop.exit();
                     return;
-                }
-                let snapshot = self.take_or_fetch_redraw_snapshot();
-                self.observe_transport_and_midi(&snapshot);
+                };
                 if self.is_hidden() {
                     self.cached_snapshot = Some(snapshot);
                     self.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
@@ -1629,9 +1643,207 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_app::Action;
     use cadence_core::material::Project;
-    use std::cell::Cell;
+    use cadence_core::runtime::TransportIntent;
+    use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
+
+    fn windowless<'a>(
+        app: &'a mut App,
+        host: &'a mut dyn HostBridge,
+        options: &'a GuiOptions,
+    ) -> GuiApp<'a> {
+        GuiApp {
+            app,
+            host,
+            options,
+            modifiers: ModifiersState::empty(),
+            pointer: PointerController::new(),
+            last_frame: None,
+            last_cursor: PointerCursorKind::Default,
+            gpu: None,
+            last_normal_size: (1440, 900),
+            shutdown_done: false,
+            redraw_needed: false,
+            occluded: false,
+            surface_occluded: false,
+            next_surface_probe: None,
+            next_frame_at: None,
+            cached_snapshot: None,
+            snapshot_phase: SnapshotCachePhase::Idle,
+            was_active_audio: false,
+            suppressed_pie_key: None,
+            error: None,
+        }
+    }
+
+    /// An engine that applies queued transport only when the test runs an audio
+    /// block, with remote requests waiting for the next host poll.
+    #[derive(Default)]
+    struct SteppedEngine {
+        heard: AudioSnapshot,
+        queued: Vec<TransportIntent>,
+        requests: Vec<Action>,
+    }
+
+    impl SteppedEngine {
+        fn run_block(&mut self) {
+            for intent in self.queued.drain(..) {
+                match intent {
+                    TransportIntent::Play { playing } => self.heard.playing = playing,
+                    TransportIntent::Seek { step } | TransportIntent::Reset { step } => {
+                        self.heard.absolute_step = step;
+                        self.heard.next_step = step;
+                    }
+                }
+            }
+        }
+    }
+
+    impl HostBridge for &RefCell<SteppedEngine> {
+        fn snapshot(&self) -> AudioSnapshot {
+            let engine = self.borrow();
+            AudioSnapshot {
+                pending: !engine.queued.is_empty(),
+                ..engine.heard.clone()
+            }
+        }
+
+        fn apply_outcome(&mut self, _app: &mut App, outcome: &Outcome) -> Result<bool> {
+            self.borrow_mut().queued.extend(&outcome.transport);
+            Ok(outcome.quit)
+        }
+
+        fn poll_midi(&mut self) -> Vec<MidiInputEvent> {
+            Vec::new()
+        }
+
+        fn audio_status(&self) -> &str {
+            "Test"
+        }
+
+        fn poll_host(
+            &mut self,
+            app: &mut App,
+            _capture: Option<&mut dyn FrameCapture>,
+        ) -> HostPollResult {
+            let requests = std::mem::take(&mut self.borrow_mut().requests);
+            for action in &requests {
+                let out = app.apply(action.clone()).unwrap();
+                self.apply_outcome(app, &out).unwrap();
+            }
+            HostPollResult {
+                redraw: !requests.is_empty(),
+                quit: false,
+            }
+        }
+    }
+
+    /// The transport half of `RedrawRequested`.
+    fn redraw(runner: &mut GuiApp) {
+        runner.cached_snapshot = runner.begin_redraw();
+        runner.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
+    }
+
+    /// The transport half of an `about_to_wait` that requests a redraw.
+    fn wait(runner: &mut GuiApp) {
+        runner.poll_background();
+        let (snapshot, _) = runner.take_or_fetch_wait_snapshot();
+        runner.cached_snapshot = Some(snapshot);
+        runner.snapshot_phase = SnapshotCachePhase::ReadyForRedraw;
+    }
+
+    #[test]
+    fn a_cached_snapshot_cannot_undo_transport_dispatched_after_its_capture() {
+        let opts = GuiOptions::default();
+        let play = |playing| Action::Play { playing };
+        for (was_playing, gesture, playing) in [
+            (true, Action::Stop, false),
+            (true, play(false), false),
+            (false, play(true), true),
+            (false, Action::CueSelection { play: true }, true),
+        ] {
+            for arrives_before_wait in [false, true] {
+                let case = format!("{gesture:?}, before wait: {arrives_before_wait}");
+                let mut app = App::new_in_memory(Project::demo(), "frame.json".into()).unwrap();
+                app.apply(play(was_playing)).unwrap();
+                let engine = RefCell::new(SteppedEngine::default());
+                engine.borrow_mut().heard = AudioSnapshot {
+                    playing: was_playing,
+                    absolute_step: 40,
+                    next_step: 41,
+                    ..AudioSnapshot::default()
+                };
+                let mut bridge = &engine;
+                let mut runner = windowless(&mut app, &mut bridge, &opts);
+
+                redraw(&mut runner);
+                assert_eq!(runner.app.playing(), was_playing, "{case}");
+                if !arrives_before_wait {
+                    wait(&mut runner);
+                }
+                engine.borrow_mut().requests.push(gesture.clone());
+                if arrives_before_wait {
+                    wait(&mut runner);
+                }
+                redraw(&mut runner);
+                assert_eq!(runner.app.playing(), playing, "{case}");
+
+                engine.borrow_mut().requests.push(Action::CueBar { bar: 9 });
+                runner.poll_background();
+                let status = runner.app.status();
+                assert_eq!(status.contains("lands at"), playing, "{case}: {status}");
+                if !playing {
+                    engine.borrow_mut().requests.push(play(true));
+                    runner.poll_background();
+                    engine.borrow_mut().run_block();
+                    redraw(&mut runner);
+                    assert!(runner.app.playing(), "{case}");
+                    assert_eq!(runner.app.song_step_heard(), 144, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sample_that_finishes_loading_between_frames_ends_a_phrase_audition() {
+        use cadence_app::HostIo;
+        use cadence_core::config::UserConfig;
+        use cadence_core::mixer::LiveFlags;
+        use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+        let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new("/song"));
+        let meta = SampleMetadata::default();
+        let sound = encode_wav_with_metadata_bytes(&vec![0.1; 960_000], None, 48_000, &meta);
+        io.insert_file("/song/samples/long.wav", sound.unwrap());
+        let path = PathBuf::from("/song/project.json");
+        let library = io.discover_samples(&[], Some(&path), &UserConfig::default());
+        let song = Project::demo();
+        let mut app = App::with_host_io(song, LiveFlags::default(), path, library, io).unwrap();
+        let opts = GuiOptions::default();
+        let engine = RefCell::new(SteppedEngine::default());
+        let mut bridge = &engine;
+
+        let node = app.selected_node().unwrap();
+        let audition = app.apply(Action::Audition { node, length: None }).unwrap();
+        bridge.apply_outcome(&mut app, &audition).unwrap();
+        engine.borrow_mut().run_block();
+        app.press_keys(["Ctrl+b", "a"]).unwrap();
+        assert!(app.browser_busy(), "{}", app.status());
+
+        let mut runner = windowless(&mut app, &mut bridge, &opts);
+        redraw(&mut runner);
+        assert!(runner.app.playing());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while runner.app.audition().is_some() {
+            let status = runner.app.status();
+            assert!(Instant::now() < deadline, "never loaded: {status}");
+            wait(&mut runner);
+            std::thread::sleep(Duration::from_millis(5));
+            redraw(&mut runner);
+        }
+        assert!(!runner.app.playing());
+    }
 
     struct CountingBridge {
         snapshots: Cell<usize>,
@@ -1717,28 +1929,7 @@ mod tests {
             playing: true,
         };
         let opts = GuiOptions::default();
-        let mut runner = GuiApp {
-            app: &mut app,
-            host: &mut bridge,
-            options: &opts,
-            modifiers: ModifiersState::empty(),
-            pointer: PointerController::new(),
-            last_frame: None,
-            last_cursor: PointerCursorKind::Default,
-            gpu: None,
-            last_normal_size: (1440, 900),
-            shutdown_done: false,
-            redraw_needed: true,
-            occluded: false,
-            surface_occluded: false,
-            next_surface_probe: None,
-            next_frame_at: None,
-            cached_snapshot: None,
-            snapshot_phase: SnapshotCachePhase::Idle,
-            was_active_audio: false,
-            suppressed_pie_key: None,
-            error: None,
-        };
+        let mut runner = windowless(&mut app, &mut bridge, &opts);
 
         // 1. RedrawRequested fetches once, caches, and marks `FreshFromRedraw`.
         let s1 = runner.take_or_fetch_redraw_snapshot();
@@ -1771,28 +1962,7 @@ mod tests {
             playing: false,
         };
         let opts = GuiOptions::default();
-        let mut runner = GuiApp {
-            app: &mut app,
-            host: &mut bridge,
-            options: &opts,
-            modifiers: ModifiersState::empty(),
-            pointer: PointerController::new(),
-            last_frame: None,
-            last_cursor: PointerCursorKind::Default,
-            gpu: None,
-            last_normal_size: (1440, 900),
-            shutdown_done: false,
-            redraw_needed: false,
-            occluded: false,
-            surface_occluded: false,
-            next_surface_probe: None,
-            next_frame_at: None,
-            cached_snapshot: None,
-            snapshot_phase: SnapshotCachePhase::Idle,
-            was_active_audio: false,
-            suppressed_pie_key: None,
-            error: None,
-        };
+        let mut runner = windowless(&mut app, &mut bridge, &opts);
 
         // Silent idle snapshot -> inactive, no falling-edge redraw.
         let silent = AudioSnapshot::default();
