@@ -169,18 +169,27 @@ pub(crate) enum MaterialRange {
 }
 
 impl Deck {
-    pub(super) fn bind_placement(&mut self, at: MaterialOccurrence, output: Id, cursor: usize) {
-        let target = Target::Node(output);
-        if self.target != target {
-            self.target = target;
+    pub(super) fn bind_placement(
+        &mut self,
+        project: &Project,
+        at: MaterialOccurrence,
+        output: Id,
+        cursor: usize,
+    ) {
+        let rack = &self.state.material;
+        let same_use = rack
+            .occurrence
+            .map(|old| (old.visit, old.placement) == (at.visit, at.placement));
+        let shown = if same_use == Some(true) {
+            rack.stage_in_scope(project, output)
+        } else {
+            output
+        };
+        if self.target != Target::Node(shown) {
+            self.target = Target::Node(shown);
             self.state.reset_for_retarget();
         }
-        if self
-            .state
-            .material
-            .occurrence
-            .is_some_and(|old| (old.visit, old.placement) != (at.visit, at.placement))
-        {
+        if same_use == Some(false) {
             self.state
                 .set_material_scope(MaterialEditScope::SharedSource);
         }

@@ -55,6 +55,14 @@ fn stage_beside_the_score() -> (App, u64, u64) {
     (app, placement.id, placement.node)
 }
 
+/// The visit that plays a placement, and the placement's first step.
+fn visit_of(app: &App, placement: u64) -> (u64, u32) {
+    let mut placements = app.project().lanes.iter().flat_map(|lane| &lane.placements);
+    let start = placements.find(|p| p.id == placement).unwrap().start_step;
+    let (visit, _) = app.project().instance_at(start as u64).unwrap();
+    (visit.id, start as u32)
+}
+
 fn edit_in(app: &mut App, scope: MaterialEditScope, focused: DeckKind) {
     let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
     app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
@@ -73,10 +81,9 @@ fn turn_dial(app: &mut App) {
 
 #[test]
 fn a_dial_turned_from_the_score_follows_the_racks_edit_scope() {
-    let first_visit = |app: &App| app.project().instances[0].id;
     for typed in [false, true] {
-        let (mut app, _, node) = stage_beside_the_score();
-        let visit = first_visit(&app);
+        let (mut app, placement, node) = stage_beside_the_score();
+        let (visit, _) = visit_of(&app, placement);
         let shared = app.project().node(node).unwrap().clone();
         edit_in(
             &mut app,
@@ -123,8 +130,8 @@ fn a_dial_turned_from_the_score_follows_the_racks_edit_scope() {
 
 #[test]
 fn repeated_turns_keep_moving_the_visits_own_stage() {
-    let (mut app, _, _) = stage_beside_the_score();
-    let visit = app.project().instances[0].id;
+    let (mut app, placement, _) = stage_beside_the_score();
+    let (visit, _) = visit_of(&app, placement);
     edit_in(
         &mut app,
         MaterialEditScope::ThisVisit(visit),
@@ -143,7 +150,7 @@ fn repeated_turns_keep_moving_the_visits_own_stage() {
 #[test]
 fn a_phrase_edited_from_the_score_ignores_the_scope_of_the_focused_rack() {
     let (mut app, placement, node) = stage_beside_the_score();
-    let visit = app.project().instances.last().unwrap().id;
+    let (visit, _) = visit_of(&app, placement);
     let shared = app.project().node(node).unwrap().clone();
     edit_in(
         &mut app,
@@ -310,4 +317,26 @@ fn a_notes_menu_does_nothing_once_its_lens_shows_another_phrase() {
     app.press_keys(["x"]).unwrap();
     let after: Vec<_> = phrases.iter().map(|&id| notes(&app, id)).collect();
     assert_eq!(after, before);
+}
+
+#[test]
+fn a_rack_keeps_its_scope_through_undo_and_the_scores_cursor() {
+    let (mut app, placement, _) = stage_beside_the_score();
+    let (visit, start) = visit_of(&app, placement);
+    let scope = MaterialEditScope::ThisVisit(visit);
+    edit_in(&mut app, scope, DeckKind::Arrange);
+    let shown = |app: &App| {
+        let (frame, _) = render_frame(app);
+        let rack = find_pattern_view(&frame).material_rack.as_ref().unwrap();
+        rack.edit_scope
+    };
+    turn_dial(&mut app);
+    app.press_keys(["Right", "Right", "Esc"]).unwrap();
+    app.apply_pointer_op(ScoreOp::SeekArrangeStep { step: start + 2 })
+        .unwrap();
+    assert_eq!(shown(&app), scope);
+    for step in ["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z", "Ctrl+Shift+z"] {
+        app.press_keys([step]).unwrap();
+        assert_eq!(shown(&app), scope, "{step}");
+    }
 }

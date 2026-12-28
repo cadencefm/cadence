@@ -239,6 +239,7 @@ impl TileWorkspace {
 
     fn inspect_placement(
         &mut self,
+        project: &Project,
         at: MaterialOccurrence,
         output: Id,
         cursor: usize,
@@ -267,21 +268,25 @@ impl TileWorkspace {
         };
         self.layout.set_focus(tile);
         let deck = self.layout.deck_mut(tile).context("Material Rack closed")?;
-        deck.bind_placement(at, output, cursor);
+        deck.bind_placement(project, at, output, cursor);
         if is_silence {
             deck.state.material.trace_open = true;
         }
         Ok(())
     }
 
-    pub(crate) fn follow_placement(&mut self, anchor: Option<(MaterialOccurrence, Id, usize)>) {
+    pub(crate) fn follow_placement(
+        &mut self,
+        project: &Project,
+        anchor: Option<(MaterialOccurrence, Id, usize)>,
+    ) {
         if let Some((_, output, _)) = anchor {
             self.select_node(Some(output));
         }
         let selected = self.arrange().placement;
         self.layout.following_materials_mut(|deck| match anchor {
             Some((at, output, cursor)) => {
-                deck.bind_placement(at, output, cursor);
+                deck.bind_placement(project, at, output, cursor);
                 deck.state.material.trace_open |= selected != Some(at.placement);
             }
             None if deck.state.material.occurrence.is_some() => {
@@ -497,7 +502,10 @@ impl App {
         output: Id,
         cursor: usize,
     ) -> Result<()> {
-        self.workspace_mut().inspect_placement(at, output, cursor)?;
+        let owners = self.owners();
+        owners
+            .workspace
+            .inspect_placement(owners.doc.project(), at, output, cursor)?;
         self.feedback_mut().clear();
         self.workspace_mut().layout.set_zoom(false);
         self.finish_tile_navigation();
