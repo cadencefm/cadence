@@ -1,7 +1,7 @@
 //! Save what a MIDI controller plays as commands that `cadence-midi` can replay.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use cadence::midi_script::Log;
-use cadence_engine::midi::{self, MidiPortWatch};
+use cadence_engine::midi;
 use clap::Parser;
 use std::fs::File;
 use std::io::{self, Write};
@@ -45,7 +45,6 @@ fn main() -> Result<()> {
     let file = File::create_new(&args.file)
         .with_context(|| format!("Creating {}", args.file.display()))?;
     let mut log = Log::new(io::BufWriter::new(file));
-    let watch = MidiPortWatch::new(Some(&input), None);
     writeln!(
         io::stdout(),
         "RECORDING {} · press Enter to stop",
@@ -58,11 +57,11 @@ fn main() -> Result<()> {
         let _ = stop.send(());
     });
     let mut checked = Instant::now();
-    let mut unplugged = false;
-    while !unplugged && stopped.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
+    let mut connected = true;
+    while connected && stopped.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
         log.record(input.drain())?;
         if checked.elapsed() >= PORT_CHECK {
-            unplugged = watch.inputs()?.connection_lost;
+            connected = input.is_connected();
             checked = Instant::now();
         }
     }
@@ -75,13 +74,16 @@ fn main() -> Result<()> {
         log.length().as_secs_f64(),
         args.file.display()
     )?;
-    ensure!(
-        log.lost() == 0,
-        "{} MIDI messages were lost. Their places are marked in the file",
-        log.lost()
-    );
-    if unplugged {
-        bail!("The MIDI input was disconnected");
+    let mut problems = Vec::new();
+    if !connected {
+        problems.push("The MIDI input was disconnected".to_owned());
     }
+    if log.lost() > 0 {
+        problems.push(format!(
+            "{} MIDI messages were lost. Their places are marked in the file",
+            log.lost()
+        ));
+    }
+    ensure!(problems.is_empty(), problems.join(". "));
     Ok(())
 }

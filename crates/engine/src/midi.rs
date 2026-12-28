@@ -423,6 +423,32 @@ mod device {
         }
     }
 
+    /// Whether the system still offers the device behind `port`. Other ports can come
+    /// and go without affecting the answer.
+    #[cfg(target_os = "macos")]
+    fn is_present(port: &midir::MidiInputPort) -> bool {
+        // An unplugged device keeps its name and identity and is only marked offline.
+        // It also stays listed in a process that has no event loop to refresh the list.
+        let id = port.id();
+        coremidi::Sources
+            .into_iter()
+            .find(|source| {
+                source
+                    .unique_id()
+                    .is_some_and(|source| source.to_string() == id)
+            })
+            .is_some_and(|source| {
+                let offline = coremidi::Properties::offline();
+                !source.get_property(&offline).unwrap_or(false)
+            })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn is_present(port: &midir::MidiInputPort) -> bool {
+        // A device that cannot be looked up has not been shown to be gone.
+        midir::MidiInput::new("cadence").map_or(true, |device| device.ports().contains(port))
+    }
+
     pub fn list_ports() -> Result<Vec<String>> {
         Ok(MidiPortWatch::default().inputs()?.names)
     }
@@ -527,6 +553,12 @@ mod device {
     }
 
     impl MidiInput {
+        /// Whether this input's own device is still attached. It is quick enough to ask
+        /// between drains, from any thread and with no event loop running.
+        pub fn is_connected(&self) -> bool {
+            is_present(&self.endpoint)
+        }
+
         /// Retire a hardware input off the callback thread, then collect the
         /// remaining ordered messages and any unreported loss exactly once.
         pub fn close_and_drain(self) -> Vec<ReceivedMidi> {
@@ -622,6 +654,44 @@ mod device {
             let interrupted = Ports(&[Some("Keys MIDI"), None]);
             assert!(port_names(&interrupted, &interrupted.ports()).is_err());
             assert!(Exact("Keys MIDI").select(&interrupted).is_err());
+        }
+
+        /// These need the operating system's own MIDI service.
+        #[cfg(target_os = "macos")]
+        mod virtual_ports {
+            use crate::midi::{connect_exact, VirtualController};
+
+            /// Other tests and programs share the system's port names.
+            fn unique(name: &str) -> String {
+                format!("cadence-test {name} {}", std::process::id())
+            }
+
+            #[test]
+            fn an_input_stays_connected_until_its_own_port_closes() {
+                let (keys, pads) = (unique("keys"), unique("pads"));
+                let source = VirtualController::open(&keys, |_| {}).unwrap();
+                let unrelated = VirtualController::open(&pads, |_| {}).unwrap();
+                let input = connect_exact(&keys).unwrap();
+                assert!(input.is_connected());
+                drop(unrelated);
+                assert!(input.is_connected());
+                drop(source);
+                assert!(!input.is_connected());
+            }
+
+            #[test]
+            fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
+                let name = unique("usb");
+                let client = coremidi::Client::new(&name).unwrap();
+                let device = client.virtual_source(&name).unwrap();
+                let input = connect_exact(&name).unwrap();
+                let offline = coremidi::Properties::offline();
+                for unplugged in [false, true, false] {
+                    device.set_property(&offline, unplugged).unwrap();
+                    assert_eq!(input.is_connected(), !unplugged);
+                    assert_eq!(device.display_name().as_ref(), Some(&name));
+                }
+            }
         }
     }
 }

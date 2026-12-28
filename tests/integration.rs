@@ -20,6 +20,9 @@ mod live_staging_midi_pan;
 mod live_workflow;
 #[path = "integration/macros.rs"]
 mod macros;
+#[cfg(all(feature = "midi", target_os = "macos"))]
+#[path = "integration/midi_performance.rs"]
+mod midi_performance;
 #[path = "integration/modular_rack.rs"]
 mod modular_rack;
 #[path = "integration/rack_zones_bounce.rs"]

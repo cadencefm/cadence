@@ -8,7 +8,7 @@ description = "Real-time DSP synthesis, sampler voices, mixer runtime, CPAL outp
 [features]
 default = ["audio", "midi"]
 audio = ["dep:cpal"]
-midi = ["dep:midir"]
+midi = ["dep:midir", "dep:coremidi"]
 
 [dependencies]
 anyhow.workspace = true
@@ -17,6 +17,9 @@ cpal = { workspace = true, optional = true }
 hound.workspace = true
 midir = { workspace = true, optional = true }
 tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coremidi = { workspace = true, optional = true }
 
 [dev-dependencies]
 cadence-app.workspace = true
