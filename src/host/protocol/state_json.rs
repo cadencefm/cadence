@@ -144,7 +144,7 @@ pub fn full_state_response_json(
         "project": ProjectDto::from(app.project()),
         "flags": LiveFlagsDto::from(app.flags()),
         "selection": {
-            "workspace": WorkspaceDto::from(app.workspace()),
+            "workspace": WorkspaceDto::from(app.active_canvas()),
             "arrange_view": ArrangeViewDto::from(app.arrange_ui().view),
             "arrange_step": app.arrange_ui().step,
             "event": app.selected_arrangement_event().map(|n| EventKeyDto::from(n.key)),

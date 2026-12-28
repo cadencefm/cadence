@@ -136,7 +136,7 @@ impl App {
                         played,
                         node_id,
                         anchor,
-                        self.session.performance().live_values(),
+                        self.session().performance().live_values(),
                     )
                     .ok()?,
                 ),
@@ -203,7 +203,7 @@ impl App {
         page_steps: usize,
         (min_midi, max_midi): (&mut u8, &mut u8),
     ) -> Vec<GhostNoteView> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         if page_steps == 0 || project.lanes.len() < 2 {
             return Vec::new();
         }
@@ -212,14 +212,14 @@ impl App {
         else {
             return Vec::new();
         };
-        let score = self.doc.compiled();
+        let score = self.doc().compiled();
         let page = page_start..page_start.saturating_add(page_steps);
         let steps = clock.steps(page.clone(), score.arrangement_steps() as u64);
         if steps.is_empty() {
             return Vec::new();
         }
 
-        let live = self.session.performance();
+        let live = self.session().performance();
         let live_vals = live.live_values();
         let siblings: Vec<_> = project
             .lanes
@@ -237,7 +237,7 @@ impl App {
             return Vec::new();
         }
         let audio = if siblings.iter().any(|(_, s)| matches!(s, Source::Live)) {
-            LiveReading::matching(project, live, self.session.audio_score())
+            LiveReading::matching(project, live, self.session().audio_score())
         } else {
             None
         };
@@ -379,7 +379,7 @@ mod tests {
             project.lanes.push(lane);
         }
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.workspace.select_lane(Some(10));
+        app.workspace_mut().select_lane(Some(10));
         app
     }
 
@@ -622,8 +622,8 @@ mod tests {
             SectionInstance::new(22, 20, 16),
         ];
         let mut app = App::new_in_memory(project, "ghosts.json".into()).unwrap();
-        app.workspace.select_lane(Some(11));
-        app.workspace.select_placement(Some(51));
+        app.workspace_mut().select_lane(Some(11));
+        app.workspace_mut().select_placement(Some(51));
         let read = |scope, visit, song_step| {
             let at = MaterialOccurrence {
                 visit: Some(visit),

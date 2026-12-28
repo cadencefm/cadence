@@ -20,7 +20,7 @@ Changing a shared rack affects every lane feeding it. To give an existing lane a
 
 ## Panel
 
-The **Quick** panel gathers controls for performance. Select a module in the strip to see its controls and display. Right-click its name and choose **Patch & Routing** → **Pin Quick Panel** or **Rename Module**. Use **Bypass Module** to compare the sound with and without the module. The zone’s mandatory **Out** stays active. Press `C` over the Panel or Patchbay to open the module picker.
+The **Quick** panel gathers controls for performance. Press `Q` there to balance the whole rack, shape its tone, add a module or open **Patch & Routing** → **Preset Browser**. Select a module in the strip to see its controls and display. Right-click its name and choose **Patch & Routing** → **Pin Quick Panel** or **Rename Module**. Use **Bypass Module** to compare the sound with and without the module. The zone’s mandatory **Out** stays active. Press `C` over the Panel or Patchbay to open the module picker.
 
 ![Sound Rack panel for Anthem Lead with module controls and signal displays](../screenshots/05-rack-panel.png)
 
@@ -61,6 +61,8 @@ A zone has its own modules, output and playable range. Use the **Zones** tab to 
 - **Layering.** Overlap key and velocity ranges to sound up to 32 zones on a note. Each matching layer uses a voice. Play a note to hear the matching layers together. Press `A` in the Sound Rack to inspect just the focused zone, even if it is muted or another zone is soloed. Audition uses a note and velocity inside that zone’s ranges. Your mute and solo settings stay intact.
 
 With the pointer over a zone in **Zones**, press `D` to duplicate it or `R` to rename it. The first character replaces the selected name. `Esc` cancels. Press `C` to open **Add Zone**. To layer another sound, choose **From Preset (New Zone)…**. To change just the selected zone, choose **Load Preset into** followed by its name. Both choices use single-zone presets.
+
+To hear what one part adds to the sound, point at it or select it in any tab and press `W`. A module or insert is bypassed and a zone is muted. **Out** has no bypass, so `W` there mutes the whole rack. `X` removes that part, whether it is a module, cable, zone, insert, send or duck. Undo brings it back.
 
 A Voice Rack can have up to 32 zones. Each zone can contain up to 24 modules and 64 cables.
 

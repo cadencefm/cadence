@@ -79,37 +79,44 @@ fn mute_solo_and_fit_leave_the_score_ready_for_the_next_gesture() {
 }
 
 #[test]
-fn routing_rows_and_empty_headers_do_not_redirect_to_a_strip() {
-    let (mut app, mut pointer, rack) = mix();
+fn every_row_of_a_strip_mutes_and_solos_it_but_an_empty_header_does_not() {
+    let (mut app, mut pointer, _) = mix();
+    let project = app.project();
+    let rack = project
+        .racks
+        .iter()
+        .filter(|rack| !rack.out.sends.is_empty())
+        .map(|rack| RackRef::Rack(rack.id))
+        .find(|&rack| project.ducks.iter().any(|duck| duck.target == rack))
+        .unwrap();
     let score = app.focus_context();
     let selected = app.selected_rack();
     let initial = app.flags().clone();
     let revision = app.revision();
-    let mixer = app.layout().find_kind(DeckKind::Mixer).unwrap();
-    for hit in [
-        HitTarget::Chrome(ChromeHit::TileHeader(mixer)),
-        HitTarget::Mixer(MixerHit::DetailRow {
-            rack,
-            slot: MixerSlot::Send(0),
-        }),
-        HitTarget::Mixer(MixerHit::DetailRow {
-            rack,
-            slot: MixerSlot::Output,
-        }),
-        HitTarget::Mixer(MixerHit::DetailRow {
-            rack,
-            slot: MixerSlot::Duck(0),
-        }),
-    ] {
-        point(&mut app, &mut pointer, hit);
-        for key in ["w", "s"] {
-            app.press_keys([key]).unwrap();
-            assert_eq!(app.flags(), &initial, "{hit:?} {key}");
-            assert_eq!(app.focus_context(), score);
-            assert_eq!(app.selected_rack(), selected);
-            assert_eq!(app.revision(), revision);
-        }
+    for slot in [MixerSlot::Send(0), MixerSlot::Output, MixerSlot::Duck(0)] {
+        point(
+            &mut app,
+            &mut pointer,
+            HitTarget::Mixer(MixerHit::DetailRow { rack, slot }),
+        );
+        app.press_keys(["w"]).unwrap();
+        assert!(app.flags().rack_muted(rack), "{slot:?}");
+        app.press_keys(["w", "s"]).unwrap();
+        assert!(app.flags().rack_solo(rack), "{slot:?}");
+        app.press_keys(["s"]).unwrap();
+        assert_eq!(app.flags(), &initial, "{slot:?}");
     }
+    let mixer = app.layout().find_kind(DeckKind::Mixer).unwrap();
+    point(
+        &mut app,
+        &mut pointer,
+        HitTarget::Chrome(ChromeHit::TileHeader(mixer)),
+    );
+    app.press_keys(["w", "s"]).unwrap();
+    assert_eq!(app.flags(), &initial);
+    assert_eq!(app.focus_context(), score);
+    assert_eq!(app.selected_rack(), selected);
+    assert_eq!(app.revision(), revision);
 }
 
 #[test]
@@ -135,7 +142,12 @@ fn insert_bypass_tracks_the_device_and_rejects_a_replacement_at_the_same_row() {
     point(&mut app, &mut pointer, hit);
     let (frame, _) = render_frame(&app);
     let hint = find_mixer_view(&frame).shortcut_hint.as_deref().unwrap();
-    assert!(hint.contains("bypass") && !hint.contains("solo"));
+    assert!(
+        hint.contains("bypass") && hint.contains("solo Echo"),
+        "{hint}"
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(app.flags().rack_solo(rack));
     app.press_keys(["s"]).unwrap();
     assert_eq!(app.flags(), &initial);
     app.press_keys(["w"]).unwrap();

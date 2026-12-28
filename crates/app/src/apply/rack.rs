@@ -69,9 +69,8 @@ impl App {
             "Sample path must be project-relative or a catalog label, not absolute ({trimmed})"
         );
         let sampler_id = Self::ensure_zone_sampler_module(zone, module_id)?;
-        let load_result = self
-            .assets
-            .load_sample(self.io.as_ref(), trimmed, force_reload);
+        let owners = self.owners();
+        let load_result = owners.assets.load_sample(owners.io, trimmed, force_reload);
         match load_result {
             Ok(sample) => {
                 let resolved_fallback = cadence_core::sampler::parse_filename_midi(&sample.name)
@@ -109,12 +108,12 @@ impl App {
     /// Compute a portable relative (`./...` or `../...`) or catalog sample locator for a file on disk.
     pub(crate) fn portable_sample_locator(&self, file_path: &Path) -> Result<String> {
         let canon = self
-            .io
+            .io()
             .canonicalize(file_path)
             .unwrap_or_else(|_| file_path.to_path_buf());
-        let asset_base = self.doc.asset_base();
+        let asset_base = self.doc().asset_base();
         let canon_base = self
-            .io
+            .io()
             .canonicalize(asset_base)
             .unwrap_or_else(|_| asset_base.clone());
         if let Ok(rel) = canon
@@ -123,7 +122,7 @@ impl App {
         {
             return Ok(format!("./{}", rel.to_string_lossy().replace('\\', "/")));
         }
-        if let Some(label) = self.assets.sample_label(&canon) {
+        if let Some(label) = self.assets().sample_label(&canon) {
             return Ok(label);
         }
         if let Some(rel) = document::relative_path(&canon_base, &canon) {
@@ -138,13 +137,14 @@ impl App {
     /// Scan an audio folder, read RIFF `inst`+`smpl` metadata (and filename pitches),
     /// and construct a validated key-split multi-zone `RackPatch`.
     pub(crate) fn import_multisample_folder(&mut self, folder: &str) -> Result<RackPatch> {
-        let files = self.assets.folder_samples(self.io.as_ref(), folder)?;
+        let files = self.assets().folder_samples(self.io().as_ref(), folder)?;
         let mut entries = Vec::with_capacity(files.len());
         for (stem, path) in files {
             let locator = self.portable_sample_locator(&path)?;
-            let sample = self
+            let owners = self.owners();
+            let sample = owners
                 .assets
-                .load_folder_sample(self.io.as_ref(), &path, &locator)?;
+                .load_folder_sample(owners.io, &path, &locator)?;
             entries.push((stem, locator, sample.meta.clone(), sample.frames));
         }
         let mut rack = RackPatch::from_multisample_entries(&entries)?;
@@ -160,11 +160,11 @@ impl App {
 
     /// Resolve a preset file path either directly or relative to the active project directory.
     pub(crate) fn resolve_preset_file_path(&self, raw: &str) -> Option<PathBuf> {
-        resolve_preset_file_path_with(self.io.as_ref(), self.doc.asset_base(), raw)
+        resolve_preset_file_path_with(self.io().as_ref(), self.doc().asset_base(), raw)
     }
 
     pub(crate) fn load_preset_from_io(&self, path: &Path) -> Result<RackPreset> {
-        self.preset_in_project(load_preset_via_io(self.io.as_ref(), path)?, path)
+        self.preset_in_project(load_preset_via_io(self.io().as_ref(), path)?, path)
     }
 
     pub(crate) fn selected_preset(&self, id: &str) -> Result<RackPreset> {
@@ -189,11 +189,12 @@ impl App {
             }
             let base = match &parent {
                 Some(dir) => dir,
-                None => parent.insert(absolute_parent_with_io(self.io.as_ref(), path)?),
+                None => parent.insert(absolute_parent_with_io(self.io().as_ref(), path)?),
             };
-            let source = crate::host_io::canonical_location(self.io.as_ref(), &base.join(locator));
+            let source =
+                crate::host_io::canonical_location(self.io().as_ref(), &base.join(locator));
             module.path = Some(
-                document::relative_path(self.doc.asset_base(), &source).with_context(|| {
+                document::relative_path(self.doc().asset_base(), &source).with_context(|| {
                     format!("Cannot address preset sample {locator} from the project")
                 })?,
             );
@@ -252,14 +253,16 @@ impl App {
             }],
             format!("Loaded Rack preset '{preset_name}' into {rack_name}"),
         )?;
-        self.workspace
-            .select_panel_slot(self.doc.project(), rack_id, 0);
+        let owners = self.owners();
+        owners
+            .workspace
+            .select_panel_slot(owners.doc.project(), rack_id, 0);
         if has_samplers {
             self.sync_loaded_samples();
             out.samples_changed = true;
-            let missing_count = self.assets.missing_in_rack(rack_id);
+            let missing_count = self.assets().missing_in_rack(rack_id);
             if missing_count > 0 {
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Loaded Rack preset '{preset_name}' into {rack_name} ({missing_count} missing sample{} — check Assets)",
                     if missing_count == 1 { "" } else { "s" }
                 ));
@@ -306,7 +309,7 @@ impl App {
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .or_else(|| Some(Self::default_preset_category(patch_ref).into()));
-        let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
+        let parent = absolute_parent_with_io(self.io().as_ref(), path)?;
         let mut patch = patch_ref.clone();
         for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
             if let Some(locator) = smp.path.as_deref() {
@@ -322,11 +325,11 @@ impl App {
             category: resolved_category,
             patch,
         };
-        self.io
+        self.io()
             .save_preset(path, &preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
         self.reload_presets();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Saved Rack preset '{clean_name}' → {}",
             path.display()
         ));
@@ -383,8 +386,8 @@ impl App {
     }
 
     pub(crate) fn create_voice_rack(&mut self, name: String, voice: RackPatch) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
-        let had_no_voice_racks = self.doc.project().voice_racks().next().is_none();
+        let id = self.doc().fresh_ids(1)?[0];
+        let had_no_voice_racks = self.doc().project().voice_racks().next().is_none();
         let out = self.commit(
             vec![Edit::CreateRack {
                 rack: Rack::voice(id, name, voice),
@@ -392,7 +395,7 @@ impl App {
             format!("Created Voice Rack {id}"),
         )?;
         if had_no_voice_racks {
-            self.workspace.promote_created_rack(RackRef::Rack(id));
+            self.workspace_mut().promote_created_rack(RackRef::Rack(id));
         }
         self.open_rack(RackRef::Rack(id))?;
         Ok(out)

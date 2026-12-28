@@ -94,13 +94,13 @@ impl App {
         }
     }
 
-    pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
+    fn commit_edit_by_id(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
-        self.commit(vec![edit], label)
+        self.commit_by_id(vec![edit], label)
     }
 
     pub(crate) fn commit_transaction(&mut self, edits: Vec<Edit>) -> Result<Outcome> {
-        self.commit(edits, "Committed musical transaction".into())
+        self.commit_by_id(edits, "Committed musical transaction".into())
     }
 
     pub(crate) fn set_param(&mut self, address: ParamRef, value: f32) -> Result<Outcome> {
@@ -126,7 +126,7 @@ impl App {
     }
 
     pub(crate) fn clear_meters(&mut self, rack: Option<RackRef>) -> Outcome {
-        self.feedback.show(match rack {
+        self.set_status(match rack {
             Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
             None => "Cleared all peak/clip holds".into(),
         });
@@ -138,7 +138,7 @@ impl App {
 
     pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Result<Outcome> {
         self.set_output_visible(visible)?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Output monitor {}",
             if visible { "shown" } else { "hidden" }
         ));
@@ -146,19 +146,19 @@ impl App {
     }
 
     pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
-        self.session.enable_follow(enabled);
+        self.session_mut().enable_follow(enabled);
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_follow(&mut self) -> Outcome {
-        self.session.toggle_follow();
+        self.session_mut().toggle_follow();
         self.describe_follow();
         Outcome::default()
     }
 
     pub(crate) fn toggle_take_armed(&mut self) -> Result<Outcome> {
-        self.set_take_armed(!self.session.takes().armed)
+        self.set_take_armed(!self.session().takes().armed)
     }
 
     pub(crate) fn undo(&mut self) -> Result<Outcome> {
@@ -170,7 +170,7 @@ impl App {
     }
 
     pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {
-        self.cue_song(self.workspace.arrange().step as usize, play)
+        self.cue_song(self.workspace().arrange().step as usize, play)
     }
 
     fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
@@ -212,26 +212,26 @@ impl App {
                 self.open_effect(device)?;
                 Ok(Outcome::default())
             }
-            Action::Edit { edit } => self.commit_edit(edit),
+            Action::Edit { edit } => self.commit_edit_by_id(edit),
             Action::Transaction { edits } => self.commit_transaction(edits),
             Action::CreateNode { name, body } => self.apply_create_node(name, body, None),
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
             Action::DeleteNode { node } => self.delete_node_safe(node),
             Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
             Action::SetNodeBypass { node, bypassed } => {
-                self.commit_edit(Edit::SetNodeBypass { node, bypassed })
+                self.commit_edit_by_id(Edit::SetNodeBypass { node, bypassed })
             }
             Action::SetParam {
                 address: address @ ParamRef::Node { .. },
                 value,
-            } => self.commit_edit(Edit::SetParam { address, value }),
+            } => self.commit_edit_by_id(Edit::SetParam { address, value }),
             Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
             Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
             Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),
             Action::SetValueMode { node, mode } => {
                 let (edit, label) =
                     value_editor::plan_value_mode(self.project(), node, Some(mode))?;
-                self.commit(vec![edit], label)
+                self.commit_by_id(vec![edit], label)
             }
             Action::VaryNode { base, name } => self.apply_vary_node(base, name),
             Action::DetachNode { node, name } => self.apply_detach_node(node, name),
@@ -384,7 +384,7 @@ impl App {
             }
             Action::DeleteRack { rack } => self.delete_rack_safe(rack),
             Action::DeleteLane { lane } => self.delete_lane_safe(lane),
-            Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
+            Action::DeletePlacement { placement } => self.delete_placement(placement),
             Action::DeleteSection { section } => self.delete_section_confirmed(section),
             Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
             Action::DeleteDuck { duck } => self.apply_delete_duck(duck),

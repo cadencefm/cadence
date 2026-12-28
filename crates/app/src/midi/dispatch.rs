@@ -1,5 +1,6 @@
 //! MIDI mapping execution: transport, launches, mutes/solos, Project Macros, continuous params, and tap tempo.
 use super::RELATIVE_STEP;
+use crate::verbs::ObjectVerb;
 use crate::*;
 use cadence_core::midi_map::{
     MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiTransportAction, MidiValueMode,
@@ -59,12 +60,14 @@ impl App {
                 let mapped = mapping.map_normalized(raw_norm);
                 if mapping.pickup
                     && self.config().midi_pickup
-                    && !self.capture.midi_pickup_ready(mapping.id, mapped, current)
+                    && !self
+                        .capture_mut()
+                        .midi_pickup_ready(mapping.id, mapped, current)
                 {
                     let arrow = if mapped < current { "->" } else { "<-" };
                     let hint =
                         format!("Pickup {pickup_hint_label} {arrow} {:.0}%", current * 100.0);
-                    self.feedback.show(hint.clone());
+                    self.set_status(hint.clone());
                     let fb = MidiFeedback::Display {
                         line1: format!("Pickup {pickup_display_label}"),
                         line2: format!("{arrow} {:.0}%", current * 100.0),
@@ -132,7 +135,7 @@ impl App {
                 slot_index,
             } => {
                 if raw_u8 > 0 {
-                    if let Some(lane) = self.doc.project().lanes.get(lane_index) {
+                    if let Some(lane) = self.doc().project().lanes.get(lane_index) {
                         let lane_id = lane.id;
                         if let Some(&entry) = lane.launch.get(slot_index) {
                             let label = self.lane_launch_label(lane_id, entry.node);
@@ -149,44 +152,45 @@ impl App {
                 return Ok((Outcome::default(), String::new()));
             }
             MidiTarget::MuteLane { lane_index } => {
-                let Some(lane) = self.doc.project().lanes.get(lane_index) else {
+                let Some(lane) = self.doc().project().lanes.get(lane_index) else {
                     return Ok((Outcome::default(), String::new()));
                 };
                 let lane_id = lane.id;
                 let lane_name = lane.name.clone();
-                let next_muted = match mapping.mode {
-                    MidiValueMode::Momentary => raw_u8 > 0,
-                    _ if raw_u8 > 0 => !self.effective_lane_muted(lane_id),
+                let mut out = match mapping.mode {
+                    MidiValueMode::Momentary => self.set_lane_muted(lane_id, raw_u8 > 0)?,
+                    _ if raw_u8 > 0 => {
+                        self.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane_id)))?
+                    }
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.set_lane_muted(lane_id, next_muted)?;
-                let label = format!(
-                    "{lane_name} {}",
-                    if next_muted { "MUTED" } else { "ACTIVE" }
-                );
+                let muted = self.effective_lane_muted(lane_id);
+                let label = format!("{lane_name} {}", if muted { "MUTED" } else { "ACTIVE" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
-                    line2: if next_muted { "Muted" } else { "Unmuted" }.into(),
+                    line2: if muted { "Muted" } else { "Unmuted" }.into(),
                     value_bar: None,
                 });
                 return Ok((out, label));
             }
             MidiTarget::SoloLane { lane_index } => {
-                let Some(lane) = self.doc.project().lanes.get(lane_index) else {
+                let Some(lane) = self.doc().project().lanes.get(lane_index) else {
                     return Ok((Outcome::default(), String::new()));
                 };
                 let lane_id = lane.id;
                 let lane_name = lane.name.clone();
-                let next_solo = match mapping.mode {
-                    MidiValueMode::Momentary => raw_u8 > 0,
-                    _ if raw_u8 > 0 => !self.effective_lane_solo(lane_id),
+                let mut out = match mapping.mode {
+                    MidiValueMode::Momentary => self.set_lane_solo(lane_id, raw_u8 > 0)?,
+                    _ if raw_u8 > 0 => {
+                        self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane_id)))?
+                    }
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.set_lane_solo(lane_id, next_solo)?;
-                let label = format!("{lane_name} {}", if next_solo { "SOLO" } else { "OFF" });
+                let solo = self.effective_lane_solo(lane_id);
+                let label = format!("{lane_name} {}", if solo { "SOLO" } else { "OFF" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
-                    line2: if next_solo { "Solo ON" } else { "Solo OFF" }.into(),
+                    line2: if solo { "Solo ON" } else { "Solo OFF" }.into(),
                     value_bar: None,
                 });
                 return Ok((out, label));
@@ -205,7 +209,7 @@ impl App {
         };
         // A knob picks up from where the parameter is heard: a live ride, a driving curve, or base.
         let current = self
-            .session
+            .session()
             .performance()
             .live_value(address)
             .or_else(|| {
@@ -236,7 +240,7 @@ impl App {
         };
 
         let (mut out, short_name, val_str) = if self.midi().recording()
-            && self.session.performance().playing
+            && self.session().performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -272,7 +276,7 @@ impl App {
         macro_idx: u8,
     ) -> Result<(Outcome, String)> {
         let current = self.macro_position(macro_idx);
-        let macro_name = self.doc.project().macro_control(macro_idx).map_or_else(
+        let macro_name = self.doc().project().macro_control(macro_idx).map_or_else(
             || cadence_core::macros::MacroControl::default_name(macro_idx),
             |m| m.name.clone(),
         );
@@ -298,7 +302,7 @@ impl App {
         };
 
         let (mut out, short_name, val_str) = if self.midi().recording()
-            && self.session.performance().playing
+            && self.session().performance().playing
             && matches!(
                 message,
                 MidiMessage::Control { .. } | MidiMessage::PitchBend { .. }
@@ -340,8 +344,9 @@ impl App {
             let mut line1 = "Navigate".to_string();
             let mut line2 = String::new();
             if self.macros_focused() {
-                self.workspace.step_macro(
-                    self.doc.project(),
+                let owners = self.owners();
+                owners.workspace.step_macro(
+                    owners.doc.project(),
                     if down {
                         steps as isize
                     } else {
@@ -349,14 +354,14 @@ impl App {
                     },
                 );
                 let slot = self.macro_ui().slot();
-                let (name, val) = self.doc.project().macro_control(slot).map_or_else(
+                let (name, val) = self.doc().project().macro_control(slot).map_or_else(
                     || (cadence_core::macros::MacroControl::default_name(slot), 0.0),
                     |m| (m.name.clone(), m.value),
                 );
                 line1 = format!("M{} {name}", slot + 1);
                 line2 = format!("{:.0}%", val * 100.0);
-            } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Audio {
-                let row = self.capture.step_audio_row(down, steps);
+            } else if self.devices_focused() && self.capture().devices().tab == DevicesTab::Audio {
+                let row = self.capture_mut().step_audio_row(down, steps);
                 line1 = "Audio Device".into();
                 line2 = row.label().into();
             } else if self.devices_focused() {
@@ -367,7 +372,7 @@ impl App {
                 } else {
                     cursor.saturating_sub(steps)
                 };
-                self.capture.select_midi_row(row, mappings.len());
+                self.capture_mut().select_midi_row(row, mappings.len());
                 match super::MidiDeckRow::from_index(self.midi().cursor()) {
                     Some(super::MidiDeckRow::In) => {
                         line1 = "MIDI IN".into();
@@ -411,11 +416,9 @@ impl App {
                     } else {
                         -(steps as isize)
                     };
-                    self.workspace.focus_control(
-                        &controls,
-                        self.control_cursor().saturating_add_signed(delta),
-                    );
-                    if let Some(c) = controls.get(self.workspace.control_cursor()) {
+                    let row = self.control_cursor().saturating_add_signed(delta);
+                    self.workspace_mut().focus_control(&controls, row);
+                    if let Some(c) = controls.get(self.workspace().control_cursor()) {
                         line1 = c.label.clone();
                         line2 = c.display.clone();
                     }
@@ -447,7 +450,7 @@ impl App {
         }
         let mut out = match action {
             MidiTransportAction::PlayPause => {
-                self.apply_play(!self.session.performance().playing)?
+                self.apply_play(!self.session().performance().playing)?
             }
             MidiTransportAction::Stop => self.apply_stop()?,
             MidiTransportAction::Record => self.toggle_midi_record(),
@@ -461,7 +464,7 @@ impl App {
             }
             MidiTransportAction::TapTempo => self.handle_tap_tempo()?,
             MidiTransportAction::PrevSection | MidiTransportAction::NextSection => {
-                let count = self.doc.project().sections.len();
+                let count = self.doc().project().sections.len();
                 if count > 0 {
                     let cur = self.current_section_index().unwrap_or(0);
                     let next = if action == MidiTransportAction::NextSection {
@@ -478,7 +481,7 @@ impl App {
                 if self.macros_focused() {
                     self.toggle_midi_learn()
                 } else if self.devices_focused() {
-                    if self.capture.devices().tab == DevicesTab::Audio {
+                    if self.capture().devices().tab == DevicesTab::Audio {
                         self.activate_audio_deck_row()?
                     } else {
                         self.activate_midi_deck_row()?
@@ -486,7 +489,7 @@ impl App {
                 } else if self.deck_focused() {
                     self.open_current()?
                 } else {
-                    self.apply_play(!self.session.performance().playing)?
+                    self.apply_play(!self.session().performance().playing)?
                 }
             }
             MidiTransportAction::KeepLive => self.keep_all_overrides()?,
@@ -504,9 +507,9 @@ impl App {
     }
 
     fn handle_tap_tempo(&mut self) -> Result<Outcome> {
-        let taps = self.capture.tap_tempo(Instant::now());
+        let taps = self.capture_mut().tap_tempo(Instant::now());
         if taps.len() < 2 {
-            self.feedback.show("Tap Tempo: tap again…".into());
+            self.set_status("Tap Tempo: tap again…");
             return Ok(Outcome {
                 midi_feedback: vec![MidiFeedback::Display {
                     line1: "Tap Tempo".into(),
@@ -532,7 +535,7 @@ impl App {
         let bpm = ((60.0 / avg_dt) * 2.0).round() / 2.0;
         let bpm = bpm.clamp(20.0, 300.0);
         let mut out = self.commit_edit(Edit::SetTempo { bpm })?;
-        self.feedback.show(format!("Tap Tempo → {bpm:.1} BPM"));
+        self.set_status(format!("Tap Tempo → {bpm:.1} BPM"));
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "Tap Tempo".into(),
             line2: format!("{bpm:.1} BPM"),

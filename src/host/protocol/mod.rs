@@ -894,7 +894,7 @@ fn finish_state_response(
     if opts.keys_sent.is_some() || opts.pointer.is_some() {
         response["quit"] = serde_json::json!(opts.quit);
         response["mode"] = serde_json::json!(app.mode_name());
-        response["workspace"] = state_json::workspace_json(app.workspace());
+        response["workspace"] = state_json::workspace_json(app.active_canvas());
         response["focused_deck"] = serde_json::json!(focused_deck_label(app));
     }
     if let Some(keys_sent) = opts.keys_sent {
@@ -1232,7 +1232,7 @@ pub fn execute_host_request(
                         "height": captured.height,
                         "scale": captured.scale,
                         "mode": app.mode_name(),
-                        "workspace": state_json::workspace_json(app.workspace()),
+                        "workspace": state_json::workspace_json(app.active_canvas()),
                         "focused_deck": focused_deck_label(app),
                         "status": app.status(),
                     },

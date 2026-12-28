@@ -198,7 +198,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("node_meta.json"));
 
-    // 1. `r` on literal Notes edits Name & Length while preserving active note steps.
+    // 1. The form on literal Notes edits Name & Length while preserving active note steps.
     let motif_id = app
         .project()
         .nodes
@@ -211,7 +211,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         _ => unreachable!(),
     };
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["2", "r"]).unwrap();
+    app.press_keys(["2", "q", "t", "c", "e"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+u"),
@@ -239,7 +239,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         other => panic!("expected literal Notes, got {other:?}"),
     }
 
-    // 2. `r` on normalized Values edits Name, Period, and ValueMode (`Hold`/`Ramp`) while preserving points.
+    // 2. The form on normalized Values edits Name, Period, and ValueMode (`Hold`/`Ramp`) while preserving points.
     let energy_id = app
         .project()
         .nodes
@@ -248,7 +248,7 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: energy_id }).unwrap();
-    app.press_keys(["2", "r"]).unwrap();
+    app.press_keys(["2", "q", "e"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
     // Keep name (`<Enter>`), set period 32 (`Ctrl+u`, `32<Enter>`), switch ValueMode to Hold (`h`).
     app.press_keys(["Enter", "Ctrl+u", "3", "2", "Enter", "h"])

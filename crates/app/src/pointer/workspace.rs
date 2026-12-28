@@ -54,7 +54,7 @@ impl WorkspaceOp {
             Self::OpenSoundRack { tile, lane, rack } => {
                 if app.has_blocking_overlay()
                     || !app
-                        .workspace
+                        .workspace()
                         .is_sound_destination(app.project(), tile, lane, rack)
                 {
                     return Ok(Outcome::default());
@@ -117,7 +117,7 @@ impl WorkspaceOp {
         let Some(back_idx) = entries.get(index).and_then(|(_, idx)| *idx) else {
             return;
         };
-        if let Some(nav) = app.workspace.return_to(back_idx) {
+        if let Some(nav) = app.workspace_mut().return_to(back_idx) {
             app.restore_navigation(nav);
         }
     }

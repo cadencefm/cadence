@@ -19,7 +19,7 @@ impl App {
                 self.create_voice_rack(name, patch)
             }
             RackRole::Bus => {
-                let id = self.doc.fresh_ids(1)?[0];
+                let id = self.doc().fresh_ids(1)?[0];
                 let out = self.commit(
                     vec![Edit::CreateRack {
                         rack: Rack::bus(id, name),
@@ -30,7 +30,7 @@ impl App {
                 Ok(out)
             }
             RackRole::Return => {
-                let id = self.doc.fresh_ids(1)?[0];
+                let id = self.doc().fresh_ids(1)?[0];
                 let out = self.commit(
                     vec![Edit::CreateRack {
                         rack: Rack::return_rack(id, name),
@@ -52,7 +52,7 @@ impl App {
         );
         ensure!(
             !self
-                .doc
+                .doc()
                 .project()
                 .racks
                 .iter()
@@ -72,7 +72,7 @@ impl App {
     }
 
     pub(crate) fn apply_add_effect(&mut self, rack: RackRef, kind: String) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
+        let id = self.doc().fresh_ids(1)?[0];
         let mut device = EffectDevice::from_kind_name(id, &kind)
             .with_context(|| format!("Effects: {}", EffectDevice::kind_names_hint()))?;
         if device.supports_param(EffectParam::Mix) {
@@ -92,7 +92,7 @@ impl App {
             }],
             format!("Added {kind} device {id}"),
         )?;
-        self.workspace.select_rack(rack);
+        self.workspace_mut().select_rack(rack);
         if in_same_rack {
             self.set_rack_chain_focus(rack, RackChainFocus::Effect(id));
         } else {
@@ -102,80 +102,81 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
-        let (owner, dev) = self.effect(device).context("Effect missing")?;
-        let owner_name = self.rack_name(owner);
-        let project = self.doc.project();
-        let mods = project
-            .modulations
+    /// The rack's own links from an LFO or envelope to one of `device`'s controls.
+    fn effect_mod_links(&self, owner: RackRef, device: Id) -> Vec<u16> {
+        use cadence_core::mixer::RackModTarget;
+        let links = self.rack_ref(owner).map_or(&[][..], |rack| &rack.mod_links);
+        links
             .iter()
-            .filter(|m| {
-                matches!(
-                    m.target,
-                    ParamRef::Effect { device: d, .. } if d == device
-                )
-            })
-            .count();
-        let macro_bindings: usize = project
-            .macros
-            .iter()
-            .map(|mac| {
-                mac.bindings
-                    .iter()
-                    .filter(
-                        |b| matches!(b.target, ParamRef::Effect { device: d, .. } if d == device),
-                    )
-                    .count()
-            })
-            .sum();
-        let mut notes = Vec::new();
-        if mods > 0 {
-            notes.push(format!("{mods} mod{}", if mods == 1 { "" } else { "s" }));
-        }
-        if macro_bindings > 0 {
-            notes.push(format!(
-                "{macro_bindings} macro binding{}",
-                if macro_bindings == 1 { "" } else { "s" }
-            ));
-        }
-        if notes.is_empty() {
-            Ok(format!("Delete effect '{}' on {owner_name}?", dev.name))
-        } else {
-            Ok(format!(
-                "Delete effect '{}' on {owner_name} (removes {})?",
-                dev.name,
-                notes.join(", ")
-            ))
-        }
+            .filter(|link| matches!(link.target, RackModTarget::Effect { device: d, .. } if d == device))
+            .map(|link| link.id)
+            .collect()
     }
 
-    pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        let msg = self.effect_delete_summary(device)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
-        self.feedback.show(msg);
-        Ok(Outcome::default())
+    /// What would go with `device`, described for a prompt. Nothing here is visible on the
+    /// insert itself, so removing it without saying so would lose work unnoticed.
+    pub(crate) fn effect_dependents(&self, device: Id) -> Option<String> {
+        let project = self.doc().project();
+        let owner = self.effect(device)?.0;
+        let links = self.effect_mod_links(owner, device);
+        let on_effect = |address| match address {
+            ParamRef::Effect { device: d, .. } => d == device,
+            ParamRef::RackModLink { rack, link } => rack == owner && links.contains(&link),
+            _ => false,
+        };
+        let values = |values: &[(ParamRef, f32)]| values.iter().filter(|v| on_effect(v.0)).count();
+        let notes: Vec<_> = [
+            (
+                project
+                    .modulations
+                    .iter()
+                    .filter(|m| on_effect(m.target))
+                    .count(),
+                "mod",
+            ),
+            (links.len(), "modulator link"),
+            (
+                project
+                    .macros
+                    .iter()
+                    .flat_map(|mac| &mac.bindings)
+                    .filter(|binding| on_effect(binding.target))
+                    .count(),
+                "macro binding",
+            ),
+            (
+                project.sections.iter().map(|s| values(&s.values)).sum(),
+                "section value",
+            ),
+            (
+                project.instances.iter().map(|i| values(&i.values)).sum(),
+                "visit value",
+            ),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, what)| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+        .collect();
+        (!notes.is_empty()).then(|| notes.join(", "))
+    }
+
+    pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
+        let (owner, dev) = self.effect(device).context("Effect missing")?;
+        let removes = self
+            .effect_dependents(device)
+            .map_or_else(String::new, |links| format!(" (removes {links})"));
+        Ok(format!(
+            "Delete effect '{}' on {}{removes}?",
+            dev.name,
+            self.rack_name(owner)
+        ))
     }
 
     pub(crate) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let name = dev.name.clone();
-        let project = self.doc.project();
-        let pruned_link_ids: Vec<u16> = project
-            .rack_ref(owner)
-            .map(|r| {
-                r.mod_links
-                    .iter()
-                    .filter(|l| {
-                        matches!(
-                            l.target,
-                            cadence_core::mixer::RackModTarget::Effect { device: d, .. }
-                                if d == device
-                        )
-                    })
-                    .map(|l| l.id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let project = self.doc().project();
+        let pruned_link_ids = self.effect_mod_links(owner, device);
         let matches_dev = |addr: ParamRef| {
             matches!(addr, ParamRef::Effect { device: target_dev, .. } if target_dev == device)
                 || matches!(addr, ParamRef::RackModLink { rack: r, link } if r == owner && pruned_link_ids.contains(&link))
@@ -190,7 +191,7 @@ impl App {
         edits.push(Edit::RemoveEffect { device });
         let out = self.commit(edits, format!("Deleted effect {name}"))?;
         if self.detail() == Detail::Effect(device) {
-            self.workspace.select_rack(owner);
+            self.workspace_mut().select_rack(owner);
             self.show_detail(Detail::Rack(owner));
         }
         Ok(out)
@@ -319,7 +320,7 @@ impl App {
         rack: RackRef,
         modulator: u16,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let rack_obj = project.rack_ref(rack).context("Rack missing")?;
         let mod_name = rack_obj
             .modulator(modulator)
@@ -454,7 +455,7 @@ impl App {
         rack: RackRef,
         link: u16,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let rack_obj = project.rack_ref(rack).context("Rack missing")?;
         ensure!(rack_obj.mod_link(link).is_some(), "Modulation link missing");
         let matches_link = |addr: ParamRef| matches!(addr, ParamRef::RackModLink { rack: r, link: l } if r == rack && l == link);
@@ -491,7 +492,7 @@ impl App {
     }
 
     pub(crate) fn rack_delete_summary(&self, id: Id) -> Result<String> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let rack = project.rack(id).context("Rack missing")?;
         let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
         let lane_ids: Vec<Id> = project
@@ -626,14 +627,10 @@ impl App {
                     )
                 }
             }
-            Some(nid) => format!(
-                "Env Source → Node: {}",
-                self.node(nid)
-                    .map_or_else(|| "?".to_string(), |n| n.display_name())
-            ),
+            Some(nid) => format!("Env Source → Node: {}", self.project().node_name(nid)),
         };
         let out = self.commit(vec![edit], label.clone())?;
-        self.feedback.show(label);
+        self.set_status(label);
         Ok(out)
     }
 
@@ -641,12 +638,12 @@ impl App {
         let detail = self.rack_delete_summary(id)?;
         let single_line = detail.replace('\n', " · ");
         self.open_confirm_overlay(ConfirmAction::DeleteRack(id));
-        self.feedback.show(single_line);
+        self.set_status(single_line);
         Ok(Outcome::default())
     }
 
     pub(crate) fn delete_rack_safe(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let rack = project.rack(id).context("Rack missing")?;
         let rack_name = rack.name.clone();
         let was_voice = rack.role() == RackRole::Voice;
@@ -726,11 +723,13 @@ impl App {
             .selected_lane()
             .is_some_and(|lid| lane_ids.contains(&lid))
         {
-            self.workspace
-                .select_lane(self.doc.project().lanes.first().map(|l| l.id));
+            let owners = self.owners();
+            owners
+                .workspace
+                .select_lane(owners.doc.project().lanes.first().map(|l| l.id));
         }
         let next_rack = if was_voice {
-            self.doc
+            self.doc()
                 .project()
                 .voice_racks()
                 .next()
@@ -739,10 +738,10 @@ impl App {
             RackRef::Master
         };
         if self.selected_rack() == RackRef::Rack(id) {
-            self.workspace.select_rack(next_rack);
+            self.workspace_mut().select_rack(next_rack);
         }
         if was_viewing_deleted {
-            self.workspace.select_rack(next_rack);
+            self.workspace_mut().select_rack(next_rack);
             self.show_detail(Detail::Rack(next_rack));
         }
         self.normalize_focus();

@@ -267,13 +267,11 @@ impl Preferences {
                 ))
             }
             Row::Follow => {
-                cfg.default_follow = defaults.map_or_else(
-                    || match cfg.default_follow {
-                        FollowMode::Off => FollowMode::Active,
-                        FollowMode::Active | FollowMode::Suspended => FollowMode::Off,
-                    },
-                    |d| d.default_follow,
-                );
+                let toggled = match cfg.default_follow {
+                    FollowMode::Off => FollowMode::Active,
+                    FollowMode::Active | FollowMode::Suspended => FollowMode::Off,
+                };
+                cfg.default_follow = defaults.map_or(toggled, |d| d.default_follow);
                 Follow(cfg.default_follow)
             }
             Row::AutoRecord => {

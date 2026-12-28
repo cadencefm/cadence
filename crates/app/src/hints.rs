@@ -67,7 +67,7 @@ impl HintList {
                 self.command(ComposeOrCreate, "create");
                 self.group([DuplicateOrDerive, DeleteOrClear], "dup / del");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(RenameOrProperties, "rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
@@ -78,7 +78,7 @@ impl HintList {
             NormalScope::ArrangeEvaluated => {
                 self.gesture("Click", ActivateOrOpen, "provenance");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(RenameOrProperties, "rename");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
                     [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],
@@ -98,13 +98,13 @@ impl HintList {
                 self.add("Drag", "breakpoint");
                 self.group([ExactValueEntry, ActivateOrOpen], "exact");
                 self.group([ResetDefault, DeleteOrClear], "del point");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
             }
             NormalScope::PatternRhythm => {
                 self.gesture("Click", DeleteOrClear, "toggle hit");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
@@ -112,7 +112,7 @@ impl HintList {
             NormalScope::PatternDerived | NormalScope::PatternGenerator => {
                 self.add("Click source", "follow");
                 self.command(MuteOrBypass, "bypass");
-                self.group([DuplicateOrDerive, RenameOrProperties], "fork / edit");
+                self.group([DuplicateOrDerive, RenameOrProperties], "fork / rename");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit");
                 self.command(OpenTargetPie, "pie");
@@ -218,7 +218,7 @@ impl HintList {
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
                 self.group(
                     [DuplicateOrDerive, RenameOrProperties, DeleteOrClear],
-                    "fork / edit / rel",
+                    "fork / rename / rel",
                 );
                 self.command(AuditionTarget, "audition");
                 self.command(OpenSearch, "filter");
@@ -675,7 +675,7 @@ impl crate::state::OverlayStack {
 impl App {
     pub fn mode_name(&self) -> &'static str {
         use crate::state::{ActiveOverlay, WorkspaceMode};
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
             Some(ActiveOverlay::ValueInput(_)) => "VALUE ENTRY",
             Some(ActiveOverlay::Radial(r)) => r.mode_name(),
@@ -704,7 +704,7 @@ impl App {
                 ..
             }) => "ASSETS",
             Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
-            None => match self.input.mode() {
+            None => match self.input().mode() {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
                 WorkspaceMode::Normal => "STUDIO",
                 WorkspaceMode::Jam => "JAM",
@@ -720,7 +720,7 @@ impl App {
         match self.ui_mode_kind() {
             UiModeKind::Jam => ChromeModeBadgeTone::Jam,
             UiModeKind::Compose => ChromeModeBadgeTone::Edit,
-            UiModeKind::Normal | UiModeKind::Overlay => match self.overlays.top() {
+            UiModeKind::Normal | UiModeKind::Overlay => match self.overlays().top() {
                 Some(ActiveOverlay::ValueInput(_)) => ChromeModeBadgeTone::ValueEntry,
                 Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
                     ChromeModeBadgeTone::Stage
@@ -739,17 +739,17 @@ impl App {
     pub fn hints(&self) -> Vec<(String, String)> {
         use crate::state::WorkspaceMode;
         let mut hints = HintList::new(self.binding_hints());
-        if self.overlays.append_hints(
+        if self.overlays().append_hints(
             &mut hints,
             |action| self.confirmation(action).buttons,
-            self.assets.sample_query(),
+            self.assets().sample_query(),
         ) {
             return hints.rows;
         }
-        match self.input.mode() {
+        match self.input().mode() {
             WorkspaceMode::Jam => hints.jam(
-                self.input.lane_layer().is_some(),
-                self.session.is_staging(),
+                self.input().lane_layer().is_some(),
+                self.session().is_staging(),
                 self.jam_bank_count(),
             ),
             WorkspaceMode::Normal if self.is_compose_halo_active() => {
@@ -757,7 +757,7 @@ impl App {
                     hints.add(keys, label);
                 }
             }
-            WorkspaceMode::Normal if self.session.is_staging() => {
+            WorkspaceMode::Normal if self.session().is_staging() => {
                 hints.add(Live::Stage.label(), "finish staging");
                 hints.command(Chord::Undo, "pop");
                 hints.add(DialogAction::Cancel.label(), "discard");
@@ -770,9 +770,9 @@ impl App {
             WorkspaceMode::Normal => hints.workspace(
                 self.normal_scope(),
                 NormalHintFlags {
-                    recording: self.capture.recording().is_active(),
-                    visual_take: self.session.takes().visual_anchor.is_some(),
-                    take_armed: self.session.takes().armed,
+                    recording: self.capture().recording().is_active(),
+                    visual_take: self.session().takes().visual_anchor.is_some(),
+                    take_armed: self.session().takes().armed,
                 },
             ),
         }
@@ -800,12 +800,12 @@ mod tests {
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.session.start_staging();
+        app.session_mut().start_staging();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.session.clear_staging();
+        app.session_mut().clear_staging();
         let hud = app.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud.bank, 0);
         assert_eq!(hud.bank_count, 1);
@@ -829,7 +829,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.session.start_staging();
+        app_lanes.session_mut().start_staging();
         assert!(
             app_lanes
                 .hints()
@@ -837,7 +837,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.session.clear_staging();
+        app_lanes.session_mut().clear_staging();
         let hud1 = app_lanes.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud1.bank, 0);
         assert_eq!(hud1.bank_count, 2);

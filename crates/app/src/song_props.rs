@@ -92,10 +92,10 @@ impl App {
             editing_values: false,
         };
         if edit_title && initial_row == SongPropRow::Title {
-            state.title_buf = Some(self.doc.project().title.to_string());
-            self.feedback.show("Rename Song".into());
+            state.title_buf = Some(self.doc().project().title.to_string());
+            self.set_status("Rename Song");
         } else {
-            self.feedback.show("Song Properties".into());
+            self.set_status("Song Properties");
         }
         self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
@@ -103,7 +103,7 @@ impl App {
     /// What every lane inherits at `song_step`, for the chrome line: `follows Harmony ·
     /// swing 18%`. `None` when nothing is set there.
     pub(crate) fn song_context_label(&self, song_step: u64) -> Option<String> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut parts = Vec::new();
         // The harmony at the playhead: a section or instance may set its own.
         if let Some(harmony) = project
@@ -115,7 +115,7 @@ impl App {
         let feel = project.conductor_feel_at(
             song_step,
             project.conductor_at(song_step),
-            self.session.performance().live_values(),
+            self.session().performance().live_values(),
         );
         if feel > 0.0 {
             parts.push(format!("swing {:.0}%", feel * 100.0));
@@ -125,7 +125,7 @@ impl App {
 
     /// The degree curves the song can follow, in project order.
     pub(crate) fn harmony_candidates(&self) -> Vec<Id> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         project
             .nodes
             .iter()
@@ -162,8 +162,8 @@ impl App {
     }
 
     pub fn song_properties_view(&self) -> Option<SongPropertiesView> {
-        let state = self.overlays.song_props()?;
-        let p = self.doc.project();
+        let state = self.overlays().song_props()?;
+        let p = self.doc().project();
         let rows = SongPropRow::ALL
             .into_iter()
             .enumerate()
@@ -291,8 +291,8 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
-        let p = self.doc.project();
+        let row = SongPropRow::from_index(self.overlays().song_props().map_or(0, |sp| sp.cursor));
+        let p = self.doc().project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
             SongPropRow::Tempo => self.nudge_param(
@@ -436,9 +436,9 @@ impl App {
     }
 
     pub(crate) fn reset_song_property(&mut self) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
+        let row = SongPropRow::from_index(self.overlays().song_props().map_or(0, |sp| sp.cursor));
         let defaults = Project::default();
-        let p = self.doc.project();
+        let p = self.doc().project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
             SongPropRow::Tempo => self.reset_param_default(ParamRef::Song {
@@ -489,7 +489,7 @@ impl App {
                 let addr = ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 };
-                if self.session.performance().live_value(addr).is_some() {
+                if self.session().performance().live_value(addr).is_some() {
                     let name = self.param_label(addr);
                     if let Some(released) = self.release_live_value(addr, &name)? {
                         return Ok(released);
@@ -535,13 +535,13 @@ impl App {
     pub(super) fn handle_song_properties(&mut self, key: KeyEvent) -> Result<Outcome> {
         let repeat = key.kind == KeyEventKind::Repeat;
         if let Some(mut buf) = self
-            .overlays
+            .overlays_mut()
             .song_props_mut()
             .and_then(|sp| sp.title_buf.take())
         {
             match key.code {
                 crate::commands::dialog::CANCEL => {
-                    self.feedback.show("Song rename cancelled".into());
+                    self.set_status("Song rename cancelled");
                     return Ok(Outcome::default());
                 }
                 crate::commands::dialog::ACCEPT if !repeat => {
@@ -549,10 +549,10 @@ impl App {
                         match drafts::form::validate_printable_name("Song title", &buf, 120) {
                             Ok(valid) => valid,
                             Err(err) => {
-                                if let Some(sp) = self.overlays.song_props_mut() {
+                                if let Some(sp) = self.overlays_mut().song_props_mut() {
                                     sp.title_buf = Some(buf);
                                 }
-                                self.feedback.show(format!("{err:#}"));
+                                self.set_status(format!("{err:#}"));
                                 return Ok(Outcome::default());
                             }
                         };
@@ -581,7 +581,7 @@ impl App {
                 }
                 _ => {}
             }
-            if let Some(sp) = self.overlays.song_props_mut() {
+            if let Some(sp) = self.overlays_mut().song_props_mut() {
                 sp.title_buf = Some(buf);
             }
             return Ok(Outcome::default());
@@ -596,20 +596,20 @@ impl App {
         }
 
         if key.code == crate::commands::dialog::CANCEL {
-            if let Some(sp) = self.overlays.song_props_mut() {
+            if let Some(sp) = self.overlays_mut().song_props_mut() {
                 if sp.editing_values {
                     sp.editing_values = false;
-                    self.feedback.show("Song Properties · browse mode".into());
+                    self.set_status("Song Properties · browse mode");
                     return Ok(Outcome::default());
                 }
             }
-            self.overlays.close_song_properties();
-            self.feedback.show("Closed Song Properties".into());
+            self.overlays_mut().close_song_properties();
+            self.set_status("Closed Song Properties");
             return Ok(Outcome::default());
         }
 
         let Some((cursor, editing_values)) = self
-            .overlays
+            .overlays()
             .song_props()
             .map(|sp| (sp.cursor, sp.editing_values))
         else {
@@ -631,7 +631,7 @@ impl App {
         use crate::commands::PropertyVerb;
         match binding.verb {
             PropertyVerb::Navigate(movement) => {
-                if let Some(sp) = self.overlays.song_props_mut() {
+                if let Some(sp) = self.overlays_mut().song_props_mut() {
                     PropertySheet::move_cursor(
                         &mut sp.cursor,
                         &SongPropRow::ALL.map(SongPropRow::group),
@@ -657,11 +657,11 @@ impl App {
     pub(crate) fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
         match active_row {
             SongPropRow::Title => {
-                let title = self.doc.project().title.to_string();
-                if let Some(sp) = self.overlays.song_props_mut() {
+                let title = self.doc().project().title.to_string();
+                if let Some(sp) = self.overlays_mut().song_props_mut() {
                     sp.title_buf = Some(title);
                 }
-                self.feedback.show("Rename Song".into());
+                self.set_status("Rename Song");
                 Ok(Outcome::default())
             }
             SongPropRow::Tempo => self.begin_song_bpm_value_input(String::new()),

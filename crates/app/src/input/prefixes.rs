@@ -11,7 +11,7 @@ impl App {
                 | &ControlTarget::ControlStage { curve: nid, .. },
             ) = self
                 .control_descriptors()
-                .get(self.workspace.control_cursor())
+                .get(self.workspace().control_cursor())
                 .map(|c| &c.target)
             {
                 self.select_node(nid)?;
@@ -28,12 +28,12 @@ impl App {
                         }
                         if matches!(
                             self.control_descriptors()
-                                .get(self.workspace.control_cursor())
+                                .get(self.workspace().control_cursor())
                                 .map(|c| &c.target),
                             Some(ControlTarget::FilterEnvSource(_))
                         ) {
-                            self.feedback.show("Filter uses the Groove Bank · choose a node or fork the active groove"
-                                    .into());
+                            self.set_status("Filter uses the Groove Bank · choose a node or fork the active groove"
+                                    );
                             return Ok(Outcome::default());
                         }
                     }

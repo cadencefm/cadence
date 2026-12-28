@@ -366,7 +366,7 @@ fn recent_project_label(path: &Path) -> String {
 
 impl App {
     pub(super) fn refresh_file_hub_entries(&self, hub: &mut FileHubState) {
-        let io = self.io.as_ref();
+        let io = self.io().as_ref();
         let mut entries = Vec::new();
         let query = hub.query.trim().to_ascii_lowercase();
         let matches = |label: &str, detail: &str| {
@@ -424,7 +424,7 @@ impl App {
                 }
             }
 
-            for ex in discover_bundled_examples(io, self.doc.asset_base()) {
+            for ex in discover_bundled_examples(io, self.doc().asset_base()) {
                 if matches(&ex.label, &ex.detail) {
                     let canon = io
                         .canonicalize(&ex.path)
@@ -435,7 +435,7 @@ impl App {
             }
 
             // Surface `.take.jsonl` files from `<project_dir>/takes/` and `<project_dir>/`.
-            let project_dir = self.doc.asset_base();
+            let project_dir = self.doc().asset_base();
             let take_dirs = [
                 (project_dir.join("takes"), "takes/ · .take.jsonl"),
                 (project_dir.clone(), ".take.jsonl"),
@@ -606,7 +606,7 @@ impl App {
         };
         let exited_dir = hub.dir.clone();
         let exited_canon = self
-            .io
+            .io()
             .canonicalize(&exited_dir)
             .unwrap_or_else(|_| exited_dir.clone());
         hub.dir = parent;
@@ -617,7 +617,7 @@ impl App {
             matches!(e.kind, FileEntryKind::Dir | FileEntryKind::Bundle)
                 && (e.path == exited_dir
                     || self
-                        .io
+                        .io()
                         .canonicalize(&e.path)
                         .is_ok_and(|c| c == exited_canon))
         });
@@ -651,7 +651,7 @@ impl App {
                 p.path.display()
             );
         }
-        peek_file_preview(self.io.as_ref(), &entry.path, entry.kind)
+        peek_file_preview(self.io().as_ref(), &entry.path, entry.kind)
     }
 
     pub(super) fn handle_file_hub_browse_key(
@@ -675,18 +675,16 @@ impl App {
                 self.refresh_file_hub_entries(hub);
             }
             Some(FileVerb::Home) => {
-                if let Some(home) = self.io.home_dir().filter(|p| self.io.is_dir(p)) {
-                    self.feedback
-                        .show(format!("Browsing home · {}", home.display()));
+                if let Some(home) = self.io().home_dir().filter(|p| self.io().is_dir(p)) {
+                    self.set_status(format!("Browsing home · {}", home.display()));
                     self.navigate_file_hub_dir(hub, home);
                 } else {
-                    self.feedback.show("Home directory unavailable".into());
+                    self.set_status("Home directory unavailable");
                 }
             }
             Some(FileVerb::Project) => {
-                let root = self.doc.asset_base().clone();
-                self.feedback
-                    .show(format!("Browsing project folder · {}", root.display()));
+                let root = self.doc().asset_base().clone();
+                self.set_status(format!("Browsing project folder · {}", root.display()));
                 self.navigate_file_hub_dir(hub, root);
             }
             Some(FileVerb::Parent) => {
@@ -761,7 +759,7 @@ mod tests {
                 .unwrap();
         app.open_file_hub(FileHubTab::Quick);
         let paths = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
@@ -809,7 +807,7 @@ mod tests {
         app.open_file_hub(FileHubTab::Quick);
 
         let recent_labels: Vec<String> = app
-            .overlays
+            .overlays()
             .file_hub()
             .expect("file hub")
             .entries

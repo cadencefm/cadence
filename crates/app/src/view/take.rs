@@ -232,22 +232,22 @@ impl TakeSession {
 
 impl App {
     pub(crate) fn take_bar_count(&self) -> usize {
-        self.session
+        self.session()
             .takes()
-            .summary(self.session.performance().next_step)
+            .summary(self.session().performance().next_step)
             .map_or(0, |summary| summary.bars.len())
     }
 
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.session.takes().armed;
+        let take_armed = self.session().takes().armed;
         let active_recording = self.take_recording().is_some();
         let take_capped = self.take_capped();
-        let visual_selecting = self.session.takes().visual_anchor.is_some();
+        let visual_selecting = self.session().takes().visual_anchor.is_some();
 
         let Some(cached) = self
-            .session
+            .session()
             .takes()
-            .summary(self.session.performance().next_step)
+            .summary(self.session().performance().next_step)
         else {
             return TakeDeckView {
                 take_armed,
@@ -268,13 +268,13 @@ impl App {
 
         let total_bars = cached.bars.len();
         let cursor_bar = self
-            .session
+            .session()
             .takes()
             .cursor_bar
             .min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
-            self.session.takes().mark_start,
-            self.session.takes().mark_end,
+            self.session().takes().mark_start,
+            self.session().takes().mark_end,
             cursor_bar,
             total_bars,
         );

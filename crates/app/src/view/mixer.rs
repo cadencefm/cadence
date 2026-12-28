@@ -248,7 +248,7 @@ impl App {
         let project = self.project();
         let all = self.all_racks();
         let solo_audition = self.is_solo_auditioning();
-        let (selected_index, window) = self.workspace.mixer_window(tile, project, &all);
+        let (selected_index, window) = self.workspace().mixer_window(tile, project, &all);
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
@@ -482,7 +482,7 @@ impl App {
             zoom: window.zoom(),
             racks,
             selected_index,
-            hovered_rack: self.workspace.hovered_mixer_rack(tile.id),
+            hovered_rack: self.workspace().hovered_mixer_rack(tile.id),
             shortcut_hint: self.mixer_shortcut_hint(tile.id),
             bank_follow_selection: window.bank_follow(),
             detail_follow_selection: window.detail_follow(),
@@ -496,7 +496,8 @@ impl App {
     }
 
     pub(crate) fn sync_mixer_scroll(&mut self) {
-        self.workspace.sync_mixer(self.doc.project());
+        let owners = self.owners();
+        owners.workspace.sync_mixer(owners.doc.project());
     }
 }
 

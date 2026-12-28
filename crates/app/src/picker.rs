@@ -307,7 +307,7 @@ impl App {
     fn replace_picker_items(&self, what: Replace, current: Id) -> Vec<(Id, String, String)> {
         match what {
             Replace::Node => {
-                let project = self.doc.project();
+                let project = self.doc().project();
                 let counts = project.pointer_counts();
                 let current_name = project
                     .node(current)
@@ -337,7 +337,7 @@ impl App {
                 ranked.into_iter().map(|(_, item)| item).collect()
             }
             Replace::Rack => self
-                .doc
+                .doc()
                 .project()
                 .racks
                 .iter()
@@ -354,7 +354,7 @@ impl App {
     pub(super) fn open_replace(&mut self, placement: Id, what: Replace) -> Result<Outcome> {
         let (lane, p) = self.placement(placement).context("Placement missing")?;
         let bar = self
-            .doc
+            .doc()
             .project()
             .bar_map()
             .bar_at_step(p.start_step.max(0) as u64)
@@ -436,7 +436,7 @@ impl App {
     }
 
     pub(crate) fn open_pin_value_picker(&mut self, scope: PinScope) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let label = scope.label(project)?;
         let existing = scope.values(project)?;
         let all = self.all_bindable_macro_targets();
@@ -468,7 +468,7 @@ impl App {
         &mut self,
         slot: ConductorSlotParam,
     ) -> Result<Outcome> {
-        let sections: Vec<Id> = self.doc.project().sections.iter().map(|s| s.id).collect();
+        let sections: Vec<Id> = self.doc().project().sections.iter().map(|s| s.id).collect();
         ensure!(
             !sections.is_empty(),
             "Create a section before setting section {}",
@@ -487,7 +487,7 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(idx, &sid)| {
-                let sec = self.doc.project().section(sid)?;
+                let sec = self.doc().project().section(sid)?;
                 let cur = match slot {
                     ConductorSlotParam::Tempo => sec.conductor.tempo.map_or_else(
                         || "Inherited (song)".into(),
@@ -520,7 +520,7 @@ impl App {
         );
         let lane_name = lane_obj.name.clone();
         let existing: HashSet<Id> = lane_obj.launch.iter().map(|e| e.node).collect();
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut candidates: Vec<(bool, (Id, String, String))> = self
             .visible_nodes()
             .into_iter()
@@ -557,13 +557,13 @@ impl App {
 
     pub(crate) fn open_move_effect_rack_picker(&mut self, device_id: Id) -> Result<Outcome> {
         let (owner, dev) = self
-            .doc
+            .doc()
             .project()
             .device(device_id)
             .context("Effect device missing")?;
         let dev_name = dev.name.clone();
         let mut items: Vec<(Id, String, String)> = self
-            .doc
+            .doc()
             .project()
             .racks
             .iter()
@@ -577,7 +577,7 @@ impl App {
                 (r.id, r.name.clone(), detail)
             })
             .collect();
-        let master_fx = self.doc.project().master.chain.len();
+        let master_fx = self.doc().project().master.chain.len();
         items.push((
             0,
             "Master".into(),
@@ -606,7 +606,7 @@ impl App {
         start_step: u32,
     ) -> Result<Outcome> {
         let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut items: Vec<(Id, String, String)> = self
             .visible_nodes()
             .into_iter()
@@ -644,7 +644,7 @@ impl App {
             .material
             .edit_scope
             .ensure_stage_editable()?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let anchor = project.node(anchor_node).context("Material node missing")?;
         let anchor_name = anchor.display_name();
         let anchor_type = project.node_type(anchor_node)?;
@@ -1021,7 +1021,7 @@ impl App {
             .material
             .edit_scope
             .ensure_stage_editable()?;
-        let project = self.doc.project();
+        let project = self.doc().project();
         let target = project.node(target_node).context("Stage node missing")?;
         let roles = target.body.source_roles();
         let (current_side_id, role_label) = roles
@@ -1060,10 +1060,8 @@ impl App {
     }
 
     pub(crate) fn open_material_uses_picker(&mut self, node_id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
-        let node_name = project
-            .node(node_id)
-            .map_or_else(|| "Material".into(), Node::display_name);
+        let project = self.doc().project();
+        let node_name = project.node_name(node_id);
         let mut targets: Vec<(Id, Id, u32)> = Vec::new();
         let mut items: Vec<(Id, String, String)> = Vec::new();
         let bar_map = project.bar_map();
@@ -1074,9 +1072,7 @@ impl App {
             };
             let Some(pl) = block.as_play() else { continue };
             let lane_name = project.lane(at.lane).map_or("Lane", |l| l.name.as_str());
-            let name = project
-                .node(pl.node)
-                .map_or_else(|| "Material".into(), Node::display_name);
+            let name = project.node_name(pl.node);
             let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(at.song_step));
             let section = block
                 .home
@@ -1092,8 +1088,7 @@ impl App {
             targets.push((at.lane, at.placement, at.song_step));
         }
         if items.is_empty() {
-            self.feedback
-                .show(format!("'{node_name}' is not placed on Score yet"));
+            self.set_status(format!("'{node_name}' is not placed on Score yet"));
             return Ok(Outcome::default());
         }
         self.open_picker(Picker {
@@ -1121,7 +1116,7 @@ impl App {
             !items.is_empty(),
             "Create a node before selecting a Cycle launch boundary"
         );
-        let current = match self.doc.project().timing.launch {
+        let current = match self.doc().project().timing.launch {
             cadence_core::material::Boundary::Cycle { node } => Some(node),
             _ => None,
         };
@@ -1186,7 +1181,7 @@ impl App {
         );
         let rack_name = r.name.clone();
         let current_out = r.out.output;
-        let targets = cadence_core::mixer::valid_output_targets(&self.doc.project().racks, rack);
+        let targets = cadence_core::mixer::valid_output_targets(&self.doc().project().racks, rack);
         let items: Vec<(Id, String, String)> = targets
             .into_iter()
             .map(|dest| match dest {
@@ -1921,7 +1916,7 @@ impl App {
         let fi_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.workspace.sample().cursor_frame(),
+            self.workspace().sample().cursor_frame(),
             sr,
             None,
             true,
@@ -1929,7 +1924,7 @@ impl App {
         let fo_frames = crate::sample_deck::compute_fade_frames_for_cursor(
             crop_start,
             crop_end,
-            self.workspace.sample().cursor_frame(),
+            self.workspace().sample().cursor_frame(),
             sr,
             None,
             false,
@@ -2019,7 +2014,7 @@ impl App {
 
         // 2. Smart Macros (Project Macros M1–M8 + Focused Smart Macros 1–8)
         for slot in 0..cadence_core::macros::MAX_PROJECT_MACROS {
-            let mname = self.doc.project().macro_control(slot as u8).map_or_else(
+            let mname = self.doc().project().macro_control(slot as u8).map_or_else(
                 || cadence_core::macros::MacroControl::default_name(slot as u8),
                 |m| m.name.clone(),
             );
@@ -2038,9 +2033,9 @@ impl App {
         }
 
         // 3. Sections (all project sections, or slots 1–8)
-        let sec_count = self.doc.project().sections.len().max(8);
+        let sec_count = self.doc().project().sections.len().max(8);
         for index in 0..sec_count {
-            let label = self.doc.project().sections.get(index).map_or_else(
+            let label = self.doc().project().sections.get(index).map_or_else(
                 || format!("Section {}", index + 1),
                 |s| format!("Section {} · {}", index + 1, s.name),
             );
@@ -2063,10 +2058,10 @@ impl App {
             "Master · Gain".into(),
             "Master Rack output fader".into(),
         );
-        let lane_count = self.doc.project().lanes.len().max(4);
+        let lane_count = self.doc().project().lanes.len().max(4);
         for lane_index in 0..lane_count {
             let lane_name = self
-                .doc
+                .doc()
                 .project()
                 .lanes
                 .get(lane_index)
@@ -2086,7 +2081,7 @@ impl App {
                 format!("Solo Lane {} · {lane_name}", lane_index + 1),
                 "Toggle lane solo".into(),
             );
-            if let Some(lane) = self.doc.project().lanes.get(lane_index) {
+            if let Some(lane) = self.doc().project().lanes.get(lane_index) {
                 for (slot_index, launch) in lane.launch.iter().enumerate() {
                     let nname = self.lane_launch_label(lane.id, launch.node);
                     push_target(
@@ -2126,12 +2121,12 @@ impl App {
     pub(crate) fn open_audio_output_picker(&mut self) -> Result<Outcome> {
         let mut devices: Vec<Option<String>> = vec![None];
         let mut items: Vec<(Id, String, String)> = Vec::new();
-        let detail = match &self.capture.devices().inventory.active_output {
+        let detail = match &self.capture().devices().inventory.active_output {
             Some(active) => format!("Follow OS default output (active: {active})"),
             None => "Follow OS default audio output device".into(),
         };
         items.push((0, "System Default".into(), detail));
-        for dev in &self.capture.devices().inventory.outputs {
+        for dev in &self.capture().devices().inventory.outputs {
             let idx = devices.len() as Id;
             let mut tags = vec![format!("{} ch", dev.channels)];
             if dev.default_sample_rate > 0 {
@@ -2140,7 +2135,8 @@ impl App {
             if dev.is_default {
                 tags.push("OS Default".into());
             }
-            if self.capture.devices().inventory.active_output.as_deref() == Some(dev.name.as_str())
+            if self.capture().devices().inventory.active_output.as_deref()
+                == Some(dev.name.as_str())
             {
                 tags.push("Active".into());
             }
@@ -2169,7 +2165,7 @@ impl App {
             "None".into(),
             "Disable audio input (no OS microphone stream opened)".into(),
         )];
-        for dev in &self.capture.devices().inventory.inputs {
+        for dev in &self.capture().devices().inventory.inputs {
             let idx = devices.len() as Id;
             let mut tags = vec![format!("{} ch", dev.channels)];
             if dev.default_sample_rate > 0 {
@@ -2197,7 +2193,7 @@ impl App {
 
     pub(crate) fn open_audio_sample_rate_picker(&mut self) -> Result<Outcome> {
         let mut rates: Vec<Option<u32>> = vec![None];
-        let active_sr = self.capture.devices().inventory.active_sample_rate;
+        let active_sr = self.capture().devices().inventory.active_sample_rate;
         let auto_detail = if active_sr > 0 {
             format!(
                 "Use hardware device default (active: {})",
@@ -2284,8 +2280,12 @@ impl App {
             GraphCable::Modulation(id) => self.begin_workflow(WorkflowKind::EditModulation(id)),
             GraphCable::MacroBinding { index, binding } => {
                 self.push_back();
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), Some(binding));
+                let owners = self.owners();
+                owners.workspace.focus_macro(
+                    owners.doc.project(),
+                    usize::from(index),
+                    Some(binding),
+                );
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 Ok(Outcome::default())
             }
@@ -2304,20 +2304,20 @@ impl App {
     }
 
     fn open_picker(&mut self, picker: Picker) {
-        self.feedback.show(picker.choice_status());
-        self.overlays.open_picker(Box::new(picker));
+        self.set_status(picker.choice_status());
+        self.overlays_mut().open_picker(Box::new(picker));
     }
 
     pub fn picker_searching(&self) -> bool {
-        self.overlays.picker().is_some_and(Picker::searching)
+        self.overlays().picker().is_some_and(Picker::searching)
     }
 
     pub fn picker_query(&self) -> &str {
-        self.overlays.picker().map_or("", Picker::query)
+        self.overlays().picker().map_or("", Picker::query)
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
-        let picker = self.overlays.picker()?;
+        let picker = self.overlays().picker()?;
         let visible = picker.visible();
         Some(PickerView {
             title: picker.title.clone(),
@@ -2337,7 +2337,8 @@ impl App {
     }
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(picker) = self.overlays.picker_mut() else {
+        let owners = self.owners();
+        let Some(picker) = owners.overlays.picker_mut() else {
             return Ok(Outcome::default());
         };
         // Digits outside the filter address visible choices, including 0 for the tenth.
@@ -2359,18 +2360,18 @@ impl App {
         let searching = picker.searching();
         let outcome = picker.list.handle_key(key, Picker::matches);
         if searching != picker.searching() || outcome == FilterListKeyOutcome::PreviewChanged {
-            self.feedback.show(picker.choice_status());
+            owners.feedback.show(picker.choice_status());
         }
         match outcome {
             FilterListKeyOutcome::CancelBrowser => {
                 let message = picker.purpose.cancel_message();
-                self.overlays.take_picker();
+                self.overlays_mut().take_picker();
                 let out = if self.is_any_auditioning() {
                     self.stop_audition()?
                 } else {
                     Outcome::default()
                 };
-                self.feedback.show(message.into());
+                self.set_status(message);
                 return Ok(out);
             }
             FilterListKeyOutcome::CommitBrowser => return self.choose_picked(None),
@@ -2383,7 +2384,7 @@ impl App {
         if let Some(crate::commands::browser::PickerVerb::Audition) =
             crate::commands::browser::PickerVerb::resolve(key)
         {
-            let Some(picker) = self.overlays.picker() else {
+            let Some(picker) = self.overlays().picker() else {
                 return Ok(Outcome::default());
             };
             if !picker.supports_audition() {
@@ -2435,7 +2436,7 @@ impl App {
                 Purpose::LaunchCycle | Purpose::FilterEnvSource { .. } => {
                     if chosen_id != 0
                         && self
-                            .doc
+                            .doc()
                             .project()
                             .node_type(chosen_id)
                             .is_ok_and(|t| t == NodeType::Notes)
@@ -2485,7 +2486,7 @@ impl App {
 
     pub(crate) fn choose_picked(&mut self, index: Option<usize>) -> Result<Outcome> {
         let chosen = {
-            let Some(picker) = self.overlays.picker() else {
+            let Some(picker) = self.overlays().picker() else {
                 return Ok(Outcome::default());
             };
             let visible = picker.visible();
@@ -2493,7 +2494,7 @@ impl App {
             match visible.get(target_idx) {
                 Some((id, _, _)) => *id,
                 None => {
-                    self.feedback.show(match index {
+                    self.set_status(match index {
                         Some(digit) if !visible.is_empty() => {
                             format!("Choice {} out of range (1..={})", digit + 1, visible.len())
                         }
@@ -2503,7 +2504,7 @@ impl App {
                 }
             }
         };
-        let picker = self.overlays.take_picker().context("No picker")?;
+        let picker = self.overlays_mut().take_picker().context("No picker")?;
         let mut out = if self.is_any_auditioning() {
             self.stop_audition()?
         } else {
@@ -2546,12 +2547,12 @@ impl App {
                     let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
                     let name = crate::unique_name_in(
                         &format!("{lane_name} clip"),
-                        self.doc.project().nodes.iter().filter_map(Node::name_str),
+                        self.doc().project().nodes.iter().filter_map(Node::name_str),
                     );
-                    let steps = self.doc.project().time_signature_at(0).steps_per_bar();
-                    let ids = self.doc.fresh_ids(1)?;
+                    let steps = self.doc().project().time_signature_at(0).steps_per_bar();
+                    let ids = self.doc().fresh_ids(1)?;
                     let node_id = ids[0];
-                    let res = self.commit(
+                    let res = self.commit_by_id(
                         vec![
                             Edit::PutNode {
                                 node: Node {
@@ -2676,9 +2677,14 @@ impl App {
                 let cid = *cables
                     .get(chosen as usize)
                     .context("Cable choice missing")?;
+                let owners = self.owners();
                 ensure!(
-                    self.workspace
-                        .select_patchbay_cable(self.doc.project(), rack, zone_id, cid),
+                    owners.workspace.select_patchbay_cable(
+                        owners.doc.project(),
+                        rack,
+                        zone_id,
+                        cid
+                    ),
                     "Cable or zone changed"
                 );
                 self.begin_param_value_input(
@@ -2699,8 +2705,10 @@ impl App {
                     .project()
                     .macro_control(slot)
                     .and_then(|m| m.bindings.iter().position(|b| b.target == target));
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(slot), binding);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(slot), binding);
                 res
             }
             Purpose::LinkMenu { actions } => {
@@ -2833,12 +2841,12 @@ impl App {
                 };
                 let position = self.rack_chain(target).len();
                 let (owner, _) = self
-                    .doc
+                    .doc()
                     .project()
                     .device(device_id)
                     .context("Effect device missing")?;
                 if owner == target {
-                    self.feedback.show("Effect already on that rack".into());
+                    self.set_status("Effect already on that rack");
                     Outcome::default()
                 } else {
                     let res = self.apply_move_effect(device_id, target, position)?;
@@ -2869,16 +2877,12 @@ impl App {
                 side_index,
             } => {
                 let mut node = self
-                    .doc
+                    .doc()
                     .project()
                     .node(target_node)
                     .cloned()
                     .context("Stage node missing")?;
-                let new_name = self
-                    .doc
-                    .project()
-                    .node(chosen)
-                    .map_or_else(|| "Node".into(), Node::display_name);
+                let new_name = self.doc().project().node_name(chosen);
                 let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body else {
                     bail!("Selected stage no longer has a side input");
                 };
@@ -2887,10 +2891,10 @@ impl App {
                     return Ok(out);
                 }
                 *slot = chosen;
-                let scope = self.workspace.material_state().edit_scope;
+                let scope = self.workspace().material_state().edit_scope;
                 let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let out = self.commit(vec![Edit::PutNode { node }], label)?;
                 let effective = self
                     .project()
                     .resolve_node_override(scope.override_scope(), authored)
@@ -2907,8 +2911,7 @@ impl App {
                 }
                 self.select_arrange_placement(lane_id, placement_id, start_step);
                 self.sync_view();
-                self.feedback
-                    .show(format!("Jumped to placement at step {}", start_step + 1));
+                self.set_status(format!("Jumped to placement at step {}", start_step + 1));
                 Outcome::default()
             }
         };

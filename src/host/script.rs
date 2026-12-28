@@ -150,7 +150,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "active": live["active"].as_array().map_or(0, Vec::len),
             "pending": live["pending"].as_array().map_or(0, Vec::len),
             "launchables": app.project().lanes.iter().map(|l| l.launch.len()).sum::<usize>(),
-            "workspace": state_json::workspace_json(app.workspace()),
+            "workspace": state_json::workspace_json(app.active_canvas()),
             "quit": quit,
         });
         let project = state_json::project_to_json(app.project())?;

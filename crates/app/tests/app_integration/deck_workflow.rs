@@ -198,7 +198,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     assert!(a.deck_pinned(), "the rack deck is pinned to its sound");
     a.press_keys(["2"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.focus()),
+        (a.active_canvas(), a.focus()),
         (Workspace::Pattern, Focus::Canvas)
     );
     assert_eq!(a.detail(), target, "the pinned deck keeps its sound");
@@ -357,7 +357,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.workspace_zoomed());
     let initial = (
-        a.workspace(),
+        a.active_canvas(),
         a.focus(),
         a.scope(),
         a.selected_node(),
@@ -406,7 +406,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(
         (
-            a.workspace(),
+            a.active_canvas(),
             a.focus(),
             a.scope(),
             a.selected_node(),
