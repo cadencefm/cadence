@@ -16,29 +16,47 @@ pub use controller::VirtualController;
 /// Input in the order the driver delivered it, before any musical meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceivedMidi {
-    /// `at` counts from an arbitrary moment chosen by the driver. Compare it only
-    /// with other messages from the same connection.
-    Message { at: Duration, message: MidiMessage },
+    Message {
+        at: DriverTime,
+        message: MidiMessage,
+    },
     /// Messages that never arrived, so they have no time of their own.
     Lost(NonZeroU64),
 }
 
-impl From<ReceivedMidi> for MidiInputEvent {
-    fn from(received: ReceivedMidi) -> Self {
-        match received {
-            ReceivedMidi::Message { message, .. } => Self::Message(message),
-            ReceivedMidi::Lost(count) => Self::Lost(count),
+impl ReceivedMidi {
+    /// The event alone, for a listener that acts on it as soon as it hears it.
+    pub fn without_time(self) -> MidiInputEvent {
+        match self {
+            Self::Message { message, .. } => MidiInputEvent::Message(message),
+            Self::Lost(count) => MidiInputEvent::Lost(count),
         }
+    }
+}
+
+/// When the driver says a message arrived. Each connection counts from a moment of its
+/// own, so this can be measured against another message but not against any other clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverTime {
+    micros: u64,
+}
+
+impl DriverTime {
+    /// The time between two messages, or `None` if this one came before `earlier`.
+    /// That can also mean that the input was reconnected and its clock started again.
+    pub fn checked_since(self, earlier: Self) -> Option<Duration> {
+        self.micros
+            .checked_sub(earlier.micros)
+            .map(Duration::from_micros)
     }
 }
 
 #[cfg(any(feature = "midi", test))]
 mod ring {
-    use super::{MidiMessage, ReceivedMidi};
+    use super::{DriverTime, MidiMessage, ReceivedMidi};
     use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
 
     pub(super) const MIDI_RING_CAP: usize = 512; // power of two
 
@@ -211,7 +229,9 @@ mod ring {
                 let slot = &ring.slots[head & (MIDI_RING_CAP - 1)];
                 report_gap(slot.dropped_before.load(Ordering::Relaxed), &mut events);
                 if let Some(message) = unpack(slot.message.load(Ordering::Relaxed)) {
-                    let at = Duration::from_micros(slot.at_micros.load(Ordering::Relaxed));
+                    let at = DriverTime {
+                        micros: slot.at_micros.load(Ordering::Relaxed),
+                    };
                     events.push(ReceivedMidi::Message { at, message });
                 }
                 head = head.wrapping_add(1);
@@ -709,7 +729,7 @@ mod tests {
 
     fn received(message: MidiMessage) -> ReceivedMidi {
         ReceivedMidi::Message {
-            at: Duration::ZERO,
+            at: DriverTime { micros: 0 },
             message,
         }
     }
@@ -797,7 +817,7 @@ mod tests {
             assert!(sender.push(at, msg));
         }
         let expected: Vec<_> = (0..)
-            .map(Duration::from_micros)
+            .map(|micros| DriverTime { micros })
             .zip(samples)
             .map(|(at, message)| ReceivedMidi::Message { at, message })
             .collect();
@@ -820,6 +840,15 @@ mod tests {
         assert_eq!(first_half.len() + second_half.len(), MIDI_RING_CAP + 1);
         assert!(matches!(second_half.last(), Some(ReceivedMidi::Lost(n)) if n.get()==17));
         assert!(receiver.drain(MIDI_RING_CAP).is_empty());
+    }
+
+    #[test]
+    fn driver_time_measures_forward_and_refuses_a_clock_that_started_again() {
+        let at = |micros| DriverTime { micros };
+        let gap = at(812_345_600_500).checked_since(at(812_345_600_000));
+        assert_eq!(gap, Some(Duration::from_micros(500)));
+        assert_eq!(at(7).checked_since(at(7)), Some(Duration::ZERO));
+        assert_eq!(at(2_000).checked_since(at(812_345_600_000)), None);
     }
 
     #[test]

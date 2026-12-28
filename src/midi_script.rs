@@ -1,9 +1,10 @@
 //! The text form of a controller performance. `cadence-midi-log` writes it from a
 //! physical controller and `cadence-midi` plays it through a virtual one.
 use anyhow::{bail, ensure, Context, Result};
-use cadence_engine::midi::{MidiMessage, ReceivedMidi};
+use cadence_engine::midi::{DriverTime, MidiMessage, ReceivedMidi};
 use std::fmt;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -128,7 +129,7 @@ impl fmt::Display for Command {
 /// Writes a performance as it arrives, timed from its first message.
 pub struct Log<W> {
     out: W,
-    start: Option<Duration>,
+    start: Option<DriverTime>,
     length: Duration,
     messages: usize,
     lost: u64,
@@ -153,22 +154,29 @@ impl<W: Write> Log<W> {
         for event in received {
             match event {
                 ReceivedMidi::Message { at, message } => {
-                    let at = at.saturating_sub(*self.start.get_or_insert(at));
-                    let command = Command::Send {
-                        at: Some(at),
-                        message,
-                    };
-                    writeln!(self.out, "{command}")?;
-                    self.length = self.length.max(at);
-                    self.messages += 1;
+                    let start = *self.start.get_or_insert(at);
+                    self.message(at.checked_since(start), message)?;
                 }
-                ReceivedMidi::Lost(count) => {
-                    writeln!(self.out, "# {count} messages lost here")?;
-                    self.lost += count.get();
-                }
+                ReceivedMidi::Lost(count) => self.gap(count)?,
             }
         }
         self.out.flush()
+    }
+
+    /// Positions never go back. A message without one happened at the last known moment.
+    fn message(&mut self, at: Option<Duration>, message: MidiMessage) -> io::Result<()> {
+        self.length = self.length.max(at.unwrap_or_default());
+        let command = Command::Send {
+            at: Some(self.length),
+            message,
+        };
+        self.messages += 1;
+        writeln!(self.out, "{command}")
+    }
+
+    fn gap(&mut self, count: NonZeroU64) -> io::Result<()> {
+        self.lost += count.get();
+        writeln!(self.out, "# {count} messages lost here")
     }
 
     pub fn messages(&self) -> usize {
@@ -188,7 +196,6 @@ impl<W: Write> Log<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::num::NonZeroU64;
 
     fn send(at: Option<Duration>, message: MidiMessage) -> Command {
         Command::Send { at, message }
@@ -256,23 +263,15 @@ mod tests {
             MidiMessage::Mmc { command: 2 },
             MidiMessage::NoteOff { channel, note: 60 },
         ];
-        let origin = Duration::from_secs(812_345);
         let time = |index: usize| Duration::from_micros(index as u64 * 333_333);
-        let mut played: Vec<_> = messages
-            .iter()
-            .enumerate()
-            .map(|(index, &message)| ReceivedMidi::Message {
-                at: origin + time(index),
-                message,
-            })
-            .collect();
-        played.insert(3, ReceivedMidi::Lost(NonZeroU64::new(4).unwrap()));
-
         let mut text = Vec::new();
         let mut log = Log::new(&mut text);
-        let later = played.split_off(2);
-        log.record(played).unwrap();
-        log.record(later).unwrap();
+        for (index, message) in messages.into_iter().enumerate() {
+            if index == 3 {
+                log.gap(NonZeroU64::new(4).unwrap()).unwrap();
+            }
+            log.message(Some(time(index)), message).unwrap();
+        }
         assert_eq!((log.messages(), log.lost()), (messages.len(), 4));
         assert_eq!(log.length(), time(messages.len() - 1));
 
