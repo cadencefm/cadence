@@ -165,12 +165,12 @@ For a 14-step motif in 16-step bars, the motif and bar starts coincide after 112
 Select **Bass** in the lane gutter and press `Q`. The menu is titled with that lane. Every direct key now means the same lane: `R` renames it, `W` mutes it, `S` solos it. The answer comes from the addressed lens, so a composer working from the keyboard and a player pointing at a strip can both predict it.
 
 1. An eligible object under the pointer comes first.
-2. Otherwise use the lens's selection, from the most specific object to the least. In the Score that is the placement, then the lane, then the section under the cursor.
+2. Otherwise use the lens's selection. The Score's bottom bar shows it: the placement, lane or section last chosen. Moving the cursor returns to the placement under it, or to the lane when nothing plays there.
 3. A multiple selection takes `D` and `X` as a group.
 
 `X` removes the addressed item. `Shift+X` removes a container: the addressed object when it is a lane, section or rack, otherwise the object that owns it. A placement written in a section belongs to that section. A placement on the song belongs to its lane. Removing a container asks first and names it.
 
-Mute and solo belong to a part, so `W` and `S` on a placement act on its lane. A verb that does not apply says so and changes nothing. It never moves on to a neighbor. A clip is titled with the phrase it plays, so `R` on a placement renames that phrase and shows how many uses share the name. A section opens its properties with the name first, because its length and key are set there too.
+Mute and solo belong to a part, so `W` and `S` on a placement act on its lane. A verb that does not apply says so and changes nothing. It never moves on to a neighbor. Using `W` or `S` on the lane you are already in keeps your placement or section selected. A placement is titled with the phrase it plays, so `R` on a placement renames that phrase and shows how many uses share the name. A section opens its properties with the name first, because its length and key are set there too.
 
 ### 3.2 Trackpad, Scroll & Zoom Ergonomics
 - **Mixer, Bank and Macros.** The hovered tile owns both zoom axes. Horizontal zoom changes strip or card density. Vertical zoom changes the space for mixer chips, Bank rows or Macro bindings. The chosen text scale remains stable. Reset affects only the addressed tile. A pinned Mixer keeps its selected rack while following siblings track the shared subject. A Bank filter stays with its tile.
