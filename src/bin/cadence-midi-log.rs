@@ -3,9 +3,9 @@ use anyhow::{ensure, Context, Result};
 use cadence::midi_script::Log;
 use cadence_engine::midi::{self, ReceivedMidi};
 use clap::Parser;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,11 +39,26 @@ struct Args {
     midi_in: String,
 }
 
+/// Whether `path` still leads to the file with this metadata. Someone may have replaced it.
+#[cfg(unix)]
+fn is_at(path: &Path, file: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (file.dev(), file.ino()))
+}
+
+#[cfg(not(unix))]
+fn is_at(_path: &Path, _file: &Metadata) -> bool {
+    true
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let mut input = midi::connect(&args.midi_in)?;
     let file = File::create_new(&args.file)
         .with_context(|| format!("Creating {}", args.file.display()))?;
+    let created = file
+        .metadata()
+        .with_context(|| format!("Reading {}", args.file.display()))?;
     let mut log = Log::new(io::BufWriter::new(file));
     let writing = || format!("Writing {}", args.file.display());
     writeln!(
@@ -78,7 +93,10 @@ fn main() -> Result<()> {
     let recording = log.finish(heard.elapsed()).with_context(writing)?;
 
     if recording.is_empty() {
-        fs::remove_file(&args.file).with_context(|| format!("Removing {}", args.file.display()))?;
+        if is_at(&args.file, &created) {
+            let removing = || format!("Removing {}", args.file.display());
+            fs::remove_file(&args.file).with_context(removing)?;
+        }
         writeln!(io::stdout(), "Nothing was played, so no file was saved")?;
     } else {
         writeln!(

@@ -133,6 +133,8 @@ fn a_key_held_until_the_recording_stops_keeps_its_length() {
     let file = dir.path().join("idea.txt");
     let (name, mut keys) = controller("held");
     let recorder = record(&name, &file);
+    // The key's length counts from its press, not from the start of the recording.
+    sleep(HOLD);
     let pressed = Instant::now();
     keys.send(KEY).unwrap();
     sleep(HOLD);
@@ -176,6 +178,13 @@ fn a_recording_of_nothing_leaves_its_name_free_for_the_next_one() {
     let said = text(&output.stdout);
     assert!(said.starts_with("Nothing was played"), "{said}");
     assert!(!file.exists());
+
+    let recorder = record(&name, &file);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "another take").unwrap();
+    assert!(press_enter(recorder).status.success());
+    assert_eq!(std::fs::read(&file).unwrap(), b"another take");
+    std::fs::remove_file(&file).unwrap();
 
     let recorder = record(&name, &file);
     keys.send(KEY).unwrap();
