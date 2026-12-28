@@ -33,7 +33,7 @@ Useful options when starting a session include the following.
 | `--sample-roots-only` | Limit browsing to explicitly supplied sample roots. Project-relative samples still resolve. |
 | `--list-midi` | List ports and exit. Use `--midi-in NAME` and `--midi-out NAME` to select ports by name at launch. See [MIDI setup](06-devices-audio-and-midi.md#connect-a-midi-controller). |
 | `--session-dir DIR` | Choose a session directory for locks, recovery data, takes and the default control socket |
-| `--recover` | Restore the session recovery snapshot. Inspect the result and save it to the desired location. |
+| `--recover` | Bring back the unsaved work from the last interrupted session. Listen, then choose what to keep. **Save** replaces the saved song and **Save As** keeps both. Undo takes the recovered edits out again, though recovered mutes and solos stay. The work then waits for the next `--recover`, even if you save or quit without it. To let it go, choose **Discard & Quit** in the editor while it is in the song. If earlier interrupted sessions also left unsaved work, the status counts the snapshots that remain. Launch with `--recover` again to bring back the next one. Keep that one with **Save As**, because **Save** replaces the version you have saved since then. A snapshot this version of Cadence cannot read is named and left in place. |
 
 ## Render audio
 

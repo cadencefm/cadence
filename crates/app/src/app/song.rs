@@ -54,8 +54,7 @@ impl App {
         self.doc
             .record_edit(prepared, self.workspace.selection(), coalesce_key);
         self.session.publish(live);
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
+        self.workspace.rebind_tiles(&previous, self.doc.project());
         if samples_changed {
             self.sync_loaded_samples();
         }
@@ -114,8 +113,7 @@ impl App {
         if samples_changed {
             self.sync_loaded_samples();
         }
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
+        self.workspace.rebind_tiles(&previous, self.doc.project());
         self.sync_selection_from_focused_tile();
         let restored_focus = restored.is_some_and(|saved| {
             self.workspace
@@ -143,8 +141,7 @@ impl App {
         let live = self
             .session
             .prepare_recovery(&self.doc, &project, prepared.flags())?;
-        self.workspace
-            .rebind_materials(self.doc.project(), &project);
+        self.workspace.rebind_tiles(self.doc.project(), &project);
         self.doc.install_recovery(project, prepared);
         self.session.publish(live);
         self.session.end_growth();
@@ -154,7 +151,10 @@ impl App {
         if self.arrange_canvas_focused() && self.selected_lane().is_some() {
             self.select_at_cursor();
         }
-        self.set_status("Recovered unsaved changes · Save to keep or undo to revert");
+        self.set_status(
+            "Recovered unsaved changes · Save replaces the saved song · Save As keeps both · \
+             Undo reverts",
+        );
         Ok(())
     }
 

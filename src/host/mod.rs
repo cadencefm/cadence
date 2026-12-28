@@ -9,6 +9,7 @@ mod kit_render;
 pub mod mcp;
 pub mod protocol;
 pub mod recording;
+mod recovery;
 mod script;
 
 #[cfg(feature = "gui")]
@@ -23,6 +24,7 @@ pub use protocol::{
     RenderReportDto, ScreenshotCapture, ScreenshotRequest,
 };
 pub use recording::HostRecorder;
+pub use recovery::RecoverySync;
 pub use script::{replay_key_script, replay_key_script_str, ScriptStep};
 
 use anyhow::{anyhow, Result};
@@ -30,84 +32,11 @@ use cadence_app::{
     App, FileDialogRequest, KeySequence, LiveNoteEvent, Outcome, RecordingHostCommand,
 };
 use cadence_core::runtime::{AudioStreamRequest, TransportIntent};
-use cadence_core::store::SessionDir;
 use cadence_engine::audio::AudioRuntime;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-
-/// Throttled atomic crash-recovery autosave tied to a [`SessionDir`].
-pub struct RecoverySync {
-    session: Option<SessionDir>,
-    last_revision: Option<u64>,
-    last_write: Instant,
-    has_written: bool,
-    discarded: bool,
-}
-
-impl RecoverySync {
-    pub fn new(session: Option<SessionDir>) -> Self {
-        let has_written = session.as_ref().is_some_and(SessionDir::has_recovery);
-        Self {
-            session,
-            last_revision: None,
-            last_write: Instant::now() - Duration::from_secs(10),
-            has_written,
-            discarded: false,
-        }
-    }
-
-    /// Clear any existing crash-recovery snapshot immediately and suppress further recovery writes
-    /// after an explicit `"Discard & Quit"` confirmation.
-    pub fn discard(&mut self) {
-        self.discarded = true;
-        self.last_revision = None;
-        self.has_written = false;
-        if let Some(session) = &self.session {
-            session.clear_recovery();
-        }
-    }
-
-    pub fn sync(&mut self, app: &App) {
-        if self.discarded {
-            return;
-        }
-        let Some(session) = &self.session else {
-            return;
-        };
-        if app.dirty() {
-            let rev = app.revision();
-            if self.last_revision != Some(rev)
-                && self.last_write.elapsed() >= Duration::from_secs(2)
-                && cadence_formats::project::write_session_recovery(
-                    session,
-                    app.project(),
-                    app.flags(),
-                )
-                .is_ok()
-            {
-                self.last_revision = Some(rev);
-                self.last_write = Instant::now();
-                self.has_written = true;
-            }
-        } else if self.has_written {
-            session.clear_recovery();
-            self.last_revision = None;
-            self.has_written = false;
-        }
-    }
-
-    pub fn flush_on_exit(&mut self, app: &App) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        if self.discarded || !app.dirty() {
-            session.clear_recovery();
-            self.has_written = false;
-        }
-    }
-}
 
 pub fn start_audio(app: &App, silent: bool) -> Result<(AudioRuntime, Option<String>)> {
     start_audio_with_config(app, silent, AudioStreamRequest::default())
@@ -311,7 +240,7 @@ pub trait OutcomeHooks {
         None
     }
     fn on_state_synced(&mut self, _app: &App) {}
-    fn on_discard_recovery(&mut self) {}
+    fn on_discard_recovery(&mut self, _app: &App) {}
 }
 
 /// Default headless host hooks (no MIDI hardware ports or native OS file dialogs).
@@ -630,7 +559,7 @@ fn apply_outcome_inner(
     }
 
     if out.discard_recovery {
-        hooks.on_discard_recovery();
+        hooks.on_discard_recovery(app);
     }
     hooks.on_state_synced(app);
 
@@ -1161,12 +1090,12 @@ mod tests {
     }
 
     #[test]
-    fn mixed_meter_take_export_and_discard_quit_recovery_cleanup() {
+    fn take_export_tail_follows_the_meter_of_its_last_section() {
         use cadence_app::{Action, ExportRequest, ExportSource};
         use cadence_core::material::{ConductorSlots, Project, Section, SectionInstance};
         use cadence_core::music::TimeSignature;
 
-        // 1. Take ending inside a 3/4 section (12 steps/bar) on a 4/4 song (16 steps/bar)
+        // A take ending inside a 3/4 section (12 steps/bar) on a 4/4 song (16 steps/bar)
         // exports 2 tail bars in the active 3/4 meter (24 tail steps, not 32).
         let mut proj = Project::demo();
         for lane in &mut proj.lanes {
@@ -1224,40 +1153,6 @@ mod tests {
             (summary.duration_sec - 6.5).abs() < 0.02,
             "expected 6.5s mixed-meter take export, got {:.3}s",
             summary.duration_sec
-        );
-
-        // 2. Confirming "Discard & Quit" sets `Outcome::discard_recovery` and clears `RecoverySync`.
-        let session = SessionDir::at(dir.path().join("session"));
-        let _lock = session.acquire_lock().unwrap();
-        cadence_formats::project::write_session_recovery(&session, app.project(), app.flags())
-            .unwrap();
-        assert!(session.has_recovery());
-
-        struct TestHooks {
-            recovery: RecoverySync,
-        }
-        impl OutcomeHooks for TestHooks {
-            fn on_state_synced(&mut self, app: &App) {
-                self.recovery.sync(app);
-            }
-            fn on_discard_recovery(&mut self) {
-                self.recovery.discard();
-            }
-        }
-        let mut hooks = TestHooks {
-            recovery: RecoverySync::new(Some(session.clone())),
-        };
-        let req_out = app.request_quit();
-        assert!(!req_out.quit && app.in_confirm_mode());
-        let quit_outs = app.press_keys(["y"]).unwrap();
-        assert_eq!(quit_outs.len(), 1);
-        let quit_out = &quit_outs[0];
-        assert!(quit_out.quit && quit_out.discard_recovery);
-        apply_outcome_with_hooks(&mut app, None, quit_out, &mut hooks).unwrap();
-        hooks.recovery.flush_on_exit(&app);
-        assert!(
-            !session.has_recovery(),
-            "Discard & Quit must clear crash-recovery snapshot"
         );
     }
 }

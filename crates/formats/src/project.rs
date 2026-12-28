@@ -6,10 +6,10 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::store::{
-    read_bounded, write_atomic, SessionDir, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
+    read_bounded, write_atomic, InstanceLock, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
 };
 use serde::{de::DeserializeOwned, Deserialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Read only the identity first. Unknown fields are skipped here so the field
 /// order of an incompatible file cannot mask its version. The full DTO is strict.
@@ -74,7 +74,12 @@ pub fn parse_project_json(bytes: &[u8]) -> Result<Project> {
 
 /// Load and validate a flat Cadence project document `(Project, LiveFlags)` from disk.
 pub fn load_document(path: &Path) -> Result<(Project, LiveFlags)> {
-    let bytes = read_bounded(path, MAX_PROJECT_BYTES)?;
+    load_playable(path, MAX_PROJECT_BYTES)
+}
+
+/// A document that parses can still fail to compile, and only one that plays can be opened.
+fn load_playable(path: &Path, max_bytes: u64) -> Result<(Project, LiveFlags)> {
+    let bytes = read_bounded(path, max_bytes)?;
     let (project, flags) = parse_document_json(&bytes)?;
     project.compile_with_grooves(
         &flags,
@@ -97,25 +102,130 @@ pub fn save_document(path: &Path, project: &Project, flags: &LiveFlags) -> Resul
     })
 }
 
-/// Atomically write a crash-recovery snapshot inside `session` without touching the user's saved project.
-pub fn write_session_recovery(
-    session: &SessionDir,
-    project: &Project,
-    flags: &LiveFlags,
-) -> Result<()> {
-    project.validate()?;
-    write_atomic(&session.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-        write_document_json(&mut *buf, project, flags)
-    })
+/// The newest unsaved work an interrupted session left that can still be read.
+#[derive(Debug)]
+pub struct InterruptedWork {
+    pub project: Project,
+    pub flags: LiveFlags,
+    /// Newer snapshots that were skipped, newest first.
+    pub unreadable: Vec<UnreadableSnapshot>,
+    /// How many older snapshots wait behind this one.
+    pub earlier: usize,
 }
 
-/// Load and validate a crash-recovery snapshot from `session` if one exists.
-pub fn load_session_recovery(session: &SessionDir) -> Result<Option<(Project, LiveFlags)>> {
-    let path = session.recovery_path();
-    if !path.is_file() {
-        return Ok(None);
+/// A recovery snapshot this build cannot open, for example one from another project version.
+#[derive(Debug)]
+pub struct UnreadableSnapshot {
+    pub path: PathBuf,
+    error: anyhow::Error,
+}
+
+impl UnreadableSnapshot {
+    /// Where the snapshot is and why it cannot be read.
+    pub fn into_error(self) -> anyhow::Error {
+        self.error.context(format!(
+            "Cannot read recovery snapshot {}",
+            self.path.display()
+        ))
     }
-    let bytes = read_bounded(&path, MAX_RECOVERY_BYTES)?;
-    let (project, flags) = parse_document_json(&bytes).context("Invalid recovery snapshot")?;
-    Ok(Some((project, flags)))
+}
+
+/// The crash-recovery snapshots of the running session and the interrupted ones before it.
+///
+/// It holds the session lock, so a session directory has only one at a time. The snapshots
+/// already there when it opens are what interrupted sessions left, and
+/// [`Self::restore`] chooses from those alone. A snapshot the running session starts is
+/// never offered back to it.
+#[derive(Debug)]
+pub struct SessionRecovery {
+    lock: InstanceLock,
+    /// Oldest first.
+    interrupted: Vec<PathBuf>,
+}
+
+impl SessionRecovery {
+    pub fn open(lock: InstanceLock) -> Result<Self> {
+        let interrupted = lock.session().recovery_paths()?;
+        Ok(Self { lock, interrupted })
+    }
+
+    /// Save unsaved work beside any snapshots already in the session.
+    pub fn start(&mut self, project: &Project, flags: &LiveFlags) -> Result<RecoverySnapshot> {
+        let snapshot = RecoverySnapshot {
+            path: self.lock.session().next_recovery_path()?,
+        };
+        // A snapshot deleted by hand frees its name for this one.
+        self.interrupted.retain(|path| *path != snapshot.path);
+        snapshot.update(project, flags)?;
+        Ok(snapshot)
+    }
+
+    /// The work [`Self::restore`] would bring back, leaving its snapshot where it is.
+    pub fn newest(&self) -> Result<Option<InterruptedWork>> {
+        Ok(self.newest_readable()?.map(|(_, work)| work))
+    }
+
+    /// Read the newest interrupted work that can be read and take over its snapshot. Any
+    /// other snapshot stays where it is.
+    pub fn restore(&mut self) -> Result<Option<(RecoverySnapshot, InterruptedWork)>> {
+        let Some((index, work)) = self.newest_readable()? else {
+            return Ok(None);
+        };
+        let path = self.interrupted.remove(index);
+        Ok(Some((RecoverySnapshot { path }, work)))
+    }
+
+    /// Fails with the newest snapshot's error when snapshots exist but none can be read.
+    fn newest_readable(&self) -> Result<Option<(usize, InterruptedWork)>> {
+        let mut unreadable = Vec::new();
+        for (index, path) in self.interrupted.iter().enumerate().rev() {
+            match load_playable(path, MAX_RECOVERY_BYTES) {
+                Ok((project, flags)) => {
+                    let work = InterruptedWork {
+                        project,
+                        flags,
+                        unreadable,
+                        earlier: index,
+                    };
+                    return Ok(Some((index, work)));
+                }
+                Err(error) => unreadable.push(UnreadableSnapshot {
+                    path: path.clone(),
+                    error,
+                }),
+            }
+        }
+        unreadable.into_iter().next().map_or(Ok(None), |newest| {
+            let error = newest.into_error();
+            Err(match self.interrupted.len() {
+                1 => error,
+                count => error.context(format!("None of {count} recovery snapshots can be read")),
+            })
+        })
+    }
+}
+
+/// A snapshot on disk that belongs to the running session, which either started it or
+/// restored it.
+///
+/// Rewriting and removing a snapshot both need this handle, and [`SessionRecovery`] gives
+/// out one for each. Autosaving, saving or discarding other work cannot reach it.
+#[derive(Debug)]
+pub struct RecoverySnapshot {
+    path: PathBuf,
+}
+
+impl RecoverySnapshot {
+    /// Atomically replace this snapshot without touching the saved song.
+    pub fn update(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
+        project.validate()?;
+        write_atomic(&self.path, MAX_RECOVERY_BYTES, |buf| {
+            write_document_json(&mut *buf, project, flags)
+        })
+    }
+
+    /// Delete this snapshot once its work is saved or discarded.
+    pub fn remove(self) {
+        let _ = std::fs::remove_file(self.path);
+    }
 }

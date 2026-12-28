@@ -12,7 +12,6 @@ use cadence_app::{App, FileDialogRequest, Outcome, RackNoteOff, RecordingHostCom
 #[cfg(feature = "midi")]
 use cadence_app::{MidiConnectRequest, MidiPort};
 use cadence_core::runtime::{AudioSnapshot, AudioStreamRequest, MidiInputEvent};
-use cadence_core::store::SessionDir;
 #[cfg(feature = "midi")]
 use cadence_core::{midi_map::MidiFeedback, runtime::MidiPortScan};
 use cadence_engine::audio::{
@@ -365,8 +364,8 @@ impl OutcomeHooks for GuiOutcomeHooks {
         self.recovery.sync(app);
     }
 
-    fn on_discard_recovery(&mut self) {
-        self.recovery.discard();
+    fn on_discard_recovery(&mut self, app: &App) {
+        self.recovery.discard(app);
     }
 }
 
@@ -711,7 +710,7 @@ pub fn run_gui(
     engine: &mut AudioRuntime,
     midi_in: Option<&str>,
     midi_out: Option<&str>,
-    session: Option<SessionDir>,
+    recovery: RecoverySync,
     ctl: Option<CtlServer>,
 ) -> Result<()> {
     #[cfg(feature = "midi")]
@@ -795,7 +794,7 @@ pub fn run_gui(
         retiring: None,
         #[cfg(feature = "midi")]
         midi_out: midi_out_conn,
-        recovery: RecoverySync::new(session),
+        recovery,
         recorder: HostRecorder::default(),
     };
     hooks.sync_midi_out_error(app);
@@ -828,7 +827,7 @@ pub fn run_gui(
             &[MidiFeedback::InitDawMode(false)],
         );
     }
-    bridge.hooks.recovery.flush_on_exit(app);
+    bridge.hooks.recovery.finish(app);
     drop(bridge.ctl);
     res
 }
@@ -997,7 +996,7 @@ mod tests {
                     output: None,
                 },
             }),
-            recovery: RecoverySync::new(None),
+            recovery: RecoverySync::default(),
             recorder: HostRecorder::default(),
         };
         apply_outcome_with_hooks(&mut app, None, &Outcome::default(), &mut hooks).unwrap();

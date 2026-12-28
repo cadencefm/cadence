@@ -11,6 +11,7 @@ struct Entry {
     project: Project,
     selection: Option<Selection>,
     retired: Vec<Retirement>,
+    recovery: bool,
 }
 
 #[derive(Default)]
@@ -18,9 +19,15 @@ pub(super) struct History {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     gesture: Option<CoalesceKey>,
+    /// Outlives the recovery's own entry, which later edits can push past the limit.
+    contains_recovery: bool,
 }
 
 impl History {
+    pub(super) fn contains_recovery(&self) -> bool {
+        self.contains_recovery
+    }
+
     pub(super) fn can_extend(&self) -> bool {
         !self.undo.is_empty() && self.redo.is_empty()
     }
@@ -49,8 +56,17 @@ impl History {
             project: project.clone(),
             selection,
             retired: Vec::new(),
+            recovery: false,
         });
         self.redo.clear();
+    }
+
+    pub(super) fn record_recovery(&mut self, project: &Project) {
+        self.record(project, None, None);
+        if let Some(entry) = self.undo.last_mut() {
+            entry.recovery = true;
+        }
+        self.contains_recovery = true;
     }
 
     pub(super) fn retire(&mut self, retired: Vec<Retirement>) {
@@ -96,6 +112,9 @@ impl History {
         };
         let mut entry = from.pop().context("History entry missing")?;
         self.gesture = None;
+        if entry.recovery {
+            self.contains_recovery = step == HistoryStep::Redo;
+        }
         identities.observe(&entry.project, &entry.retired);
         std::mem::swap(&mut entry.project, project);
         let restored = entry.selection.replace(selection);

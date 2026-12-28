@@ -373,11 +373,16 @@ mod tests {
             .unwrap();
         assert!(app.dirty());
         assert!(app.has_preview_browser());
+        assert_eq!(app.committed_project(), &original);
         let path = PathBuf::from("/virtual/snapshot.json");
         app.save_project(&path).unwrap();
         let (saved, flags) = crate::load_document_with_io(app.io().as_ref(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
+        let bundle = PathBuf::from("/virtual/bundle");
+        let bundle = app.save_portable_bundle_to(&bundle).unwrap().project_path;
+        let (bundled, _) = crate::load_document_with_io(app.io().as_ref(), &bundle).unwrap();
+        assert_eq!(bundled.racks, original.racks);
         assert!(app.has_preview_browser());
         app.apply(Action::Save { path }).unwrap();
         assert!(!app.has_preview_browser());
