@@ -591,6 +591,12 @@ impl App {
     /// Resolve the original hit before performing any action on the focused tile.
     pub(crate) fn focus_tile(&mut self, tile_id: TileId) -> bool {
         let prev = self.workspace().layout.focus();
+        // An unpinned graph shows the chosen stage until it has focus, then its own cursor.
+        // Start that cursor where the graph is, so a click that takes focus moves nothing.
+        let follows = |t: &crate::layout::Tile| !t.pinned && t.deck.kind == DeckKind::Graph;
+        if tile_id != prev && self.layout().tile(tile_id).is_some_and(follows) {
+            self.adopt_followed_graph_cell(tile_id);
+        }
         if !self.workspace_mut().layout.set_focus(tile_id) {
             return false;
         }

@@ -50,7 +50,6 @@ pub(crate) fn draw_composition(
     theme: &Theme,
 ) {
     let viewport = view.viewport;
-    let (zh, zv) = (viewport.horizontal, viewport.vertical);
     let inner = GraphHeader {
         active: cadence_app::GraphMode::Composition,
         summary: &view.selected_summary,
@@ -135,8 +134,7 @@ pub(crate) fn draw_composition(
 
         let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
             .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
-            .with_zoom(zh, zv)
-            .with_scroll(viewport.column, viewport.row);
+            .with_viewport(viewport);
         draw_cable_graph(dl, canvas, &graph, theme);
     });
 }
