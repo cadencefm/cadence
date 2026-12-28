@@ -748,15 +748,16 @@ impl GuiApp<'_> {
         if result.quit {
             return result;
         }
-        self.redraw_needed |= result.redraw;
         match self.app.poll_browser_updates() {
             Ok(out) => {
+                result.redraw |= out.changed || !out.transport.is_empty();
                 if let Err(err) = self.host.apply_outcome(self.app, &out) {
                     self.app.set_status(format!("Audio: {err:#}"));
                 }
             }
             Err(err) => self.app.set_status(format!("{err:#}")),
         }
+        self.redraw_needed |= result.redraw;
         if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
             self.update_viewport_metrics(lw, lh);
         }
@@ -785,6 +786,17 @@ impl GuiApp<'_> {
         }
         result.quit |= host_polled.quit;
         result
+    }
+
+    /// Starts a frame with what the app and the engine agree on now, or `None` to quit.
+    /// Dispatching comes first, so a snapshot from before it is never observed.
+    fn begin_redraw(&mut self) -> Option<AudioSnapshot> {
+        if self.poll_background().quit {
+            return None;
+        }
+        let snapshot = self.take_or_fetch_redraw_snapshot();
+        self.observe_transport_and_midi(&snapshot);
+        Some(snapshot)
     }
 
     fn observe_transport_and_midi(&mut self, snapshot: &AudioSnapshot) {
@@ -1482,13 +1494,11 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if self.poll_background().quit {
+                let Some(snapshot) = self.begin_redraw() else {
                     self.shutdown();
                     event_loop.exit();
                     return;
-                }
-                let snapshot = self.take_or_fetch_redraw_snapshot();
-                self.observe_transport_and_midi(&snapshot);
+                };
                 if self.is_hidden() {
                     self.cached_snapshot = Some(snapshot);
                     self.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
@@ -1732,10 +1742,7 @@ mod tests {
 
     /// The transport half of `RedrawRequested`.
     fn redraw(runner: &mut GuiApp) {
-        runner.poll_background();
-        let snapshot = runner.take_or_fetch_redraw_snapshot();
-        runner.observe_transport_and_midi(&snapshot);
-        runner.cached_snapshot = Some(snapshot);
+        runner.cached_snapshot = runner.begin_redraw();
         runner.snapshot_phase = SnapshotCachePhase::FreshFromRedraw;
     }
 
@@ -1797,6 +1804,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sample_that_finishes_loading_between_frames_ends_a_phrase_audition() {
+        use cadence_app::HostIo;
+        use cadence_core::config::UserConfig;
+        use cadence_core::mixer::LiveFlags;
+        use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+        let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new("/song"));
+        let meta = SampleMetadata::default();
+        let sound = encode_wav_with_metadata_bytes(&vec![0.1; 960_000], None, 48_000, &meta);
+        io.insert_file("/song/samples/long.wav", sound.unwrap());
+        let path = PathBuf::from("/song/project.json");
+        let library = io.discover_samples(&[], Some(&path), &UserConfig::default());
+        let song = Project::demo();
+        let mut app = App::with_host_io(song, LiveFlags::default(), path, library, io).unwrap();
+        let opts = GuiOptions::default();
+        let engine = RefCell::new(SteppedEngine::default());
+        let mut bridge = &engine;
+
+        let node = app.selected_node().unwrap();
+        let audition = app.apply(Action::Audition { node, length: None }).unwrap();
+        bridge.apply_outcome(&mut app, &audition).unwrap();
+        engine.borrow_mut().run_block();
+        app.press_keys(["Ctrl+b", "a"]).unwrap();
+        assert!(app.browser_busy(), "{}", app.status());
+
+        let mut runner = windowless(&mut app, &mut bridge, &opts);
+        redraw(&mut runner);
+        assert!(runner.app.playing());
+        while runner.app.audition().is_some() {
+            wait(&mut runner);
+            std::thread::sleep(Duration::from_millis(5));
+            redraw(&mut runner);
+        }
+        assert!(!runner.app.playing());
     }
 
     struct CountingBridge {
