@@ -33,26 +33,24 @@ impl App {
         Some(MixerPoint { tile, row })
     }
 
-    /// Mute, bypass and solo leave focus and selection alone, so a strip can drop out while a
-    /// phrase stays open. Every other verb goes to the strip first, as it does in other lenses.
-    pub(super) fn run_verb_at_mixer(
-        &mut self,
-        point: &MixerPoint,
-        verb: ObjectVerb,
-    ) -> Result<Outcome> {
-        match point.row {
-            Some(row) => {
-                let stays = matches!(verb, ObjectVerb::Switch | ObjectVerb::Solo);
-                if !stays && self.sync_pointed_object().is_none() {
-                    return Ok(Outcome::default());
-                }
-                self.run_verb_on_rack_item(row, verb)
-            }
-            None => {
+    /// Runs `verb` on the strip or row under the pointer in a Mixer. Mute, bypass and solo leave
+    /// focus and selection alone, so a strip can drop out while a phrase stays open, and over
+    /// empty space they do nothing. Every other verb goes to the strip first, and over empty
+    /// space returns `None` to leave it to the selection, as in other lenses.
+    pub(super) fn run_verb_over_mixer(&mut self, verb: ObjectVerb) -> Option<Result<Outcome>> {
+        let point = self.mixer_point()?;
+        let stays = matches!(verb, ObjectVerb::Switch | ObjectVerb::Solo);
+        let Some(row) = point.row else {
+            if stays {
                 self.set_status("Point at a strip or one of its rows first");
-                Ok(Outcome::default())
+                return Some(Ok(Outcome::default()));
             }
+            return None;
+        };
+        if !stays && self.sync_pointed_object().is_none() {
+            return Some(Ok(Outcome::default()));
         }
+        Some(self.run_verb_on_rack_item(row, verb))
     }
 
     pub(crate) fn mixer_shortcut_hint(&self, tile: TileId) -> Option<String> {

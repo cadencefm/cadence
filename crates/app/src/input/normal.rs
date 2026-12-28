@@ -425,9 +425,7 @@ impl App {
                 None
             }
             NormalVerb::DeleteOrClear => {
-                if self.mixer_point().is_none() {
-                    self.sync_pointed_object()?;
-                }
+                self.sync_pointed_object()?;
                 let scope = self.normal_scope();
                 self.execute_delete_or_unlink(scope)
             }
@@ -538,8 +536,8 @@ impl App {
         if repeat {
             return Some(Ok(Outcome::default()));
         }
-        if let Some(point) = self.mixer_point() {
-            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Switch));
+        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Switch) {
+            return Some(done);
         }
         if let Some(item) = self.hovered_rack_item() {
             return Some(self.run_verb_on_rack_item(item, ObjectVerb::Switch));
@@ -597,8 +595,8 @@ impl App {
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
-        if let Some(point) = self.mixer_point() {
-            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Solo));
+        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Solo) {
+            return Some(done);
         }
         if let Some(item) = self.hovered_rack_item() {
             return Some(self.run_verb_on_rack_item(item, ObjectVerb::Solo));
@@ -725,8 +723,8 @@ impl App {
     }
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
-        if let Some(point) = self.mixer_point() {
-            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Rename));
+        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Rename) {
+            return Some(done);
         }
         self.sync_pointed_object()?;
         let object = match self.normal_scope() {
@@ -899,8 +897,8 @@ impl App {
     }
 
     fn execute_hover_delete_container(&mut self) -> Option<Result<Outcome>> {
-        if let Some(point) = self.mixer_point() {
-            return Some(self.run_verb_at_mixer(&point, ObjectVerb::DeleteContainer));
+        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::DeleteContainer) {
+            return Some(done);
         }
         self.sync_pointed_object()?;
         let scope = self.normal_scope();
@@ -1076,8 +1074,8 @@ impl App {
         &mut self,
         scope: NormalScope,
     ) -> Option<Result<Outcome>> {
-        if let Some(point) = self.mixer_point() {
-            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Delete));
+        if let Some(done) = self.run_verb_over_mixer(ObjectVerb::Delete) {
+            return Some(done);
         }
         if let Some(chip) = self
             .pointed_material_chip()

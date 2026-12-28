@@ -266,3 +266,24 @@ fn only_mute_and_solo_leave_you_in_the_score_when_you_point_at_a_strip() {
         assert_eq!(app.selected_rack(), rack, "{key}");
     }
 }
+
+#[test]
+fn over_empty_mixer_space_a_key_acts_on_the_selected_row() {
+    let (mut app, music, _) = two_buses();
+    let mut pointer = PointerController::new();
+    app.press_keys(["4"]).unwrap();
+    let row = HitTarget::Mixer(MixerHit::DetailRow {
+        rack: music,
+        slot: MixerSlot::Insert(0),
+    });
+    click(&mut app, &mut pointer, row);
+    let tile = app.layout().focus();
+    let header = HitTarget::Chrome(ChromeHit::TileHeader(tile));
+    point(&mut app, &mut pointer, header);
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(app.value_input_view().unwrap().title, "RENAME · Effect");
+    app.press_keys(["Esc"]).unwrap();
+    point(&mut app, &mut pointer, header);
+    app.press_keys(["x"]).unwrap();
+    assert!(!has_insert(&app, DRIVE) || !has_insert(&app, DELAY));
+}
