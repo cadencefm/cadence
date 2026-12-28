@@ -500,15 +500,16 @@ mod device {
         fn select<M: midir::MidiIO>(self, device: &M) -> Result<(M::Port, String)> {
             let ports = device.ports();
             let names = port_names(device, &ports)?;
+            let available = names.join(", ");
             let mut candidates = ports.into_iter().zip(names);
             match self {
                 Self::FirstContaining(filter) => {
                     let wanted = filter.to_ascii_lowercase();
                     candidates
                         .find(|(_, name)| name.to_ascii_lowercase().contains(&wanted))
-                        .with_context(|| match filter {
+                        .with_context(|| match available.as_str() {
                             "" => "No MIDI ports are available".into(),
-                            _ => format!("No MIDI port matches {filter:?}. See --list-midi"),
+                            _ => format!("No MIDI port matches {filter:?}. Available: {available}"),
                         })
                 }
                 Self::Exact(name) => {
@@ -693,6 +694,10 @@ mod device {
             assert!(Exact("Keys").select(&ports).is_err());
             assert!(Exact("keys midi").select(&ports).is_err());
             assert!(Exact("Pads").select(&ports).is_err());
+            let missing = FirstContaining("organ").select(&ports).unwrap_err();
+            assert!(missing.to_string().ends_with("Keys MIDI, Pads, Pads"));
+            let empty = FirstContaining("organ").select(&Ports(&[])).unwrap_err();
+            assert_eq!(empty.to_string(), "No MIDI ports are available");
             let interrupted = Ports(&[Some("Keys MIDI"), None]);
             assert!(port_names(&interrupted, &interrupted.ports()).is_err());
             assert!(Exact("Keys MIDI").select(&interrupted).is_err());
