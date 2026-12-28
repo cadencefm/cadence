@@ -329,6 +329,13 @@ pub struct Recording {
     pub lost: u64,
 }
 
+impl Recording {
+    /// Whether nothing was played. Lost messages show that something was.
+    pub fn is_empty(&self) -> bool {
+        self.messages == 0 && self.lost == 0
+    }
+}
+
 impl<W: Write> Log<W> {
     pub fn new(out: W) -> Self {
         Self {
@@ -685,6 +692,20 @@ mod tests {
             };
             assert_eq!(at, Some(recording.length));
         }
+    }
+
+    #[test]
+    fn a_recording_is_empty_only_when_nothing_was_played_or_lost() {
+        let silent = Log::new(Vec::new());
+        assert!(silent.finish(Duration::from_secs(3)).unwrap().is_empty());
+
+        let mut played = Log::new(Vec::new());
+        played.message(None, release(60)).unwrap();
+        assert!(!played.finish(Duration::ZERO).unwrap().is_empty());
+
+        let mut lost = Log::new(Vec::new());
+        lost.gap(NonZeroU64::MIN).unwrap();
+        assert!(!lost.finish(Duration::ZERO).unwrap().is_empty());
     }
 
     #[test]

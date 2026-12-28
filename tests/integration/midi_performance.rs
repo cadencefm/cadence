@@ -163,3 +163,36 @@ fn a_key_held_when_the_controller_is_unplugged_keeps_its_length() {
     assert!(text(&output.stderr).contains("disconnected"), "{output:?}");
     assert_held(&file, pressed);
 }
+
+#[test]
+fn a_recording_of_nothing_leaves_its_name_free_for_the_next_one() {
+    let _turn = take_turns();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("idea.txt");
+    let (name, mut keys) = controller("silent");
+
+    let output = press_enter(record(&name, &file));
+    assert!(output.status.success(), "{output:?}");
+    let said = text(&output.stdout);
+    assert!(said.starts_with("Nothing was played"), "{said}");
+    assert!(!file.exists());
+
+    let recorder = record(&name, &file);
+    keys.send(KEY).unwrap();
+    keys.send(RELEASE).unwrap();
+    // Delivery runs on a thread of the system's own.
+    sleep(Duration::from_millis(100));
+    let output = press_enter(recorder);
+    assert!(text(&output.stdout).starts_with("SAVED"), "{output:?}");
+    assert_eq!(saved(&file).len(), 2);
+
+    let file = dir.path().join("unplugged.txt");
+    let recorder = record(&name, &file);
+    drop(keys);
+    let output = ends_by_itself(recorder);
+    assert!(!output.status.success());
+    let (said, problem) = (text(&output.stdout), text(&output.stderr));
+    assert!(said.starts_with("Nothing was played"), "{said}");
+    assert!(problem.contains("disconnected"), "{problem}");
+    assert!(!file.exists());
+}

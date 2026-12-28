@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use cadence::midi_script::Log;
 use cadence_engine::midi::{self, ReceivedMidi};
 use clap::Parser;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -77,13 +77,18 @@ fn main() -> Result<()> {
     record(input.close_and_drain())?;
     let recording = log.finish(heard.elapsed()).with_context(writing)?;
 
-    writeln!(
-        io::stdout(),
-        "SAVED {} · {:.1} s · messages: {}",
-        args.file.display(),
-        recording.length.as_secs_f64(),
-        recording.messages
-    )?;
+    if recording.is_empty() {
+        fs::remove_file(&args.file).with_context(|| format!("Removing {}", args.file.display()))?;
+        writeln!(io::stdout(), "Nothing was played, so no file was saved")?;
+    } else {
+        writeln!(
+            io::stdout(),
+            "SAVED {} · {:.1} s · messages: {}",
+            args.file.display(),
+            recording.length.as_secs_f64(),
+            recording.messages
+        )?;
+    }
     if unsupported > 0 {
         writeln!(
             io::stdout(),
