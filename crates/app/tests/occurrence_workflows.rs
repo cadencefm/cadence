@@ -1068,6 +1068,9 @@ fn a_key_played_over_an_audition_goes_into_the_open_phrase() {
         play_key(&mut app, 72);
         play_key(&mut app, 76);
         assert_eq!(chord_sizes(&app, answer), [2], "{}", app.status());
+        app.apply(Action::RestartLoop).unwrap();
+        play_key(&mut app, 79);
+        assert_eq!(chord_sizes(&app, answer), [1], "{}", app.status());
         assert_eq!(app.node(1), Some(&first));
     }
 }
