@@ -162,6 +162,29 @@ pub(crate) fn next_rack_modulator_name(
     }
 }
 
+pub(crate) fn cable_summary(zone: &RackZone, cable_id: u16) -> String {
+    let Some(c) = zone.cable(cable_id) else {
+        return format!("Cable c{cable_id}");
+    };
+    let from_name = zone
+        .module(c.from_module)
+        .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
+    let (to_name, to_kind) = zone.module(c.to_module).map_or_else(
+        || (format!("m{}", c.to_module), ModuleKindTag::Out),
+        |m| (m.name.clone(), m.kind.tag()),
+    );
+    let amt = format_cable_amount(to_kind, c.to_port, c.amount);
+    let is_fb = compile_zone_graph(zone)
+        .ok()
+        .and_then(|g| g.cable_index_for_id(cable_id).map(|i| g.cables[i].feedback))
+        .unwrap_or(false);
+    let fb = if is_fb { " [z-1]" } else { "" };
+    format!(
+        "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb}",
+        c.to_port.slug()
+    )
+}
+
 impl App {
     /// Keyboard and command focus resolve the active tile for this Sound Rack.
     /// Frame projection reads each tile directly so siblings stay independent.
@@ -244,29 +267,6 @@ impl App {
             RackTab::Patchbay => "Rack · Patchbay · Drag between ports to connect",
             RackTab::Zones => "Rack · Zones",
         });
-    }
-
-    pub(crate) fn patchbay_cable_summary(&self, zone: &RackZone, cable_id: u16) -> String {
-        let Some(c) = zone.cable(cable_id) else {
-            return format!("Cable c{cable_id}");
-        };
-        let from_name = zone
-            .module(c.from_module)
-            .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
-        let (to_name, to_kind) = zone.module(c.to_module).map_or_else(
-            || (format!("m{}", c.to_module), ModuleKindTag::Out),
-            |m| (m.name.clone(), m.kind.tag()),
-        );
-        let amt = format_cable_amount(to_kind, c.to_port, c.amount);
-        let is_fb = compile_zone_graph(zone)
-            .ok()
-            .and_then(|g| g.cable_index_for_id(cable_id).map(|i| g.cables[i].feedback))
-            .unwrap_or(false);
-        let fb = if is_fb { " [z-1]" } else { "" };
-        format!(
-            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb}",
-            c.to_port.slug()
-        )
     }
 
     /// Open the Sample / Waveform deck for a Sampler module inside `rack_id` (`W`).
@@ -367,7 +367,7 @@ impl App {
             return;
         };
         if let Some(cid) = self.rack_ui_for(rack_id).patchbay_cable_id {
-            self.set_status(self.patchbay_cable_summary(zone, cid));
+            self.set_status(cable_summary(zone, cid));
             return;
         }
         let (column, _) = self
@@ -2459,7 +2459,7 @@ mod tests {
         assert!(app.status().contains("Drag between ports to connect"));
         let zone = app.active_rack_zone(rack_id).unwrap();
         let cable = &zone.cables[0];
-        let summary = app.patchbay_cable_summary(zone, cable.id);
+        let summary = cable_summary(zone, cable.id);
         assert!(summary.contains(&format!("Cable c{}", cable.id)));
         assert!(summary.contains(cable.to_port.slug()));
     }
