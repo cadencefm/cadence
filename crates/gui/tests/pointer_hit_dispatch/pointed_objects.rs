@@ -1,7 +1,7 @@
 //! A direct key acts on the object under the pointer, or on the selection when the pointer
 //! is over a place that is not an object.
 use super::*;
-use cadence_app::pointer::ScoreOp;
+use cadence_app::pointer::{ScoreOp, WorkspaceOp};
 use cadence_core::material::TransformOp;
 use cadence_core::mixer::{RackModKindTag, RackModTarget};
 
@@ -481,6 +481,50 @@ fn undoing_the_stage_a_graph_is_on_leaves_the_next_click_in_place() {
         let mut app = undone();
         click(&mut app, &mut PointerController::new(), hit);
         assert_eq!(card_places(&app), cards, "{hit:?}");
+    }
+}
+
+#[test]
+fn choosing_a_cables_source_in_another_lens_shows_it() {
+    let crowded = || crowded_graph(GraphMode::Signal, true);
+    let mut hidden = 0;
+    for (cable, _) in reachable(&crowded()) {
+        let mut app = crowded();
+        click(&mut app, &mut PointerController::new(), cable);
+        if shows_its_cursor(&app) {
+            continue;
+        }
+        // Its source is the phrase whose choice lands on the same card.
+        let source = graph_cursor(&app);
+        app.press_keys(["1"]).unwrap();
+        let mut nodes = app.project().nodes.clone().into_iter().map(|node| node.id);
+        let found = nodes.any(|node| {
+            app.apply(Action::SelectNode { node }).unwrap();
+            graph_cursor(&app) == source
+        });
+        if !found {
+            continue;
+        }
+        hidden += 1;
+        assert!(shows_its_cursor(&app), "{cable:?}");
+    }
+    assert!(hidden > 0, "no cable had its source off screen");
+}
+
+#[test]
+fn pinning_a_graph_keeps_the_chosen_stage_in_both() {
+    for (mode, other) in [
+        (GraphMode::Signal, GraphMode::Composition),
+        (GraphMode::Composition, GraphMode::Signal),
+    ] {
+        let mut app = crowded_graph(other, false);
+        let graph = app.layout().find_kind(DeckKind::Graph).unwrap();
+        let chosen = graph_cursor(&app);
+        app.set_graph_mode(mode);
+        app.apply_pointer_op(WorkspaceOp::ToggleTilePin(graph))
+            .unwrap();
+        app.set_graph_mode(other);
+        assert_eq!(graph_cursor(&app), chosen, "pinned while showing {mode:?}");
     }
 }
 

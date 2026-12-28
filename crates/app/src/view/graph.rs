@@ -982,7 +982,11 @@ impl App {
         });
 
         GraphDeckView {
-            viewport: page.viewport_showing((sel_col, sel_row)),
+            viewport: if follow_selection {
+                page.viewport_following((sel_col, sel_row))
+            } else {
+                page.viewport_showing((sel_col, sel_row))
+            },
             columns,
             edges,
             selected_col: sel_col,

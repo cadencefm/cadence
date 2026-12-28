@@ -166,6 +166,8 @@ impl GraphViewport {
 pub(crate) struct GraphPage {
     col: usize,
     row: usize,
+    /// The cursor is on a cable's source, which may be drawn off screen.
+    on_cable: bool,
     viewport: GraphViewport,
 }
 
@@ -173,6 +175,7 @@ impl GraphPage {
     pub(super) const EMPTY: Self = Self {
         col: 0,
         row: 0,
+        on_cable: false,
         viewport: GraphViewport::FIT,
     };
 
@@ -187,8 +190,16 @@ impl GraphPage {
         self.viewport
     }
 
-    /// The view when the graph draws `shown` as its cursor. A graph that follows a choice made
-    /// elsewhere centers on that choice.
+    /// The view of a graph that follows a choice made elsewhere, drawn at `shown`.
+    pub fn viewport_following(&self, shown: (usize, usize)) -> GraphViewport {
+        let mut view = self.viewport_showing(shown);
+        if self.on_cable {
+            view.center = None;
+        }
+        view
+    }
+
+    /// The view when the graph draws `shown` as its cursor.
     pub fn viewport_showing(&self, shown: (usize, usize)) -> GraphViewport {
         GraphViewport {
             center: self.viewport.center.filter(|_| shown == self.position()),
@@ -198,9 +209,14 @@ impl GraphPage {
 
     /// Take over the cell this graph draws where that isn't its own cursor: it followed a
     /// choice made elsewhere, or an edit removed the cursor's cell. The picture stays.
-    fn adopt(&mut self, shown: (usize, usize)) {
-        self.viewport = self.viewport_showing(shown);
+    fn adopt(&mut self, shown: (usize, usize), viewport: GraphViewport) {
+        self.viewport = viewport;
         (self.col, self.row) = shown;
+    }
+
+    fn adopt_followed(&mut self, shown: (usize, usize)) {
+        self.adopt(shown, self.viewport_following(shown));
+        self.on_cable = false;
     }
 
     pub fn position(&self) -> (usize, usize) {
@@ -209,6 +225,7 @@ impl GraphPage {
 
     /// Move the cursor to a cell.
     pub(super) fn go_to(&mut self, (col, row): (usize, usize), view: GraphView) {
+        self.on_cable = false;
         if self.position() == (col, row) {
             return;
         }
@@ -322,7 +339,8 @@ impl GraphLensState {
         self.mode = mode;
         let lengths = mode.lengths(project);
         let page = self.current_mut();
-        page.adopt(page.drawn_cell(lengths.len(), |i| lengths[i]));
+        let drawn = page.drawn_cell(lengths.len(), |i| lengths[i]);
+        page.adopt(drawn, page.viewport_showing(drawn));
         page
     }
 }
@@ -389,10 +407,10 @@ impl Workspace {
             return;
         };
         if let Some(shown) = signal {
-            graph.signal.adopt(shown);
+            graph.signal.adopt_followed(shown);
         }
         if let Some(shown) = composition {
-            graph.composition.adopt(shown);
+            graph.composition.adopt_followed(shown);
         }
     }
 
@@ -421,6 +439,7 @@ impl Workspace {
         }
         let page = graph.show(project, GraphMode::Signal);
         page.go_to(cell, GraphView::Still);
+        page.on_cable = true;
         true
     }
 

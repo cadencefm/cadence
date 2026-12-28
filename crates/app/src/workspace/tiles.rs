@@ -629,7 +629,7 @@ impl App {
         let tile = self.layout().tile(tile_id).context("Nothing to pin")?;
         let live_target = (!tile.pinned).then(|| self.displayed_target(&tile.deck));
         if !tile.pinned && tile.deck.kind == DeckKind::Graph && self.layout().focus() != tile_id {
-            self.adopt_followed_graph_cell(tile_id);
+            self.sync_graph_cursors_from_selection(tile_id);
         }
         let pinned = self
             .workspace_mut()
