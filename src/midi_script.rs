@@ -317,6 +317,7 @@ pub struct Log<W> {
     out: W,
     start: Option<DriverTime>,
     length: Duration,
+    held: HeldKeys,
     messages: usize,
     lost: u64,
 }
@@ -327,6 +328,7 @@ impl<W: Write> Log<W> {
             out,
             start: None,
             length: Duration::ZERO,
+            held: HeldKeys::default(),
             messages: 0,
             lost: 0,
         }
@@ -353,12 +355,19 @@ impl<W: Write> Log<W> {
     fn message(&mut self, at: Option<Duration>, message: MidiMessage) -> io::Result<()> {
         self.length = self.length.max(at.unwrap_or_default());
         self.messages += 1;
+        self.held.observe(message);
         self.write(message)
     }
 
+    /// The release of any key that is down may be among the missing messages. Cadence lets
+    /// go of those keys when it hears the gap, so the performance does the same.
     fn gap(&mut self, count: NonZeroU64) -> io::Result<()> {
         self.lost += count.get();
-        writeln!(self.out, "# {count} messages lost here")
+        writeln!(self.out, "# Messages lost here: {count}")?;
+        for release in self.held.release() {
+            self.write(release)?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, message: MidiMessage) -> io::Result<()> {
@@ -559,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn a_logged_performance_reads_back_with_its_timing_and_gaps() {
+    fn a_logged_performance_reads_back_with_its_timing() {
         let channel = 2;
         let messages = [
             press(60),
@@ -584,16 +593,12 @@ mod tests {
         let mut text = Vec::new();
         let mut log = Log::new(&mut text);
         for (index, message) in messages.into_iter().enumerate() {
-            if index == 3 {
-                log.gap(NonZeroU64::new(4).unwrap()).unwrap();
-            }
             log.message(Some(time(index)), message).unwrap();
         }
-        assert_eq!((log.messages(), log.lost()), (messages.len(), 4));
+        assert_eq!((log.messages(), log.lost()), (messages.len(), 0));
         assert_eq!(log.length(), time(messages.len() - 1));
 
         let text = String::from_utf8(text).unwrap();
-        assert_eq!(text.lines().nth(3), Some("# 4 messages lost here"));
         let steps = (0..)
             .zip(messages)
             .map(|(index, message)| Step::Send {
@@ -601,6 +606,30 @@ mod tests {
                 message,
             })
             .collect();
+        assert_eq!(text.parse::<Performance>().unwrap(), Performance { steps });
+    }
+
+    #[test]
+    fn keys_held_across_a_gap_are_released_where_it_begins() {
+        let mut text = Vec::new();
+        let mut log = Log::new(&mut text);
+        let ms = |at| Some(Duration::from_millis(at));
+        log.message(ms(0), press(60)).unwrap();
+        log.message(ms(10), press(64)).unwrap();
+        log.message(ms(20), release(60)).unwrap();
+        log.gap(NonZeroU64::new(3).unwrap()).unwrap();
+        log.message(ms(50), press(67)).unwrap();
+        assert_eq!((log.messages(), log.lost()), (4, 3));
+
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(text.lines().nth(3), Some("# Messages lost here: 3"));
+        let steps = vec![
+            send(0, press(60)),
+            send(10, press(64)),
+            send(20, release(60)),
+            send(20, release(64)),
+            send(50, press(67)),
+        ];
         assert_eq!(text.parse::<Performance>().unwrap(), Performance { steps });
     }
 
