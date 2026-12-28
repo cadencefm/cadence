@@ -372,9 +372,6 @@ pub enum RadialCommand {
         lane_id: Id,
         step: u32,
     },
-    AuditionLane {
-        lane_id: Id,
-    },
     OpenRack {
         rack: RackRef,
     },
@@ -425,9 +422,6 @@ pub enum RadialCommand {
         node_id: Id,
     },
     ForkNode {
-        node_id: Id,
-    },
-    AuditionNode {
         node_id: Id,
     },
     TogglePatternGhosts,
@@ -494,9 +488,6 @@ pub enum RadialCommand {
         rack_id: Id,
     },
     OpenPresetBrowser {
-        rack_id: Id,
-    },
-    AuditionRack {
         rack_id: Id,
     },
     RackAddZone {

@@ -1420,14 +1420,7 @@ impl App {
             }
             Op::ForkNode => {
                 let id = self.selected_node().context("Select a node to fork")?;
-                let source = self.node(id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc().project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply_fork_node(id, name, None)
+                self.apply_fork_node(id, None, None)
             }
             Op::FreezeNode => {
                 let id = self.selected_node().context("Select a node to freeze")?;

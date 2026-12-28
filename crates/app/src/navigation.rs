@@ -1242,7 +1242,8 @@ mod tests {
             .id;
 
         app.workspace_mut().select_rack(RackRef::Rack(other_rack));
-        app.placement_audition(pl0_id).unwrap();
+        app.run_object_command(crate::verbs::ObjectVerb::Audition.on(EntityRef::Placement(pl0_id)))
+            .unwrap();
         let aud = app
             .session()
             .performance()
@@ -1250,7 +1251,7 @@ mod tests {
             .expect("audition started");
         assert_eq!(
             aud.rack, lane0_rack,
-            "placement_audition must audition on placement's lane.rack, not selected_rack"
+            "a placement plays through its own lane's rack, not the selected one"
         );
     }
 }

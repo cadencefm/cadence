@@ -493,13 +493,14 @@ impl App {
         }
     }
 
-    /// What `verb` does to the addressed object, or why it does nothing. Mute and solo pass from
-    /// an object without its own switch to what plays it: the lane of a placement, the rack of a
-    /// phrase or insert.
+    /// What `verb` does to the addressed object, or why it does nothing. Mute, solo and audition
+    /// pass from an object that cannot answer to what plays it: the lane of a placement, the rack
+    /// of a phrase or insert.
     fn addressed_command(&self, verb: ObjectVerb) -> Result<ObjectCommand, String> {
         let word = match verb {
             ObjectVerb::Switch => "mute",
             ObjectVerb::Solo => "solo",
+            ObjectVerb::Audition => "audition",
             ObjectVerb::Rename => "rename",
             ObjectVerb::Delete | ObjectVerb::DeleteContainer => "delete",
         };
@@ -509,14 +510,15 @@ impl App {
                 .node(id)
                 .is_some_and(|node| matches!(node.body, NodeBody::Apply { .. })),
             (ObjectVerb::Switch, EntityRef::Effect(_)) => true,
-            (ObjectVerb::Switch | ObjectVerb::Solo, object) => {
+            (ObjectVerb::Audition, EntityRef::Node(_) | EntityRef::Placement(_)) => true,
+            (ObjectVerb::Switch | ObjectVerb::Solo | ObjectVerb::Audition, object) => {
                 matches!(object, EntityRef::Lane(_) | EntityRef::Rack(_))
             }
             _ => true,
         });
         let target = match (verb, own) {
             (_, Some(object)) => object,
-            (ObjectVerb::Switch | ObjectVerb::Solo, None) => {
+            (ObjectVerb::Switch | ObjectVerb::Solo | ObjectVerb::Audition, None) => {
                 let plays_on_a_lane = match self.normal_scope() {
                     NormalScope::ArrangePlacements
                     | NormalScope::ArrangeEvaluated
@@ -729,7 +731,7 @@ impl App {
             NormalScope::GraphSignal => return self.signal_graph_route_output(),
             NormalScope::DevicesAudio => return Some(self.apply_rescan_audio()),
             NormalScope::DevicesMidi => return Some(Ok(self.rescan_midi_ports())),
-            NormalScope::Orbit | NormalScope::Take | NormalScope::Global => {
+            NormalScope::Take | NormalScope::Global => {
                 self.open_song_properties(song_props::SongPropRow::Title, false);
                 return Some(Ok(Outcome::default()));
             }
@@ -743,14 +745,7 @@ impl App {
         if self.is_any_auditioning() {
             return Some(self.stop_audition());
         }
-        let scope = self.normal_scope();
-        match scope {
-            NormalScope::DetailRackPanel
-            | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => {
-                let id = self.detail_voice_rack_id()?;
-                Some(self.audition_rack_preview(id))
-            }
+        match self.normal_scope() {
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.audition_active_sample_slice(inst, zone, module))
@@ -758,29 +753,7 @@ impl App {
             NormalScope::Bank if self.bank_slot_addressed() => {
                 Some(self.bank_parts_audition_part())
             }
-            NormalScope::PatternNotes
-            | NormalScope::PatternValues
-            | NormalScope::PatternRhythm
-            | NormalScope::PatternDerived
-            | NormalScope::PatternGenerator
-            | NormalScope::Bank => {
-                let node = self.addressed_node_to("audition")?;
-                Some(self.start_audition(node, None))
-            }
-            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                if let Some(EntityRef::Placement(id)) = self.addressed_object() {
-                    return Some(self.placement_audition(id));
-                }
-                let Some(lane) = self.addressed_lane() else {
-                    self.set_status("Choose a placement or lane to audition");
-                    return None;
-                };
-                Some(self.lane_audition(lane))
-            }
-            _ => {
-                let rack_id = self.active_voice_rack_id()?;
-                Some(self.audition_rack_preview(rack_id))
-            }
+            _ => self.run_addressed_verb(ObjectVerb::Audition),
         }
     }
 
@@ -818,7 +791,7 @@ impl App {
                 Some(if derive {
                     self.begin_authoring(Draft::derive(Some(node)))
                 } else {
-                    self.fork_node(node)
+                    self.apply_fork_node(node, None, None)
                 })
             }
             NormalScope::DetailRackZones => {
@@ -1003,35 +976,6 @@ impl App {
             return Ok(Outcome::default());
         }
         self.begin_workflow(WorkflowKind::FreezeNode(id))
-    }
-
-    fn fork_node(&mut self, id: Id) -> Result<Outcome> {
-        let source = self.node(id).context("Node missing")?;
-        let name = source.name_str().map(|orig| {
-            crate::unique_name_in(
-                &format!("{orig} fork"),
-                self.doc().project().nodes.iter().filter_map(Node::name_str),
-            )
-        });
-        self.apply_fork_node(id, name, None)
-    }
-
-    pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
-        let lane = self.lane(lane_id).context("Lane missing")?;
-        let rack_id = lane.rack;
-        let node = self
-            .selected_placement()
-            .and_then(|pid| self.placement(pid))
-            .filter(|(l, _)| l.id == lane_id)
-            .map(|(_, p)| p.node)
-            .or_else(|| lane.placements.first().map(|p| p.node))
-            .or_else(|| lane.launch.first().map(|e| e.node))
-            .context("This lane has no placed or launchable node to audition")?;
-        if self.audition_node() == Some(node) {
-            self.stop_audition()
-        } else {
-            self.start_audition_on(node, rack_id, None)
-        }
     }
 
     pub(crate) fn execute_delete_or_unlink(
@@ -1274,6 +1218,24 @@ mod tests {
         assert_eq!(app.value_input_view().unwrap().title, "RENAME · Lane");
         app.press_keys(["Esc", "X"]).unwrap();
         assert_eq!(app.confirm_prompt().unwrap().0, "DELETE LANE");
+    }
+
+    /// A lane with nothing on it yet plays its instrument, by key as from its menu.
+    #[test]
+    fn auditioning_an_empty_lane_plays_its_instrument() {
+        let mut project = Project::demo();
+        let lane_id = project.lanes[0].id;
+        project.lanes[0].placements.clear();
+        project.lanes[0].launch.clear();
+        let mut app = App::new_in_memory(project, "empty.json".into()).unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id },
+        );
+        app.press_keys(["a"]).unwrap();
+        assert!(app.is_any_auditioning(), "{}", app.status());
+        assert_eq!(app.audition_node(), None);
     }
 
     #[test]

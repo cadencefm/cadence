@@ -973,6 +973,15 @@ fn graph_keys_act_on_the_selected_card() {
         app.press_keys(["w", "s"]).unwrap();
         assert_eq!(app.flags(), &before);
     }
+    let phrase = lane.placements[0].node;
+    app.set_graph_mode(GraphMode::Composition);
+    let name = app.project().node(phrase).unwrap().display_name();
+    select_composition_node(&mut app, &name);
+    app.press_keys(["a"]).unwrap();
+    assert_eq!(app.audition_node(), Some(phrase));
+    app.press_keys(["a"]).unwrap();
+    assert!(!app.is_any_auditioning());
+    app.set_graph_mode(GraphMode::Signal);
     select_graph_target(&mut app, GraphTarget::Effect(insert));
     app.press_keys(["w"]).unwrap();
     assert!(app.project().device(insert).unwrap().1.bypassed);

@@ -167,7 +167,7 @@ fn audition_rack_petal(rack_id: Id) -> RadialPetal {
     RadialPetal::action(
         'a',
         "Audition",
-        RadialCommand::AuditionRack { rack_id },
+        RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Rack(RackRef::Rack(rack_id)))),
         None,
         false,
     )
@@ -1302,7 +1302,7 @@ impl App {
             RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionLane { lane_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Lane(lane_id))),
                 None,
                 false,
             ),
@@ -1816,7 +1816,7 @@ impl App {
                 RadialPetal::action(
                     'a',
                     "Audition",
-                    RadialCommand::AuditionNode { node_id },
+                    RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                     None,
                     false,
                 ),
@@ -1976,7 +1976,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'f',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));
@@ -2109,7 +2109,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));
@@ -2154,7 +2154,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionNode { node_id },
+                RadialCommand::Object(ObjectVerb::Audition.on(EntityRef::Node(node_id))),
                 None,
                 false,
             ));

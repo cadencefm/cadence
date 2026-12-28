@@ -473,6 +473,11 @@ fn palette_opens_orbit_on_the_selected_repeat() {
         app.layout().focused().unwrap().target,
         cadence_app::layout::Target::Orbit(Some(41))
     );
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(
+        app.value_input_view().map(|input| input.title),
+        Some("RENAME · Material".into())
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::{
     Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Launchable, Node, TransformOp};
+use cadence_core::material::{Id, Launchable, TransformOp};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
@@ -583,15 +583,6 @@ impl App {
             RadialCommand::PlaceExistingOnLane { lane_id, step } => {
                 self.open_place_existing_on_lane_picker(lane_id, step)
             }
-            RadialCommand::AuditionLane { lane_id } => {
-                if let Ok(out) = self.lane_audition(lane_id) {
-                    Ok(out)
-                } else if let Some(rack_id) = self.lane(lane_id).map(|l| l.rack) {
-                    self.audition_rack_preview(rack_id)
-                } else {
-                    Ok(Outcome::default())
-                }
-            }
             RadialCommand::OpenRack { rack } => {
                 self.open_rack(rack)?;
                 Ok(Outcome::default())
@@ -642,23 +633,7 @@ impl App {
             RadialCommand::DerivePattern { node_id } => {
                 self.begin_authoring(Draft::derive(Some(node_id)))
             }
-            RadialCommand::ForkNode { node_id } => {
-                let source = self.node(node_id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc().project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply_fork_node(node_id, name, None)
-            }
-            RadialCommand::AuditionNode { node_id } => {
-                if self.audition_node() == Some(node_id) {
-                    self.stop_audition()
-                } else {
-                    self.start_audition(node_id, None)
-                }
-            }
+            RadialCommand::ForkNode { node_id } => self.apply_fork_node(node_id, None, None),
             RadialCommand::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
             RadialCommand::PatternVoicing { op } => self.apply_phrase_voicing_op(op),
             RadialCommand::PatternStackVoice => self.stack_chord_voice(),
@@ -745,7 +720,6 @@ impl App {
                 self.set_selected_rack(RackRef::Rack(rack_id));
                 self.open_preset_browser()
             }
-            RadialCommand::AuditionRack { rack_id } => self.audition_rack_preview(rack_id),
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
             RadialCommand::BrowseRackSamples { rack_id } => {

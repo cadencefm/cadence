@@ -171,7 +171,7 @@ impl RackItem {
             ObjectVerb::Switch => self.switch.map(|target| verb.on(target)),
             ObjectVerb::Solo if matches!(object, EntityRef::Zone { .. }) => Ok(verb.on(object)),
             ObjectVerb::Solo if master => Err("Master cannot be soloed"),
-            ObjectVerb::Solo => Ok(verb.on(strip)),
+            ObjectVerb::Solo | ObjectVerb::Audition => Ok(verb.on(strip)),
             ObjectVerb::Rename if master && object == strip => Err("Master cannot be renamed"),
             ObjectVerb::Rename if matches!(object, EntityRef::Cable { .. }) => {
                 Err("A cable is named by the modules it joins")

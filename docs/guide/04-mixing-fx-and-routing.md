@@ -75,6 +75,8 @@ In Iron Circuit, double-click **Pad Gate** on the **Gate Pad** strip. This is a 
 
 Choose **Song Map** with `Z` → `D` → `4`. Use the graph’s mode buttons or `V` over it to choose a view. Click a card to highlight related paths. Open an object with a double-click or `Enter`. Scroll to pan. Use `F` to frame the view again.
 
+To hear what a card contributes, point at it while the song plays. `S` solos a lane and `W` mutes it, and over a transform or an effect `W` bypasses it. `A` plays a phrase by itself, and pressing `A` again stops it.
+
 **Signal Graph** answers “Where does this sound go?” Follow a lane into its rack, inserts, buses and returns. Look for send, sidechain and modulation connections when a change seems to affect an unexpected strip. Use `C` for connection choices. Check both endpoints before unlinking a cable.
 
 ![Signal Graph with rack audio and routing connections](../screenshots/02-signal-graph.png)
