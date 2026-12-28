@@ -452,16 +452,7 @@ mod tests {
 
     #[test]
     fn leaving_an_undone_recovery_keeps_its_work_whatever_becomes_of_the_song() {
-        let leave: [(&str, fn(&mut Launch)); 3] = [
-            ("Save & Quit", |launch| launch.answer_quit("s")),
-            ("Discard & Quit", |launch| launch.answer_quit("y")),
-            ("Save, then New", |launch| {
-                launch.save();
-                launch.act(Action::New { title: None });
-                assert!(launch.app.document().is_untitled());
-            }),
-        ];
-        for (way, leave) in leave {
+        let kept_after = |leave: fn(&mut Launch)| {
             let dir = tempfile::tempdir().unwrap();
             crash_with_a_muted_lane(dir.path(), 151.0);
             let mut launch = Launch::recover(dir.path());
@@ -469,8 +460,18 @@ mod tests {
             launch.wait_for_autosave();
             leave(&mut launch);
             launch.recovery.finish(&launch.app);
-            assert_eq!(snapshots(dir.path()), [151.0], "{way}");
-        }
+            snapshots(dir.path())
+        };
+        let save_and_quit = kept_after(|launch| launch.answer_quit("s"));
+        assert_eq!(save_and_quit, [151.0]);
+        let discard_and_quit = kept_after(|launch| launch.answer_quit("y"));
+        assert_eq!(discard_and_quit, [151.0]);
+        let save_then_new = kept_after(|launch| {
+            launch.save();
+            launch.act(Action::New { title: None });
+            assert!(launch.app.document().is_untitled());
+        });
+        assert_eq!(save_then_new, [151.0]);
     }
 
     #[test]
