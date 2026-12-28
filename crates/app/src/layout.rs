@@ -438,7 +438,7 @@ impl MaterialRackState {
     }
 
     pub(crate) fn center_patchbay(&mut self) {
-        self.patchbay.center();
+        self.patchbay.recenter();
     }
 
     pub(crate) fn patchbay_viewport(&self) -> GraphViewport {
