@@ -746,8 +746,11 @@ impl App {
     /// The stage an edit to `id` reads and changes now. A visit or section has its own copy after
     /// its first edit, and loses it again on undo.
     pub(crate) fn stage_in_scope(&self, id: Id) -> Id {
-        let scope = self.workspace().phrase_scope().override_scope();
-        self.project().resolve_node_override(scope, id).0
+        let (scope, project) = (self.workspace().phrase_scope(), self.project());
+        let authored = scope.authored_stage_id(project, id);
+        project
+            .resolve_node_override(scope.override_scope(), authored)
+            .0
     }
 
     /// As [`Self::stage_in_scope`], for one of the stage's controls.

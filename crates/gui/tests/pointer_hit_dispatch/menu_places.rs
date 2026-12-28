@@ -206,6 +206,62 @@ fn a_dial_follows_the_visits_own_stage_as_it_comes_and_goes() {
 }
 
 #[test]
+fn a_dial_turned_for_one_visit_moves_what_that_visit_plays_when_its_section_differs() {
+    let (mut app, visit) = stage_in_one_visit(|body| {
+        matches!(body, NodeBody::Apply { .. }) && !body.supported_params().is_empty()
+    });
+    let is_dial =
+        |target: HitTarget| matches!(target, HitTarget::Pattern(PatternHit::TransformDial { .. }));
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    let section = app.project().instance(visit).unwrap().section;
+    let [for_section, for_visit] = [
+        MaterialEditScope::SharedSection(section),
+        MaterialEditScope::ThisVisit(visit),
+    ];
+    let edit_for = |app: &mut App, scope| {
+        app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
+            .unwrap();
+    };
+    edit_for(&mut app, for_section);
+    let dial = drawn(&app, is_dial);
+    q(&mut app, dial);
+    app.press_keys(["Right", "Esc"]).unwrap();
+    edit_for(&mut app, for_visit);
+    let before_drag = app.project().clone();
+    let copies = |app: &App| app.project().instance(visit).unwrap().node_overrides.len();
+
+    let dial = drawn(&app, is_dial);
+    q(&mut app, dial);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        app.press_keys(["Right"]).unwrap();
+        seen.push(own_stage(&app, visit).unwrap());
+    }
+    assert!(seen[0] != seen[1] && seen[1] != seen[2], "{seen:?}");
+    assert_eq!(copies(&app), 1);
+    app.press_keys(["Esc", "Ctrl+z", "Ctrl+z", "Ctrl+z"])
+        .unwrap();
+    assert_eq!(*app.project(), before_drag);
+
+    let dial = drawn(&app, is_dial);
+    let (frame, dl) = render_frame(&app);
+    let [x, y] = visible_hit_point(&dl, dial);
+    let drag = SyntheticPointerGesture::Drag {
+        from_x: x,
+        from_y: y,
+        to_x: x,
+        to_y: y - 60.0,
+        button: PointerButtonKind::Left,
+        mods: PointerMods::default(),
+        steps: 6,
+    };
+    PointerController::new().apply_synthetic_gesture(drag, &mut app, &frame, dl.hits());
+    assert_eq!(copies(&app), 1);
+    app.press_keys(["Ctrl+z"]).unwrap();
+    assert_eq!(*app.project(), before_drag);
+}
+
+#[test]
 fn w_twice_puts_a_visits_stage_back() {
     let can_bypass =
         |body: &NodeBody| matches!(body, NodeBody::Apply { op, .. } if op.can_bypass());
