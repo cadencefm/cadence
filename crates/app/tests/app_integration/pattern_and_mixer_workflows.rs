@@ -1677,10 +1677,12 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     };
     assert_eq!(placed_at(&app), [8 * 16], "defined and placed in one step");
     assert_eq!(bridge.length_steps, 4 * 16);
-    // The Score addresses the section just created, so `r` edits it. The form renames and
+    // The Score addresses the section just created, so its menu edits it. The form renames and
     // resizes the section and moves its visit.
     app.press_keys([
-        cadence_app::KeyStep::text("rBridgeOut"),
+        cadence_app::KeyStep::stroke("q"),
+        cadence_app::KeyStep::stroke("e"),
+        cadence_app::KeyStep::text("BridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("0"),

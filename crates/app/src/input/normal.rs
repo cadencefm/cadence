@@ -118,23 +118,9 @@ impl App {
     /// Return `None` when a stale projected hit must consume the command,
     /// preventing a fallback to an unrelated selection.
     pub(crate) fn sync_hovered_selection_for_action(&mut self) -> Option<()> {
-        self.hovered_context()
-            .map_or(Some(()), |hov| self.select_pointed(hov))
-    }
-
-    /// As [`Self::sync_hovered_selection_for_action`], for a verb on an object. A bar on the
-    /// ruler is a place and not an object, so pointing at one leaves the verb to the selection.
-    pub(crate) fn sync_pointed_object(&mut self) -> Option<()> {
-        let pointed = self.hovered_context().and_then(|at| at.entity);
-        if matches!(pointed, Some(HoveredEntity::ArrangeStep { .. })) {
-            self.focus_hovered_spot_for_action();
+        let Some(hov) = self.hovered_context() else {
             return Some(());
-        }
-        self.sync_hovered_selection_for_action()
-    }
-
-    /// Move focus and selection to a place the pointer was over.
-    pub(crate) fn select_pointed(&mut self, hov: HoveredContext) -> Option<()> {
+        };
         if !matches!(hov.entity, Some(HoveredEntity::Lens(_))) {
             self.focus_spot(&hov);
         }
@@ -316,6 +302,17 @@ impl App {
             },
         }
         Some(())
+    }
+
+    /// As [`Self::sync_hovered_selection_for_action`], for a verb on an object. A bar on the
+    /// ruler is a place and not an object, so pointing at one leaves the verb to the selection.
+    pub(crate) fn sync_pointed_object(&mut self) -> Option<()> {
+        let pointed = self.hovered_context().and_then(|at| at.entity);
+        if matches!(pointed, Some(HoveredEntity::ArrangeStep { .. })) {
+            self.focus_hovered_spot_for_action();
+            return Some(());
+        }
+        self.sync_hovered_selection_for_action()
     }
 
     pub(super) fn handle_normal_key(&mut self, key: KeyEvent) -> Result<Outcome> {
@@ -1340,7 +1337,7 @@ mod tests {
         );
 
         app.press_keys(["r"]).unwrap();
-        assert_eq!(app.authoring_view().unwrap().title, "EDIT SECTION");
+        assert_eq!(app.value_input_view().unwrap().title, "RENAME · Section");
         app.press_keys(["Esc", "X", "y"]).unwrap();
         assert!(app.project().section(verse).is_none());
 
@@ -1829,7 +1826,7 @@ mod pointed_material {
         assert_eq!(app.lane(lane).unwrap().launch, launch);
         assert_eq!(app.mode_name(), "CONFIRM", "{}", app.status());
         app.press_keys(["Esc", "r"]).unwrap();
-        assert_eq!(app.mode_name(), "WORKFLOW");
+        assert_eq!(app.value_input_view().unwrap().title, "RENAME · Section");
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
     }

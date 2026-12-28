@@ -87,7 +87,21 @@ fn a_bar_on_the_ruler_leaves_the_chosen_section_to_the_keys() {
         HitTarget::Arrange(ArrangeHit::Ruler),
     );
     app.press_keys(["r"]).unwrap();
-    assert_eq!(app.authoring_view().unwrap().title, "EDIT SECTION");
+    assert_eq!(app.value_input_view().unwrap().title, "RENAME · Section");
+}
+
+#[test]
+fn r_renames_the_section_under_the_pointer() {
+    let mut app = demo_app("section_name");
+    app.press_keys(["1"]).unwrap();
+    let visit = app.project().instances[1].clone();
+    let band = HitTarget::Arrange(ArrangeHit::SectionBand {
+        instance_id: visit.id,
+    });
+    point(&mut app, &mut PointerController::new(), band);
+    app.press_keys(["r"]).unwrap();
+    app.press_keys(["Z", "e", "d", "Enter"]).unwrap();
+    assert_eq!(app.project().section(visit.section).unwrap().name, "Zed");
 }
 
 #[test]

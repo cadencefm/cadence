@@ -1423,7 +1423,7 @@ impl App {
             ),
             RadialPetal::subring('s', "Song Conductor", "SONG · CONDUCTOR", song_conductor),
             RadialPetal::action(
-                'r',
+                'e',
                 "Edit Section",
                 RadialCommand::EditSection { section_id },
                 None,

@@ -103,11 +103,10 @@ impl App {
         self.request_delete_entity(container)
     }
 
-    /// Edits what `entity` is called. A section or duck opens all its properties, name first.
+    /// Edits what `entity` is called. A duck has no name of its own and opens its properties.
     /// A send goes by the rack it leaves.
     fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Section(id) => self.begin_workflow(WorkflowKind::EditSection(id)),
             EntityRef::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
             EntityRef::Send { rack, .. } => self.begin_rename_entity(EntityRef::Rack(rack)),
             other => self.begin_rename_entity(other),
