@@ -147,9 +147,9 @@ fn right_clicking_a_macro_handle_selects_that_macro() {
     assert_eq!(app.macro_ui().slot(), 1);
 }
 
-#[test]
-fn a_dial_keeps_turning_once_a_visit_has_its_own_stage() {
-    let mut app = demo_app("turns");
+/// A phrase whose last stage is `wanted`, open in the Material Rack and edited for one visit.
+fn stage_in_one_visit(wanted: fn(&NodeBody) -> bool) -> (App, u64) {
+    let mut app = demo_app("one_visit");
     app.press_keys(["z", "d", "1"]).unwrap();
     let project = app.project();
     let (lane_id, placement) = project
@@ -157,13 +157,10 @@ fn a_dial_keeps_turning_once_a_visit_has_its_own_stage() {
         .iter()
         .find_map(|lane| {
             let mut placements = lane.placements.iter();
-            let placement = placements.find(|p| {
-                let body = &project.node(p.node).unwrap().body;
-                matches!(body, NodeBody::Apply { .. }) && !body.supported_params().is_empty()
-            })?;
+            let placement = placements.find(|p| wanted(&project.node(p.node).unwrap().body))?;
             Some((lane.id, placement.clone()))
         })
-        .expect("a transformed phrase");
+        .expect("such a phrase");
     let start_step = placement.start_step as u32;
     let visit = project.instance_at(u64::from(start_step)).unwrap().0.id;
     app.apply_pointer_op(ScoreOp::OpenArrangePlacement {
@@ -176,6 +173,20 @@ fn a_dial_keeps_turning_once_a_visit_has_its_own_stage() {
     let scope = MaterialEditScope::ThisVisit(visit);
     app.apply_pointer_op(MaterialOp::SetMaterialEditScope { tile, scope })
         .unwrap();
+    (app, visit)
+}
+
+/// The visit's own copy of the stage.
+fn own_stage(app: &App, visit: u64) -> Option<NodeBody> {
+    let (_, own) = *app.project().instance(visit)?.node_overrides.first()?;
+    Some(app.project().node(own)?.body.clone())
+}
+
+#[test]
+fn a_dial_follows_the_visits_own_stage_as_it_comes_and_goes() {
+    let (mut app, visit) = stage_in_one_visit(|body| {
+        matches!(body, NodeBody::Apply { .. }) && !body.supported_params().is_empty()
+    });
     let dial = drawn(&app, |target| {
         matches!(target, HitTarget::Pattern(PatternHit::TransformDial { .. }))
     });
@@ -183,10 +194,41 @@ fn a_dial_keeps_turning_once_a_visit_has_its_own_stage() {
     let mut seen = Vec::new();
     for _ in 0..3 {
         app.press_keys(["Right"]).unwrap();
-        let (_, own) = app.project().instance(visit).unwrap().node_overrides[0];
-        seen.push(app.project().node(own).unwrap().body.clone());
+        seen.push(own_stage(&app, visit).unwrap());
     }
     assert!(seen[0] != seen[1] && seen[1] != seen[2], "{seen:?}");
+    while own_stage(&app, visit).is_some() {
+        app.apply(Action::Undo).unwrap();
+    }
+    assert!(app.radial().is_some());
+    app.press_keys(["Right"]).unwrap();
+    assert_eq!(own_stage(&app, visit).as_ref(), Some(&seen[0]));
+}
+
+#[test]
+fn w_twice_puts_a_visits_stage_back() {
+    let can_bypass =
+        |body: &NodeBody| matches!(body, NodeBody::Apply { op, .. } if op.can_bypass());
+    let (mut app, visit) = stage_in_one_visit(can_bypass);
+    let chip = drawn(&app, |target| {
+        let HitTarget::Pattern(PatternHit::StageChip { node_id, .. }) = target else {
+            return false;
+        };
+        can_bypass(&app.project().node(node_id).unwrap().body)
+    });
+    let (frame, dl) = render_frame(&app);
+    let [x, y] = visible_hit_point(&dl, chip);
+    let mods = PointerMods::default();
+    let over = PointerEvent::Move { x, y, mods };
+    PointerController::new().handle_event_at(Instant::now(), over, &mut app, &frame, dl.hits());
+    let bypassed = |app: &App| match own_stage(app, visit).unwrap() {
+        NodeBody::Apply { bypassed, .. } => bypassed,
+        body => panic!("{body:?}"),
+    };
+    app.press_keys(["w"]).unwrap();
+    assert!(bypassed(&app));
+    app.press_keys(["w"]).unwrap();
+    assert!(!bypassed(&app));
 }
 
 #[test]

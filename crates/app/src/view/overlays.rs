@@ -889,6 +889,7 @@ impl App {
                         label_override,
                         disabled,
                     } => {
+                        let address = &self.control_in_scope(*address);
                         let default_norm = self
                             .default_param_native(*address)
                             .and_then(|v| self.normalized_for_native(*address, v));
@@ -984,11 +985,12 @@ impl App {
                         step,
                         field,
                     } => {
-                        let (base_norm, default_norm, value_label, disabled) =
-                            match self.read_note_sculpt_field(*node_id, *step, *field) {
-                                Some((norm, def, label)) => (norm, Some(def), label, false),
-                                None => (0.0, None, "Empty".into(), true),
-                            };
+                        let (base_norm, default_norm, value_label, disabled) = match self
+                            .read_note_sculpt_field(self.stage_in_scope(*node_id), *step, *field)
+                        {
+                            Some((norm, def, label)) => (norm, Some(def), label, false),
+                            None => (0.0, None, "Empty".into(), true),
+                        };
                         (
                             petal.label.clone(),
                             RadialPetalKindView::Sculpt {

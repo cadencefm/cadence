@@ -200,7 +200,7 @@ impl App {
             ring.hover_active = true;
             ring.petals[index].kind.clone()
         };
-        match kind {
+        match self.in_scope(kind) {
             RadialPetalKind::Sculpt {
                 address, disabled, ..
             } => {
@@ -338,7 +338,24 @@ impl App {
             .and_then(RadialMenuState::active_ring)
             .and_then(RadialRing::focused_petal)
             .filter(|p| p.is_sculpt())
-            .map(|p| p.kind.clone())
+            .map(|p| self.in_scope(p.kind.clone()))
+    }
+
+    /// A menu names the stage it was opened on. Its dials read and change the copy that a visit
+    /// or section has of that stage at the moment they are used.
+    fn in_scope(&self, mut kind: RadialPetalKind) -> RadialPetalKind {
+        match &mut kind {
+            RadialPetalKind::Sculpt { address, .. }
+            | RadialPetalKind::Action {
+                command:
+                    RadialCommand::ResetParamDefault { address }
+                    | RadialCommand::ExactParamInput { address },
+                ..
+            } => *address = self.control_in_scope(*address),
+            RadialPetalKind::NoteSculpt { node_id, .. } => *node_id = self.stage_in_scope(*node_id),
+            RadialPetalKind::Action { .. } | RadialPetalKind::SubRing { .. } => {}
+        }
+        kind
     }
 
     fn radial_reset_focused_param(&mut self) -> Result<Outcome> {
@@ -413,7 +430,7 @@ impl App {
             ring.hover_active = true;
             ring.petals[index].kind.clone()
         };
-        match kind {
+        match self.in_scope(kind) {
             RadialPetalKind::Sculpt {
                 address, disabled, ..
             } => {
@@ -458,7 +475,7 @@ impl App {
             ring.petals[index].clone()
         };
 
-        match petal.kind {
+        match self.in_scope(petal.kind) {
             RadialPetalKind::SubRing { title, petals } => {
                 if let Some(state) = self.radial_mut() {
                     let mut child = RadialRing::new(title, None, petals);

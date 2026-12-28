@@ -954,41 +954,7 @@ pub struct RadialMenuState {
     ring: crate::generation::Generation,
 }
 
-impl RadialRing {
-    fn follow_copy(petals: &mut [RadialPetal], source: Id, copy: Id) {
-        for petal in petals {
-            match &mut petal.kind {
-                RadialPetalKind::SubRing { petals, .. } => Self::follow_copy(petals, source, copy),
-                RadialPetalKind::NoteSculpt { node_id: node, .. }
-                | RadialPetalKind::Sculpt {
-                    address: ParamRef::Node { node, .. },
-                    ..
-                }
-                | RadialPetalKind::Action {
-                    command:
-                        RadialCommand::ResetParamDefault {
-                            address: ParamRef::Node { node, .. },
-                        }
-                        | RadialCommand::ExactParamInput {
-                            address: ParamRef::Node { node, .. },
-                        },
-                    ..
-                } if *node == source => *node = copy,
-                _ => {}
-            }
-        }
-    }
-}
-
 impl RadialMenuState {
-    /// The first edit in a visit or section gives it a copy of the stage. The open menu then
-    /// reads and changes that copy.
-    pub(crate) fn follow_copy(&mut self, source: Id, copy: Id) {
-        for ring in &mut self.stack {
-            RadialRing::follow_copy(&mut ring.petals, source, copy);
-        }
-    }
-
     fn new(target: RadialTarget, origin: RadialOrigin, root: RadialRing) -> Self {
         Self {
             target,

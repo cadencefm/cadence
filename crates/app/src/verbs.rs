@@ -263,6 +263,7 @@ impl App {
     fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Node(id) => {
+                let id = self.stage_in_scope(id);
                 let node = self.node(id).context("Node missing")?;
                 let NodeBody::Apply { op, bypassed, .. } = &node.body else {
                     bail!("'{}' is not a transform stage", node.display_name());

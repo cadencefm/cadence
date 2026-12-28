@@ -743,6 +743,21 @@ impl App {
         self.commit_material_gesture(edits, label, None, Vec::new())
     }
 
+    /// The stage an edit to `id` reads and changes now. A visit or section has its own copy after
+    /// its first edit, and loses it again on undo.
+    pub(crate) fn stage_in_scope(&self, id: Id) -> Id {
+        let scope = self.workspace().phrase_scope().override_scope();
+        self.project().resolve_node_override(scope, id).0
+    }
+
+    /// As [`Self::stage_in_scope`], for one of the stage's controls.
+    pub(crate) fn control_in_scope(&self, mut address: ParamRef) -> ParamRef {
+        if let ParamRef::Node { node, .. } = &mut address {
+            *node = self.stage_in_scope(*node);
+        }
+        address
+    }
+
     /// The first edit of inherited material installs the replacement and mutates
     /// it in the same transaction. Explicit project commands keep their own IDs.
     fn commit_material_gesture(
@@ -787,7 +802,6 @@ impl App {
         let mut ids = TransactionIds { high_water };
         let mut targets = HashMap::new();
         let mut prefix = Vec::new();
-        let mut copies = Vec::new();
         for edit in &mut edits {
             let Some(destination) = node_edit_target(edit) else {
                 continue;
@@ -815,7 +829,6 @@ impl App {
             };
             targets.insert(authored, target);
             if source != target {
-                copies.push((source, target));
                 destination.redirect(
                     target,
                     self.node(source).and_then(Node::name_str),
@@ -833,11 +846,6 @@ impl App {
         prefix.append(&mut edits);
         self.doc().inherit_material_drivers(&mut prefix)?;
         let out = self.commit_inner(prefix, label, gesture, None, rides)?;
-        if let Some(menu) = self.radial_mut() {
-            for (source, copy) in copies {
-                menu.follow_copy(source, copy);
-            }
-        }
         if let Some(id) = next {
             self.workspace_mut().focus_material_replacement(id);
         }
