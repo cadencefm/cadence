@@ -1,9 +1,12 @@
 //! The session, and the only code that can change the song.
 //!
 //! Each field is an owner with private state of its own. Other modules read an owner
-//! through its accessor and change it through its `_mut` handle, one at a time. The
-//! document has no such handle: a change to it must also reach undo, playback and the
-//! take in progress, so it goes through a transition in [`song`].
+//! through its accessor and change it through that owner's operations. A change to the
+//! document must also reach undo, playback and the take in progress, so it goes through a
+//! transition in [`song`].
+//!
+//! The `_mut` handles lend a whole owner, which is more than ARCHITECTURE.md allows. Give
+//! a new caller an operation on the owner instead of another use of a handle.
 use super::*;
 
 pub(crate) mod document;
