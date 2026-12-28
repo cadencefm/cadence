@@ -69,10 +69,7 @@ impl App {
     }
 
     fn saved_project(&self, parent: &Path) -> (Project, SampleRelocation) {
-        let source = self
-            .overlays()
-            .preview_document(self.doc())
-            .map_or_else(|| self.doc().project(), |base| &base.project);
+        let source = self.committed_project();
         let mut paths = SampleRelocation::default();
         paths.include(source, |key, locator| {
             self.relativize_sample_locator(key, locator, parent)

@@ -373,6 +373,7 @@ mod tests {
             .unwrap();
         assert!(app.dirty());
         assert!(app.has_preview_browser());
+        assert_eq!(app.committed_project(), &original);
         let path = PathBuf::from("/virtual/snapshot.json");
         app.save_project(&path).unwrap();
         let (saved, flags) = crate::load_document_with_io(app.io().as_ref(), &path).unwrap();

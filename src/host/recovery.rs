@@ -1,6 +1,7 @@
 //! Crash-recovery autosave for the running session.
 use anyhow::{Context, Result};
 use cadence_app::App;
+use cadence_core::mixer::LiveFlags;
 use cadence_core::store::SessionDir;
 use cadence_formats::project::{InterruptedWork, SessionRecovery};
 use std::time::{Duration, Instant};
@@ -27,10 +28,33 @@ struct Recovered {
     saved_version: u64,
 }
 
-/// A snapshot on disk and the revision of the song it holds.
+/// A snapshot on disk and the state of the song it holds.
 struct Snapshot {
     file: SessionRecovery,
-    revision: Option<u64>,
+    /// Mutes and solos change without advancing the revision. None until the first write.
+    holds: Option<(u64, LiveFlags)>,
+}
+
+impl Snapshot {
+    fn start(session: &SessionDir, app: &App) -> Result<Self> {
+        let file = SessionRecovery::start(session, app.committed_project(), app.flags())?;
+        Ok(Self {
+            file,
+            holds: Some((app.revision(), app.flags().clone())),
+        })
+    }
+
+    fn update(&mut self, app: &App) -> Result<()> {
+        self.file.update(app.committed_project(), app.flags())?;
+        self.holds = Some((app.revision(), app.flags().clone()));
+        Ok(())
+    }
+
+    fn is_current(&self, app: &App) -> bool {
+        self.holds
+            .as_ref()
+            .is_some_and(|(revision, flags)| *revision == app.revision() && flags == app.flags())
+    }
 }
 
 impl RecoverySync {
@@ -65,10 +89,7 @@ impl RecoverySync {
         }
         Ok(Self {
             recovered: Some(Recovered {
-                snapshot: Snapshot {
-                    file,
-                    revision: None,
-                },
+                snapshot: Snapshot { file, holds: None },
                 saved_version: app.document().saved_version(),
             }),
             ..Self::new(session)
@@ -109,7 +130,6 @@ impl RecoverySync {
         let Some(session) = self.session.as_ref().filter(|_| app.dirty()) else {
             return;
         };
-        let revision = app.revision();
         // Once the recovery is undone, the song no longer holds that work, so later edits
         // must not overwrite it.
         let snapshot = match &mut self.recovered {
@@ -120,7 +140,7 @@ impl RecoverySync {
         };
         if snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.revision == Some(revision))
+            .is_some_and(|snapshot| snapshot.is_current(app))
             || self
                 .last_write
                 .is_some_and(|at| at.elapsed() < AUTOSAVE_INTERVAL)
@@ -128,16 +148,8 @@ impl RecoverySync {
             return;
         }
         let written = match snapshot {
-            Some(snapshot) => snapshot
-                .file
-                .update(app.project(), app.flags())
-                .map(|()| snapshot.revision = Some(revision)),
-            None => SessionRecovery::start(session, app.project(), app.flags()).map(|file| {
-                self.own = Some(Snapshot {
-                    file,
-                    revision: Some(revision),
-                });
-            }),
+            Some(snapshot) => snapshot.update(app),
+            None => Snapshot::start(session, app).map(|started| self.own = Some(started)),
         };
         if written.is_ok() {
             self.last_write = Some(Instant::now());
@@ -188,7 +200,9 @@ mod tests {
     use super::super::{apply_outcome_with_hooks, OutcomeHooks};
     use super::*;
     use cadence_app::Action;
+    use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
     use cadence_core::material::Project;
+    use cadence_core::mixer::RackRef;
     use cadence_formats::project::load_document;
     use std::path::Path;
 
@@ -281,6 +295,10 @@ mod tests {
             .collect();
         tempos.sort_by(f64::total_cmp);
         tempos
+    }
+
+    fn newest_snapshot(dir: &Path) -> InterruptedWork {
+        SessionRecovery::newest(&session(dir)).unwrap().unwrap()
     }
 
     fn crash_with_unsaved_tempo(dir: &Path, bpm: f64) {
@@ -453,5 +471,76 @@ mod tests {
         assert_eq!(snapshots(dir.path()), [163.0]);
         launch.act(Action::Undo);
         assert!(snapshots(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_sound_being_tried_out_never_reaches_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::normal(dir.path());
+        let grooves = [3, 4].map(FilterEnvPreset::neutral).to_vec();
+        launch
+            .app
+            .set_filter_grooves(FilterGrooveCatalog::from_grooves(grooves).unwrap());
+        launch.act(Action::AddEffect {
+            rack: RackRef::Master,
+            kind: "filter".into(),
+        });
+        let filter = launch.app.project().master.chain.last().unwrap().id;
+        let lead = RackRef::Rack(launch.app.project().lanes[0].rack);
+
+        let browsers: [&dyn Fn(&mut App); 2] = [
+            &|app| {
+                app.open_rack(lead).unwrap();
+                app.open_preset_browser_view().unwrap();
+            },
+            &|app| {
+                app.open_effect(filter).unwrap();
+                app.open_groove_browser_view(filter).unwrap();
+            },
+        ];
+        for (bpm, open_browser) in [151.0, 163.0].into_iter().zip(browsers) {
+            launch.set_tempo(bpm);
+            let authored = launch.app.project().clone();
+            open_browser(&mut launch.app);
+            launch.app.press_keys(["Down", "Down", "Down"]).unwrap();
+            assert!(
+                launch.app.project() != &authored,
+                "nothing is being tried out"
+            );
+            launch.wait_for_autosave();
+            assert!(
+                newest_snapshot(dir.path()).project == authored,
+                "at {bpm} BPM"
+            );
+
+            launch.app.press_keys(["Esc"]).unwrap();
+            assert!(launch.app.project() == &authored);
+        }
+    }
+
+    #[test]
+    fn mutes_and_solos_changed_after_the_last_edit_reach_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::normal(dir.path());
+        launch.set_tempo(151.0);
+        let [first, second] = [0, 1].map(|lane| launch.app.project().lanes[lane].id);
+        for change in [
+            Action::SetLaneMuted {
+                lane: first,
+                muted: true,
+            },
+            Action::SetLaneSolo {
+                lane: second,
+                solo: true,
+            },
+            Action::SetLaneMuted {
+                lane: first,
+                muted: false,
+            },
+        ] {
+            launch.act(change);
+            launch.wait_for_autosave();
+            assert_eq!(&newest_snapshot(dir.path()).flags, launch.app.flags());
+        }
     }
 }

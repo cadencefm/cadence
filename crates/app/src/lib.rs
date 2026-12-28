@@ -748,9 +748,17 @@ impl App {
         let owners = self.owners();
         owners.session.save_take(owners.io, path)
     }
-    /// The authored project. Changes go through actions and commands.
+    /// The song as it sounds, including a preset or groove being tried out in a browser.
+    /// Changes go through actions and commands.
     pub fn project(&self) -> &Project {
         self.doc().project()
+    }
+
+    /// The song without a sound being tried out. Anything written to disk comes from here.
+    pub fn committed_project(&self) -> &Project {
+        self.overlays()
+            .preview_document(self.doc())
+            .map_or_else(|| self.doc().project(), |original| &original.project)
     }
 
     /// Where the sections lie on the song as it is written.
@@ -874,10 +882,7 @@ impl App {
         self.assets().sample(sample_key)
     }
     pub fn dirty(&self) -> bool {
-        match self.overlays().preview_document(self.doc()) {
-            Some(base) => self.doc().dirty_for(&base.project),
-            None => self.doc().dirty(),
-        }
+        self.doc().dirty_for(self.committed_project())
     }
     pub(crate) fn has_preview_browser(&self) -> bool {
         self.overlays().is_preview_browser()

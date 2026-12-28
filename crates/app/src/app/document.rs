@@ -264,9 +264,7 @@ impl Document {
     pub fn asset_base(&self) -> &PathBuf {
         &self.asset_base
     }
-    pub fn dirty(&self) -> bool {
-        self.dirty_for(&self.project)
-    }
+    /// [`App::dirty`] supplies the song without any sound being tried out.
     pub(crate) fn dirty_for(&self, project: &Project) -> bool {
         *project != self.saved || self.flags != self.saved_flags
     }
