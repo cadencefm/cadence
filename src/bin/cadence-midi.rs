@@ -19,7 +19,8 @@ Enter one command per line. Channels are 1–16. Other MIDI bytes are 0–127.
   wait MILLISECONDS           Pause the script for up to 60,000 ms
   at MILLISECONDS COMMAND     Send a MIDI command in time with the first one that has a time.
                               A time that goes back starts a new count
-  play FILE                   Perform a file of the commands above, then release its keys
+  play FILE                   Perform a file of the commands above, then release its keys.
+                              In a terminal, any new line stops it
   quit                        Release held keys and close both ports
 
 Record a file from a real controller with cadence-midi-log.
@@ -44,47 +45,122 @@ fn main() -> Result<()> {
 
 #[cfg(unix)]
 mod controller {
-    use anyhow::{anyhow, bail, ensure, Context, Result};
+    use anyhow::{anyhow, ensure, Context, Result};
     use cadence::host::protocol::{read_bounded_line, RequestLine};
     use cadence::midi_script::{Clock, Command, Performance, MAX_LINE};
-    use cadence_engine::midi::VirtualController;
+    use cadence_engine::midi::{MidiMessage, VirtualController};
     use std::io::{self, IsTerminal, Write};
+    use std::mem;
+    use std::ops::ControlFlow;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::Arc;
     use std::thread;
+    use std::time::Duration;
 
     // Includes the longest MiniLab OLED packet emitted by the feedback encoder.
     const MAX_FEEDBACK: usize = 128;
     const QUEUE_DEPTH: usize = 256;
 
-    fn commands(port: &mut VirtualController) -> Result<()> {
+    /// Standard input, read on its own thread so that a replay can notice a new line.
+    struct Lines {
+        received: mpsc::Receiver<Result<String>>,
+        next: Option<Result<String>>,
+        /// Someone at a terminal can end a replay. A script's next command waits its turn.
+        typed: bool,
+    }
+
+    impl Lines {
+        fn from_stdin() -> Self {
+            let (lines, received) = mpsc::sync_channel(QUEUE_DEPTH);
+            thread::spawn(move || {
+                if let Err(err) = read_stdin(&lines) {
+                    let _ = lines.send(Err(err));
+                }
+            });
+            Self {
+                received,
+                next: None,
+                typed: io::stdin().is_terminal(),
+            }
+        }
+
+        fn next(&mut self) -> Option<Result<String>> {
+            self.next.take().or_else(|| self.received.recv().ok())
+        }
+
+        /// Lets time pass during a replay until a typed line, or the end of input, ends it.
+        fn pause(&mut self, time: Duration) -> ControlFlow<()> {
+            if !self.typed {
+                return sleep(time);
+            }
+            match self.received.recv_timeout(time) {
+                Err(RecvTimeoutError::Timeout) => return ControlFlow::Continue(()),
+                Err(RecvTimeoutError::Disconnected) => {}
+                Ok(line) => self.next = Some(line),
+            }
+            ControlFlow::Break(())
+        }
+    }
+
+    fn read_stdin(lines: &mpsc::SyncSender<Result<String>>) -> Result<()> {
         let mut input = io::stdin().lock();
         let mut line = Vec::new();
-        let mut clock = Clock::default();
         loop {
-            match read_bounded_line(&mut input, &mut line, MAX_LINE, true)? {
+            let text = match read_bounded_line(&mut input, &mut line, MAX_LINE, true)? {
                 RequestLine::Eof => return Ok(()),
-                RequestLine::Oversized => bail!("Command exceeds {MAX_LINE} bytes"),
-                RequestLine::Complete => {}
+                RequestLine::Oversized => Err(anyhow!("Command exceeds {MAX_LINE} bytes")),
+                RequestLine::Complete => {
+                    String::from_utf8(mem::take(&mut line)).context("Expected text")
+                }
+            };
+            if lines.send(text).is_err() {
+                return Ok(());
             }
-            let text = std::str::from_utf8(&line)?;
-            let result = match Command::read(text) {
+        }
+    }
+
+    fn sleep(time: Duration) -> ControlFlow<()> {
+        thread::sleep(time);
+        ControlFlow::Continue(())
+    }
+
+    /// Runs one command after another until `quit` or the end of input.
+    fn session(
+        mut lines: Lines,
+        mut out: impl Write,
+        mut send: impl FnMut(MidiMessage) -> Result<()>,
+    ) -> Result<()> {
+        let mut clock = Clock::default();
+        while let Some(line) = lines.next() {
+            let command = line.and_then(|line| {
+                Command::read(&line).with_context(|| format!("Command {:?}", line.trim()))
+            });
+            let result = match command {
                 Ok(None) => continue,
                 Ok(Some(Command::Quit)) => {
-                    writeln!(io::stdout(), "OK")?;
-                    return Ok(());
+                    writeln!(out, "OK")?;
+                    break;
                 }
-                Ok(Some(Command::Play(path))) => Performance::read(&path)
-                    .and_then(|performance| performance.play(|message| port.send(message))),
-                Ok(Some(Command::Step(step))) => clock.perform(step, |message| port.send(message)),
+                Ok(Some(Command::Play(path))) => match Performance::read(&path) {
+                    Ok(performance) => {
+                        if lines.typed {
+                            writeln!(out, "PLAYING {} · press Enter to stop", path.display())?;
+                        }
+                        performance.play(|time| lines.pause(time), &mut send)
+                    }
+                    Err(err) => Err(err),
+                },
+                Ok(Some(Command::Step(step))) => clock.perform(step, sleep, &mut send).map(drop),
                 Err(err) => Err(err),
             };
             match result {
-                Ok(()) => writeln!(io::stdout(), "OK")?,
-                Err(err) if io::stdin().is_terminal() => eprintln!("{err:#}"),
-                Err(err) => return Err(err).context(format!("Command {:?}", text.trim())),
+                Ok(()) => writeln!(out, "OK")?,
+                Err(err) if lines.typed => eprintln!("{err:#}"),
+                Err(err) => return Err(err),
             }
         }
+        Ok(())
     }
 
     pub(super) fn run(name: &str) -> Result<()> {
@@ -115,7 +191,9 @@ mod controller {
                 Ok(())
             },
         )?;
-        let result = commands(&mut port);
+        let result = session(Lines::from_stdin(), io::stdout(), |message| {
+            port.send(message)
+        });
         drop(port);
         feedback
             .join()
@@ -124,5 +202,78 @@ mod controller {
         let count = dropped.load(Ordering::Relaxed);
         ensure!(count == 0, "Dropped {count} MIDI feedback packets");
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const PRESS: MidiMessage = MidiMessage::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 96,
+        };
+        const RELEASE: MidiMessage = MidiMessage::NoteOff {
+            channel: 0,
+            note: 60,
+        };
+
+        /// The outcome, what was printed and what was sent when `input` arrives at once.
+        fn run(input: &[&str], typed: bool) -> (Result<()>, String, Vec<MidiMessage>) {
+            let (lines, received) = mpsc::sync_channel(QUEUE_DEPTH);
+            for &line in input {
+                lines.send(Ok(line.to_owned())).unwrap();
+            }
+            drop(lines);
+            let next = None;
+            let (mut out, mut sent) = (Vec::new(), Vec::new());
+            let lines = Lines {
+                received,
+                next,
+                typed,
+            };
+            let result = session(lines, &mut out, |message| {
+                sent.push(message);
+                Ok(())
+            });
+            (result, String::from_utf8(out).unwrap(), sent)
+        }
+
+        #[test]
+        fn a_typed_line_stops_a_replay_and_still_takes_effect() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("long.txt");
+            std::fs::write(&file, "at 0 on 1 60 96\nat 3600000 cc 1 1 1\n").unwrap();
+            let play = format!("play {}", file.display());
+            let (result, out, sent) = run(&[&play, "on 1 60 96", "off 1 60"], true);
+            result.unwrap();
+            assert_eq!(sent, [PRESS, RELEASE, PRESS, RELEASE]);
+            assert!(
+                out.starts_with("PLAYING") && out.ends_with("OK\nOK\nOK\n"),
+                "{out}"
+            );
+        }
+
+        #[test]
+        fn a_script_waits_for_its_replay_and_stops_at_a_mistake() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("short.txt");
+            std::fs::write(&file, "at 0 on 1 60 96\nat 20 off 1 60\n").unwrap();
+            let play = format!("play {}", file.display());
+            let (result, out, sent) = run(&[&play, "", "on 1 60 96", "on 1 60 200", "quit"], false);
+            assert!(result.is_err());
+            assert_eq!(sent, [PRESS, RELEASE, PRESS]);
+            assert_eq!(out, "OK\nOK\n");
+        }
+
+        #[test]
+        fn a_typed_mistake_leaves_the_session_open() {
+            let (result, out, sent) = run(&["on 1 60 0", "off 1 60", "quit", "on 1 60 96"], true);
+            result.unwrap();
+            assert_eq!(
+                (out.as_str(), sent.as_slice()),
+                ("OK\nOK\n", &[RELEASE][..])
+            );
+        }
     }
 }

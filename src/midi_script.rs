@@ -6,9 +6,9 @@ use cadence_engine::midi::{DriverTime, HeldKeys, MidiMessage, ReceivedMidi};
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::thread;
 use std::time::{Duration, Instant};
 
 /// Room for `play` with the longest path a system accepts.
@@ -196,46 +196,55 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// Performs `step` when its time comes. `pause` lets up to the given time pass, and
+    /// can break off to leave the step unplayed.
     pub fn perform(
         &mut self,
         step: Step,
+        pause: impl FnMut(Duration) -> ControlFlow<()>,
         send: impl FnOnce(MidiMessage) -> Result<()>,
-    ) -> Result<()> {
-        match step {
-            Step::Wait(delay) => {
-                thread::sleep(delay);
-                Ok(())
-            }
-            Step::Send { at, message } => {
-                if let Some(at) = at {
-                    self.wait_for(at);
-                }
-                send(message)
-            }
+    ) -> Result<ControlFlow<()>> {
+        let deadline = match step {
+            Step::Wait(delay) => Instant::now() + delay,
+            Step::Send { at: Some(at), .. } => self.deadline(at),
+            Step::Send { at: None, .. } => Instant::now(),
+        };
+        if wait_until(deadline, pause).is_break() {
+            return Ok(ControlFlow::Break(()));
         }
+        if let Step::Send { message, .. } = step {
+            send(message)?;
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
-    fn wait_for(&mut self, at: Duration) {
-        // One long sleep can overrun by milliseconds, so approach the deadline in steps.
-        const MARGIN: Duration = Duration::from_millis(5);
-        const STEP: Duration = Duration::from_micros(200);
+    fn deadline(&mut self, at: Duration) -> Instant {
         if at < self.last {
             self.first = None;
         }
         self.last = at;
         let (start, first) = *self.first.get_or_insert_with(|| (Instant::now(), at));
-        let deadline = start + (at - first);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return;
-            }
-            thread::sleep(if left > MARGIN {
-                left - MARGIN
-            } else {
-                left.min(STEP)
-            });
+        start + (at - first)
+    }
+}
+
+fn wait_until(
+    deadline: Instant,
+    mut pause: impl FnMut(Duration) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    // One long sleep can overrun by milliseconds, so approach the deadline in steps.
+    const MARGIN: Duration = Duration::from_millis(5);
+    const STEP: Duration = Duration::from_micros(200);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return ControlFlow::Continue(());
         }
+        pause(if left > MARGIN {
+            left - MARGIN
+        } else {
+            left.min(STEP)
+        })?;
     }
 }
 
@@ -271,17 +280,31 @@ impl Performance {
             .with_context(|| path.display().to_string())
     }
 
-    /// Sends every step in time, then releases the keys it pressed, even after an error.
-    pub fn play(&self, mut send: impl FnMut(MidiMessage) -> Result<()>) -> Result<()> {
+    /// Sends every step in time until `pause` breaks off, as in [`Clock::perform`]. However
+    /// it ends, the keys it pressed are released.
+    pub fn play(
+        &self,
+        mut pause: impl FnMut(Duration) -> ControlFlow<()>,
+        mut send: impl FnMut(MidiMessage) -> Result<()>,
+    ) -> Result<()> {
         let mut clock = Clock::default();
         let mut held = HeldKeys::default();
-        let mut played = self.steps.iter().try_for_each(|&step| {
-            clock.perform(step, |message| {
+        let mut played = Ok(());
+        for &step in &self.steps {
+            let performed = clock.perform(step, &mut pause, |message| {
                 send(message)?;
                 held.observe(message);
                 Ok(())
-            })
-        });
+            });
+            match performed {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(())) => break,
+                Err(err) => {
+                    played = Err(err);
+                    break;
+                }
+            }
+        }
         for release in held.release() {
             played = played.and(send(release));
         }
@@ -361,6 +384,12 @@ impl<W: Write> Log<W> {
 mod tests {
     use super::*;
     use anyhow::anyhow;
+    use std::thread;
+
+    fn sleep(time: Duration) -> ControlFlow<()> {
+        thread::sleep(time);
+        ControlFlow::Continue(())
+    }
 
     const fn press(note: u8) -> MidiMessage {
         MidiMessage::NoteOn {
@@ -474,7 +503,11 @@ mod tests {
         // The second pass is what pasting the same performance again looks like.
         for _ in 0..2 {
             for (at, expected) in [(70, 0), (70, 0), (95, 25), (110, 40)] {
-                clock.perform(send(at, press(60)), |_| Ok(())).unwrap();
+                let step = send(at, press(60));
+                assert!(clock
+                    .perform(step, sleep, |_| Ok(()))
+                    .unwrap()
+                    .is_continue());
                 let played = started.elapsed();
                 assert!(played >= Duration::from_millis(expected), "{played:?}");
                 assert!(played < Duration::from_secs(1), "{played:?}");
@@ -488,7 +521,7 @@ mod tests {
         let performance: Performance = "on 3 60 100\non 3 64 100\noff 3 60".parse().unwrap();
         let mut sent = Vec::new();
         performance
-            .play(|message| {
+            .play(sleep, |message| {
                 sent.push(message);
                 Ok(())
             })
@@ -496,7 +529,7 @@ mod tests {
         assert_eq!(sent, [press(60), press(64), release(60), release(64)]);
 
         let mut sent = Vec::new();
-        let failed = performance.play(|message| {
+        let failed = performance.play(sleep, |message| {
             sent.push(message);
             if message == press(64) {
                 return Err(anyhow!("port closed"));
@@ -505,6 +538,24 @@ mod tests {
         });
         assert_eq!(failed.unwrap_err().to_string(), "port closed");
         assert_eq!(sent, [press(60), press(64), release(60)]);
+    }
+
+    #[test]
+    fn breaking_off_a_performance_releases_its_keys_at_once() {
+        let steps = vec![send(0, press(60)), send(3_600_000, press(64))];
+        let started = Instant::now();
+        let mut sent = Vec::new();
+        Performance { steps }
+            .play(
+                |_| ControlFlow::Break(()),
+                |message| {
+                    sent.push(message);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(sent, [press(60), release(60)]);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
