@@ -101,7 +101,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     let rev_before = app.revision();
     app.press_keys(["d"]).unwrap();
     assert_eq!(app.revision(), rev_before);
-    assert!(app.status().contains("No placement under cursor"));
+    assert!(app.status().contains("Choose a placement to duplicate"));
 }
 
 #[test]
@@ -363,7 +363,9 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 3. `X` on Arrange Section opens Confirm overlay with section name & bar range.
     app.press_keys(["1"]).unwrap();
     let sec = app.project().sections[0].clone();
-    app.set_arrange_cursor(None, app.project().instances_of(sec.id)[0].start_step);
+    let instance_id = app.project().instances_of(sec.id)[0].id;
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::SelectArrangeSection { instance_id })
+        .unwrap();
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let (_, prompt) = app.confirm_prompt().unwrap();

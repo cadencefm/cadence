@@ -231,22 +231,29 @@ impl App {
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                if let Some(pid) = self.selected_placement() {
-                    if let Some(block) = self.block(pid) {
-                        return RadialTarget::ArrangePlacement {
-                            lane_id: block.lane,
-                            placement_id: pid,
-                            start_step: block.start_step().max(0) as u32,
-                        };
+                let score = self.workspace().score_state();
+                let project = self.project();
+                match score.addressed(project) {
+                    Some(EntityRef::Placement(placement_id)) => {
+                        if let Some(block) = score.block_in_view(project) {
+                            return RadialTarget::ArrangePlacement {
+                                lane_id: block.lane,
+                                placement_id,
+                                start_step: block.start_step().max(0) as u32,
+                            };
+                        }
                     }
-                }
-                if let Some(lane_id) = self.selected_lane().filter(|&id| self.lane(id).is_some()) {
-                    return RadialTarget::ArrangeLane { lane_id };
-                }
-                if let Some(sec) = self.section_at_cursor() {
-                    return RadialTarget::ArrangeSection {
-                        instance_id: sec.instance,
-                    };
+                    Some(EntityRef::Lane(lane_id)) => {
+                        return RadialTarget::ArrangeLane { lane_id };
+                    }
+                    Some(EntityRef::Section(_)) => {
+                        if let Some((visit, _)) = score.visit_in_view(project) {
+                            return RadialTarget::ArrangeSection {
+                                instance_id: visit.id,
+                            };
+                        }
+                    }
+                    _ => {}
                 }
                 RadialTarget::DeckGeneric {
                     deck: DeckKind::Arrange,

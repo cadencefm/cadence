@@ -5,6 +5,7 @@
 //! focused deck's active selection.
 use super::*;
 use crate::commands::{self as keymap, NormalScope, NormalVerb};
+use crate::layout::ScoreInlineFocus;
 use crate::pointer::HoveredEntity;
 
 impl App {
@@ -138,19 +139,21 @@ impl App {
                 }
             }
             HoveredEntity::ArrangeLane { lane_id } => {
-                if !self.has_arrange_multi_selection() {
+                if !self.has_arrange_multi_selection() && self.selected_lane() != Some(lane_id) {
                     self.set_arrange_cursor(Some(lane_id), self.workspace().arrange().step);
+                    self.workspace_mut()
+                        .set_score_inline(ScoreInlineFocus::Lane(lane_id));
                 }
             }
             HoveredEntity::ArrangeSection { instance_id } => {
                 if !self.has_arrange_multi_selection() {
-                    if let Some(start) = self
+                    if let Some((section, start)) = self
                         .doc()
                         .project()
                         .instance(instance_id)
-                        .map(|inst| inst.start_step)
+                        .map(|visit| (visit.section, visit.start_step))
                     {
-                        self.set_arrange_cursor(None, start);
+                        self.address_section(section, start);
                     }
                 }
             }
@@ -460,16 +463,18 @@ impl App {
         self.cue_song(step as usize, true)
     }
 
-    fn hovered_explicit_lane(&self, hovered_entity: Option<HoveredEntity>) -> Option<Id> {
-        let lane_id = match hovered_entity {
-            Some(
-                HoveredEntity::ArrangePlacement { lane_id, .. }
-                | HoveredEntity::ArrangeLane { lane_id },
-            ) => Some(lane_id),
-            Some(HoveredEntity::OrbitPlacement(at)) => Some(at.lane),
+    /// The addressed lane, or the one an addressed clip plays on. Says so when `verb`
+    /// needs a lane and the Score or Orbit addresses something else.
+    fn addressed_lane_to(&mut self, verb: &str) -> Option<Id> {
+        let lane = match self.addressed_object() {
+            Some(EntityRef::Lane(id)) => Some(id),
+            Some(EntityRef::Placement(id)) => self.block(id).map(|block| block.lane),
             _ => None,
-        }?;
-        self.lane(lane_id).map(|l| l.id)
+        };
+        if lane.is_none() {
+            self.set_status(format!("Choose a placement or lane to {verb}"));
+        }
+        lane
     }
 
     fn execute_hover_mute_or_bypass(&mut self, repeat: bool) -> Option<Result<Outcome>> {
@@ -516,16 +521,13 @@ impl App {
             }
         }
         self.sync_hovered_selection_for_action()?;
-        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
-            return Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)));
-        }
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if !self.bank_target_is_material() => {
                 Some(self.bank_parts_toggle_mute())
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane()?;
+                let lane = self.addressed_lane_to("mute")?;
                 Some(self.set_lane_muted(lane, !self.effective_lane_muted(lane)))
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
@@ -654,16 +656,13 @@ impl App {
             }
         }
         self.sync_hovered_selection_for_action()?;
-        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
-            return Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)));
-        }
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if !self.bank_target_is_material() => {
                 Some(self.bank_parts_toggle_solo())
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                let lane = self.selected_lane()?;
+                let lane = self.addressed_lane_to("solo")?;
                 Some(self.set_lane_solo(lane, !self.effective_lane_solo(lane)))
             }
             NormalScope::Mixer => {
@@ -715,7 +714,6 @@ impl App {
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.hovered_context().and_then(|h| h.param);
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
         self.sync_hovered_selection_for_action()?;
 
         if let Some(address) = hovered_param {
@@ -759,13 +757,12 @@ impl App {
                 }
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                if matches!(hovered_entity, Some(HoveredEntity::ArrangeSection { .. })) {
-                    return Some(self.edit_arrange_target());
-                }
-                if let Some(pid) = self.selected_placement() {
-                    return Some(self.begin_placement_start_value_input(pid, String::new()));
-                }
-                Some(self.edit_arrange_target())
+                Some(match self.addressed_object()? {
+                    EntityRef::Placement(id) => {
+                        self.begin_placement_start_value_input(id, String::new())
+                    }
+                    object => self.request_rename_entity(object),
+                })
             }
             NormalScope::Sample => Some(
                 self.begin_sample_toolbar_value_input(self.workspace().sample().toolbar_field()),
@@ -861,11 +858,6 @@ impl App {
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
         self.sync_hovered_selection_for_action()?;
         let hovered = match self.hovered_context().and_then(|h| h.entity) {
-            Some(HoveredEntity::ArrangeLane { lane_id }) => Some(EntityRef::Lane(lane_id)),
-            Some(HoveredEntity::ArrangeSection { instance_id }) => self
-                .project()
-                .instance(instance_id)
-                .map(|visit| EntityRef::Section(visit.section)),
             Some(HoveredEntity::RackZone {
                 rack_id, zone_id, ..
             }) => Some(EntityRef::Zone {
@@ -919,7 +911,8 @@ impl App {
                 Some(self.begin_rename_active_slice(inst, zone, module))
             }
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                Some(self.edit_arrange_target())
+                let object = self.addressed_object()?;
+                Some(self.request_rename_entity(object))
             }
             NormalScope::PatternNotes
             | NormalScope::PatternValues
@@ -974,11 +967,11 @@ impl App {
             | NormalScope::PatternDerived
             | NormalScope::PatternGenerator => Some(self.audition_selected_node()),
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated | NormalScope::Orbit => {
-                if let Some(pid) = self.selected_placement() {
-                    Some(self.placement_audition(pid))
-                } else {
-                    self.selected_lane().map(|lid| self.lane_audition(lid))
+                if let Some(EntityRef::Placement(id)) = self.addressed_object() {
+                    return Some(self.placement_audition(id));
                 }
+                let lane = self.addressed_lane_to("audition")?;
+                Some(self.lane_audition(lane))
             }
             _ => {
                 let rack_id = self.active_voice_rack_id()?;
@@ -995,7 +988,11 @@ impl App {
                 if !derive && self.arrange_selection().has_placements() {
                     return Some(self.duplicate_arrange_multi_selection());
                 }
-                Some(self.duplicate_selected_placement())
+                let Some(EntityRef::Placement(id)) = self.addressed_object() else {
+                    self.set_status("Choose a placement to duplicate");
+                    return None;
+                };
+                Some(self.duplicate_placement_to(id, None, None))
             }
             NormalScope::PatternNotes
             | NormalScope::PatternValues
@@ -1065,7 +1062,8 @@ impl App {
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
-                Some(self.delete_arrange_target())
+                let object = self.addressed_object()?;
+                Some(self.request_delete_container(object))
             }
             NormalScope::PatternNotes
             | NormalScope::PatternValues
@@ -1258,26 +1256,6 @@ impl App {
         }
     }
 
-    pub(super) fn edit_arrange_target(&mut self) -> Result<Outcome> {
-        if let Some(sec) = self.section_at_cursor() {
-            return self.begin_workflow(WorkflowKind::EditSection(sec.section));
-        }
-        if let Some(lane_id) = self.selected_lane() {
-            return self.begin_rename_entity(EntityRef::Lane(lane_id));
-        }
-        bail!("No section or lane selected to edit");
-    }
-
-    fn delete_arrange_target(&mut self) -> Result<Outcome> {
-        if let Some(sec) = self.section_at_cursor() {
-            return self.request_delete_section(sec.section);
-        }
-        if let Some(lane_id) = self.selected_lane() {
-            return self.request_delete_lane(lane_id);
-        }
-        bail!("No section or lane selected to delete");
-    }
-
     fn rename_mixer_target(&mut self) -> Result<Outcome> {
         self.clamp_mixer_slot();
         match self.mixer_ui().slot() {
@@ -1460,21 +1438,29 @@ impl App {
                 if self.arrange_selection().has_placements() {
                     return Some(self.delete_arrange_multi_selection());
                 }
-                if let Some(lane) = self.selected_lane() {
-                    if self.session().performance().lane_state(lane).is_some()
-                        || self
-                            .session()
-                            .performance()
-                            .pending_for_lane(lane)
-                            .next()
-                            .is_some()
+                let object = self.addressed_object()?;
+                let (lane, container) = match object {
+                    EntityRef::Placement(id) => (Some(self.block(id)?.lane), "lane"),
+                    EntityRef::Lane(id) => (Some(id), "lane"),
+                    EntityRef::Section(_) => (None, "section"),
+                    _ => return None,
+                };
+                if let Some(lane) = lane {
+                    let live = self.session().performance();
+                    if live.lane_state(lane).is_some()
+                        || live.pending_for_lane(lane).next().is_some()
                         || self.staged_launch_on_lane(lane).is_some()
                     {
                         return Some(self.release_lane(lane, None));
                     }
                 }
-                self.selected_placement()
-                    .map(|id| self.delete_placement(id))
+                if let EntityRef::Placement(id) = object {
+                    return Some(self.delete_placement(id));
+                }
+                self.set_status(
+                    self.delete_container_status("No placement here to remove", container),
+                );
+                Some(Ok(Outcome::default()))
             }
             NormalScope::PatternValues => {
                 if self.has_pattern_multi_selection() {
@@ -1535,6 +1521,198 @@ mod tests {
             .unwrap();
         assert_eq!(app.lane(lane_id).unwrap().name, "Lead take");
         assert_eq!(app.project().sections, sections);
+    }
+
+    /// A song with a four-bar Verse. The first lane plays a phrase written in the Verse.
+    /// The second plays the same phrase, written on the song.
+    fn verse_song() -> (App, Id, [Id; 2], [Id; 2]) {
+        let mut project = Project::demo();
+        let phrase = project
+            .nodes
+            .iter()
+            .find(|node| matches!(node.body, NodeBody::Notes { .. }))
+            .unwrap()
+            .id;
+        project.sections.clear();
+        project.instances.clear();
+        for lane in &mut project.lanes {
+            lane.placements.clear();
+        }
+        let lanes = [project.lanes[0].id, project.lanes[1].id];
+        let mut app = App::new_in_memory(project, "verse.json".into()).unwrap();
+        let place = |app: &mut App, lane: Id| {
+            app.apply(Action::PlaceNode {
+                lane,
+                node: phrase,
+                start_step: 0,
+                length_steps: 64,
+                phase: PhaseMode::Song,
+                offset_steps: 0,
+                context: ContextMode::default(),
+                voice: VoiceSlots::default(),
+            })
+            .unwrap();
+            app.project().sheets().at(lane, 0).unwrap().id()
+        };
+        place(&mut app, lanes[0]);
+        app.apply(Action::CreateSection {
+            name: "Verse".into(),
+            start_step: 0,
+            length_steps: 64,
+        })
+        .unwrap();
+        let verse = app.project().sections[0].id;
+        app.capture_section(verse, Some(0)).unwrap();
+        let in_verse = app.project().sheets().at(lanes[0], 0).unwrap().id();
+        let on_song = place(&mut app, lanes[1]);
+        assert!(app.block(in_verse).unwrap().home.instance().is_some());
+        assert!(app.block(on_song).unwrap().home.instance().is_none());
+        app.open_deck(DeckKind::Arrange).unwrap();
+        (app, verse, lanes, [in_verse, on_song])
+    }
+
+    fn click(app: &mut App, op: crate::pointer::ScoreOp) {
+        app.apply_pointer_op(op).unwrap();
+    }
+
+    fn click_clip(app: &mut App, lane_id: Id, placement_id: Id) {
+        click(
+            app,
+            crate::pointer::ScoreOp::SelectArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn a_clicked_lane_is_what_every_score_verb_addresses() {
+        let (mut app, _, lanes, clips) = verse_song();
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id: lanes[0] },
+        );
+        assert!(matches!(
+            app.radial_target_from_hover_or_focus().0,
+            crate::radial::RadialTarget::ArrangeLane { lane_id } if lane_id == lanes[0]
+        ));
+
+        app.press_keys(["x"]).unwrap();
+        assert!(app.block(clips[0]).is_some());
+        assert!(
+            app.status().contains("deletes the lane"),
+            "{}",
+            app.status()
+        );
+
+        app.press_keys(["r"]).unwrap();
+        assert_eq!(app.value_input_view().unwrap().title, "RENAME · Lane");
+        app.press_keys(["Esc", "X"]).unwrap();
+        assert_eq!(app.confirm_prompt().unwrap().0, "DELETE LANE");
+    }
+
+    #[test]
+    fn a_clicked_section_is_what_every_score_verb_addresses() {
+        let (mut app, verse, _, clips) = verse_song();
+        let visit = app.project().instances_of(verse)[0].id;
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeSection { instance_id: visit },
+        );
+        assert!(app.selected_placement().is_some(), "a clip plays here too");
+        assert!(matches!(
+            app.radial_target_from_hover_or_focus().0,
+            crate::radial::RadialTarget::ArrangeSection { instance_id } if instance_id == visit
+        ));
+
+        app.press_keys(["x"]).unwrap();
+        assert!(app.block(clips[0]).is_some());
+        assert!(
+            app.status().contains("deletes the section"),
+            "{}",
+            app.status()
+        );
+
+        app.press_keys(["r"]).unwrap();
+        assert_eq!(app.authoring_view().unwrap().title, "EDIT SECTION");
+        app.press_keys(["Esc", "X", "y"]).unwrap();
+        assert!(app.project().section(verse).is_none());
+
+        app.press_keys(["X"]).unwrap();
+        assert_eq!(app.confirm_prompt().unwrap().0, "DELETE LANE");
+    }
+
+    #[test]
+    fn lane_and_clip_verbs_leave_the_music_alone_when_a_section_is_addressed() {
+        let (mut app, verse, lanes, _) = verse_song();
+        let instance_id = app.project().instances_of(verse)[0].id;
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeSection { instance_id },
+        );
+        let (project, flags) = (app.project().clone(), app.flags().clone());
+        for (key, verb) in [
+            ("w", "mute"),
+            ("s", "solo"),
+            ("a", "audition"),
+            ("d", "duplicate"),
+        ] {
+            app.press_keys([key]).unwrap();
+            assert!(app.status().contains(verb), "{key}: {}", app.status());
+            assert_eq!(app.project(), &project, "{key}");
+            assert_eq!(app.flags(), &flags, "{key}");
+            assert!(!app.is_any_auditioning(), "{key}");
+        }
+
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id: lanes[1] },
+        );
+        app.press_keys(["w"]).unwrap();
+        assert!(app.effective_lane_muted(lanes[1]));
+        assert!(!app.effective_lane_muted(lanes[0]));
+    }
+
+    #[test]
+    fn deleting_the_container_of_a_clip_names_what_owns_it() {
+        let (mut app, _, lanes, clips) = verse_song();
+        for (lane, clip, title) in [
+            (lanes[0], clips[0], "DELETE SECTION"),
+            (lanes[1], clips[1], "DELETE LANE"),
+        ] {
+            click_clip(&mut app, lane, clip);
+            app.press_keys(["X"]).unwrap();
+            assert_eq!(app.confirm_prompt().unwrap().0, title);
+            app.press_keys(["Esc"]).unwrap();
+            assert!(app.block(clip).is_some());
+        }
+        click_clip(&mut app, lanes[1], clips[1]);
+        app.press_keys(["x"]).unwrap();
+        assert!(app.block(clips[1]).is_none());
+        assert!(app.block(clips[0]).is_some());
+    }
+
+    #[test]
+    fn renaming_a_clip_renames_its_phrase_and_says_how_many_uses_share_it() {
+        let (mut app, _, lanes, clips) = verse_song();
+        let phrase = app.block(clips[0]).unwrap().as_play().unwrap().node;
+        let uses = app.project().pointer_counts()[&phrase];
+        assert!(uses > 1);
+        click_clip(&mut app, lanes[0], clips[0]);
+        app.press_keys(["r"]).unwrap();
+        let entry = app.value_input_view().unwrap();
+        assert!(
+            entry.subtitle.contains(&format!("{uses} uses")),
+            "{}",
+            entry.subtitle
+        );
+        app.press_keys([KeyStep::text("Hook"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(app.project().node_name(phrase), "Hook");
+        for clip in clips {
+            assert_eq!(app.block(clip).unwrap().as_play().unwrap().node, phrase);
+        }
     }
 
     #[test]

@@ -286,9 +286,9 @@ impl App {
             Some((DeckKind::Rack | DeckKind::Mixer, _)) => {
                 Some(EntityRef::Rack(self.selected_rack()))
             }
-            Some((DeckKind::Arrange, _)) => placement
-                .map(EntityRef::Placement)
-                .or_else(|| lane.map(EntityRef::Lane)),
+            Some((DeckKind::Arrange, _)) => {
+                self.workspace().score_state().addressed(self.project())
+            }
             Some((DeckKind::Orbit, Target::Orbit(inst_opt))) => {
                 placement.map(EntityRef::Placement).or_else(|| {
                     inst_opt
@@ -318,6 +318,14 @@ impl App {
             step,
             musical_scope,
         }
+    }
+
+    /// The object a verb acts on: the one under the pointer, otherwise the addressed
+    /// lens's selection. The target menu and every direct key ask this.
+    pub(crate) fn addressed_object(&self) -> Option<EntityRef> {
+        self.hover_context()
+            .entity
+            .or_else(|| self.focus_context().entity)
     }
 
     /// Uniform semantic hover coordinate derived from the active pointer hover state.

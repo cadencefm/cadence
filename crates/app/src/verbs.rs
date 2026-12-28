@@ -16,7 +16,7 @@ impl App {
     /// delete directly with single-step Undo.
     pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
-            EntityRef::Placement(id) => self.apply_delete_placement(id),
+            EntityRef::Placement(id) => self.delete_placement(id),
             EntityRef::Lane(id) => self.request_delete_lane(id),
             EntityRef::Section(id) => self.request_delete_section(id),
             EntityRef::Node(id) => self.request_delete_node(id),
@@ -37,6 +37,30 @@ impl App {
             EntityRef::Modulation(id) => self.apply_delete_modulation(id),
             EntityRef::Duck(id) => self.apply_delete_duck(id),
             other => bail!("{} entities cannot be deleted here", other.badge()),
+        }
+    }
+
+    /// Asks before removing `entity`, or the object that owns it when it is not a
+    /// container itself.
+    pub(crate) fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
+        let container = match entity {
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                match block.home.instance() {
+                    Some(at) => EntityRef::Section(at.section),
+                    None => EntityRef::Lane(block.lane),
+                }
+            }
+            other => other,
+        };
+        self.request_delete_entity(container)
+    }
+
+    /// Edits what `entity` is called. A section opens all its properties, name first.
+    pub(crate) fn request_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Section(id) => self.begin_workflow(WorkflowKind::EditSection(id)),
+            other => self.begin_rename_entity(other),
         }
     }
 
@@ -432,18 +456,10 @@ impl App {
             (_, None) => "Deleted the placement".into(),
         };
         let out = self.commit_edit(Edit::RemovePlacement { id })?;
+        self.normalize_focus();
         self.select_at_cursor();
         self.set_status(status);
         Ok(out)
-    }
-
-    /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
-    pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement() else {
-            self.set_status("No placement under cursor");
-            return Ok(Outcome::default());
-        };
-        self.duplicate_placement_to(id, None, None)
     }
 
     /// Duplicate `id` onto `target_lane` (defaulting to its current lane) at `target_start_step`

@@ -1038,7 +1038,7 @@ fn draw_score_inline_bar(
             inline.active_tab,
             ScoreInlineFocus::Lane(_) | ScoreInlineFocus::Auto
         );
-        if inline.has_placement {
+        if let Some(id) = inline.placement {
             draw_pill(
                 dl,
                 &mut x,
@@ -1046,10 +1046,10 @@ fn draw_score_inline_bar(
                 "Placement",
                 is_pl.then_some(theme.accent.focus),
                 is_pl,
-                ArrangeHit::InlineTab(ScoreInlineFocus::Placement(0)),
+                ArrangeHit::InlineTab(ScoreInlineFocus::Placement(id)),
             );
         }
-        if inline.has_section {
+        if let Some(id) = inline.section {
             draw_pill(
                 dl,
                 &mut x,
@@ -1057,10 +1057,10 @@ fn draw_score_inline_bar(
                 "Section",
                 is_sec.then_some(theme.accent.modulation),
                 is_sec,
-                ArrangeHit::InlineTab(ScoreInlineFocus::Section(0)),
+                ArrangeHit::InlineTab(ScoreInlineFocus::Section(id)),
             );
         }
-        if inline.has_lane {
+        if let Some(id) = inline.lane {
             draw_pill(
                 dl,
                 &mut x,
@@ -1068,7 +1068,7 @@ fn draw_score_inline_bar(
                 "Lane",
                 is_lane.then_some(theme.accent.edit),
                 is_lane,
-                ArrangeHit::InlineTab(ScoreInlineFocus::Lane(0)),
+                ArrangeHit::InlineTab(ScoreInlineFocus::Lane(id)),
             );
         }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::layout::ScoreInlineFocus;
 
 /// Score commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +18,7 @@ pub enum ScoreOp {
     },
     QuickAddSection,
     ToggleScoreCompare,
-    SetScoreInlineFocus(crate::layout::ScoreInlineFocus),
+    SetScoreInlineFocus(ScoreInlineFocus),
     CyclePlacementPhase {
         placement_id: Id,
     },
@@ -220,7 +221,10 @@ impl ScoreOp {
                     n += 1;
                 };
                 let out = app.apply_create_section(name, start_step, default_len)?;
-                app.set_arrange_cursor(None, start_step);
+                match app.song_form().section_starting_at(u64::from(start_step)) {
+                    Some(section) => app.address_section(section, start_step),
+                    None => app.set_arrange_cursor(None, start_step),
+                }
                 app.workspace_mut().reveal_form();
                 Ok(out)
             }
@@ -278,6 +282,8 @@ impl ScoreOp {
                         owners.workspace.arrange().step,
                     );
                     app.workspace_mut().select_lane(Some(lane_id));
+                    app.workspace_mut()
+                        .set_score_inline(ScoreInlineFocus::Lane(lane_id));
                     app.select_at_cursor();
                 }
                 Ok(Outcome::default())

@@ -67,7 +67,7 @@ impl HintList {
                 self.command(ComposeOrCreate, "create");
                 self.group([DuplicateOrDerive, DeleteOrClear], "dup / del");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(RenameOrProperties, "rename / edit");
                 self.command(AuditionTarget, "audition");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
@@ -78,7 +78,7 @@ impl HintList {
             NormalScope::ArrangeEvaluated => {
                 self.gesture("Click", ActivateOrOpen, "provenance");
                 self.group([MuteOrBypass, SoloTarget], "mute / solo");
-                self.command(RenameOrProperties, "edit sec/lane");
+                self.command(RenameOrProperties, "rename / edit");
                 self.command(FitFrameZoom, "fit song");
                 self.group(
                     [OpenLeader(crate::RadialLeader::Lens), OpenTargetPie],

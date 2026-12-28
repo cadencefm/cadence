@@ -49,7 +49,7 @@ struct CommittedSelection {
     rack: Option<RackRef>,
     lane: Option<Id>,
     placement: Option<Id>,
-    section_start: Option<u32>,
+    section: Option<(Id, u32)>,
 }
 
 struct PlanBuilder {
@@ -773,7 +773,7 @@ impl App {
                     None => SectionInstance::new(builder.id()?, sec_id, *start_step),
                 };
                 builder.edits.push(Edit::PutInstance { instance: placed });
-                builder.selected.section_start = Some(*start_step);
+                builder.selected.section = Some((sec_id, *start_step));
                 if id.is_some() {
                     format!("Updated section {name}")
                 } else {
@@ -921,9 +921,9 @@ impl App {
             self.open_lane(id)?;
         } else if let Some(rack_ref) = selected.rack {
             self.open_rack(rack_ref)?;
-        } else if let Some(start_step) = selected.section_start {
+        } else if let Some((section, start_step)) = selected.section {
             self.show_workspace(Workspace::Arrange);
-            self.move_score_cursor(None, start_step);
+            self.address_section(section, start_step);
         }
         Ok(outcome)
     }

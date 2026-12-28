@@ -1135,6 +1135,11 @@ impl App {
     pub(crate) fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         let project = self.doc().project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let phrase = block.as_play().context("Silence has no name")?.node;
+                return self.begin_rename_entity(EntityRef::Node(phrase));
+            }
             EntityRef::Rack(RackRef::Rack(id)) => {
                 let rack = project.rack(id).context("Rack missing")?;
                 (
@@ -1202,9 +1207,13 @@ impl App {
                         .ensure_stage_editable()?;
                 }
                 let node = project.node(id).context("Material node missing")?;
+                let uses = match project.pointer_counts().get(&id).copied().unwrap_or(0) {
+                    1 => "1 use".into(),
+                    uses => format!("{uses} uses"),
+                };
                 (
                     "Material",
-                    format!("MATERIAL  ·  {}", node.body.summary()),
+                    format!("MATERIAL  ·  {}  ·  {uses}", node.body.summary()),
                     node.display_name(),
                     "1–120 printable characters",
                 )

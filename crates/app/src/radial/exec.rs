@@ -584,7 +584,7 @@ impl App {
                     placement_id,
                     start_step,
                 )?;
-                self.duplicate_selected_placement()
+                self.duplicate_placement_to(placement_id, None, None)
             }
             RadialCommand::BounceLane { lane_id } => {
                 self.prepare_bounce(Some(BounceScope::Lane(lane_id)), None, true, None)

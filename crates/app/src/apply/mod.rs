@@ -384,7 +384,7 @@ impl App {
             }
             Action::DeleteRack { rack } => self.delete_rack_safe(rack),
             Action::DeleteLane { lane } => self.delete_lane_safe(lane),
-            Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
+            Action::DeletePlacement { placement } => self.delete_placement(placement),
             Action::DeleteSection { section } => self.delete_section_confirmed(section),
             Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
             Action::DeleteDuck { duck } => self.apply_delete_duck(duck),

@@ -477,7 +477,15 @@ impl App {
 
     pub fn set_arrange_cursor(&mut self, lane: Option<Id>, step: u32) {
         self.suspend_follow();
+        self.workspace_mut()
+            .set_score_inline(layout::ScoreInlineFocus::Auto);
         self.move_score_cursor(lane, step);
+    }
+    /// Put the Score cursor on a section's visit and address the section.
+    pub(crate) fn address_section(&mut self, section: Id, start_step: u32) {
+        self.set_arrange_cursor(None, start_step);
+        self.workspace_mut()
+            .set_score_inline(layout::ScoreInlineFocus::Section(section));
     }
     pub(crate) fn move_score_cursor(&mut self, lane: Option<Id>, step: u32) {
         let previous = self.selected_node();
@@ -510,8 +518,15 @@ impl App {
                         .and_then(|sel| groups.iter().position(|g| g.lane_ids.contains(&sel)))
                         .unwrap_or(0) as isize;
                     let next = (cur + delta).clamp(0, groups.len() as isize - 1) as usize;
-                    self.workspace_mut()
-                        .select_lane(Some(groups[next].primary_lane_id));
+                    let lane = groups[next].primary_lane_id;
+                    let workspace = self.workspace_mut();
+                    workspace.select_lane(Some(lane));
+                    if matches!(
+                        workspace.score_state().inline_focus,
+                        layout::ScoreInlineFocus::Section(_)
+                    ) {
+                        workspace.set_score_inline(layout::ScoreInlineFocus::Lane(lane));
+                    }
                 }
                 self.select_at_cursor();
             }

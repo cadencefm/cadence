@@ -7,7 +7,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::RackRef;
 use cadence_core::music::{key_prefers_flats, note_name_in_key};
-use cadence_core::params::ParamRef;
+use cadence_core::params::{EntityRef, ParamRef};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
@@ -153,9 +153,9 @@ pub enum ScoreInlineBarKind {
 pub struct ScoreInlineBarView {
     pub destination: Option<super::SoundDestination>,
     pub active_tab: crate::layout::ScoreInlineFocus,
-    pub has_placement: bool,
-    pub has_section: bool,
-    pub has_lane: bool,
+    pub placement: Option<Id>,
+    pub section: Option<Id>,
+    pub lane: Option<Id>,
     pub kind: ScoreInlineBarKind,
 }
 
@@ -914,7 +914,7 @@ impl App {
                 &sheets,
                 page_start_step as u32..(page_start_step + page_steps) as u32,
             );
-        let inline_bar = self.build_score_inline_bar(position, &bar_map, score.inline_focus);
+        let inline_bar = self.build_score_inline_bar(score, &bar_map);
 
         ArrangeDeckView {
             mode: position.view,
@@ -1095,9 +1095,8 @@ impl App {
 
     fn build_score_inline_bar(
         &self,
-        position: &crate::ArrangeUiState,
+        score: &crate::layout::ScoreLensState,
         bar_map: &cadence_core::material::BarMap,
-        requested: crate::layout::ScoreInlineFocus,
     ) -> Option<ScoreInlineBarView> {
         use crate::layout::ScoreInlineFocus;
         use cadence_core::material::{BlockKind, Home};
@@ -1106,57 +1105,22 @@ impl App {
         if project.lanes.is_empty() {
             return None;
         }
-        let cursor_step = position.step;
-        let sel_lane = position
-            .lane()
-            .and_then(|id| project.lane(id))
-            .or_else(|| project.lanes.first());
-        let sel_block = position
-            .placement()
-            .and_then(|pid| position.block(project, pid))
-            .or_else(|| {
-                let lid = sel_lane?.id;
-                let sheets = project.sheets();
-                let played = sheets.at(lid, u64::from(cursor_step))?;
-                let id = played.id();
-                position.block(project, id)
-            });
-        let sel_section = self
-            .song_form()
-            .at(u64::from(cursor_step))
-            .and_then(|ps| {
-                let sec = project.section(ps.section)?;
-                Some((sec, ps.instance))
-            })
-            .or_else(|| {
-                let inst = project.instances.first()?;
-                let sec = project.section(inst.section)?;
-                Some((sec, inst.id))
-            });
+        let sel_lane = score.lane_in_view(project);
+        let sel_block = score.block_in_view(project);
+        let sel_section = score.visit_in_view(project);
 
-        let has_placement = sel_block.is_some();
-        let has_section = sel_section.is_some();
-        let has_lane = sel_lane.is_some();
+        let placement = sel_block.as_ref().map(|block| block.id());
+        let section = sel_section.map(|(_, section)| section.id);
+        let lane = sel_lane.map(|lane| lane.id);
 
-        let resolved = match requested {
-            ScoreInlineFocus::Placement(_) if has_placement => {
-                ScoreInlineFocus::Placement(sel_block.as_ref()?.id())
-            }
-            ScoreInlineFocus::Section(_) if has_section => {
-                ScoreInlineFocus::Section(sel_section?.0.id)
-            }
-            ScoreInlineFocus::Lane(_) if has_lane => ScoreInlineFocus::Lane(sel_lane?.id),
-            _ => {
-                if let Some(ref blk) = sel_block {
-                    ScoreInlineFocus::Placement(blk.id())
-                } else {
-                    let lane = sel_lane?;
-                    ScoreInlineFocus::Lane(lane.id)
-                }
-            }
+        let active_tab = match score.addressed(project)? {
+            EntityRef::Placement(id) => ScoreInlineFocus::Placement(id),
+            EntityRef::Section(id) => ScoreInlineFocus::Section(id),
+            EntityRef::Lane(id) => ScoreInlineFocus::Lane(id),
+            _ => return None,
         };
 
-        let kind = match resolved {
+        let kind = match active_tab {
             ScoreInlineFocus::Placement(_) => {
                 let blk = sel_block?;
                 let start_u32 = blk.start_step().max(0) as u32;
@@ -1236,7 +1200,7 @@ impl App {
                 }
             }
             ScoreInlineFocus::Section(_) => {
-                let (sec, inst_id) = sel_section?;
+                let (visit, sec) = sel_section?;
                 let spb = sec
                     .conductor
                     .time_signature
@@ -1280,7 +1244,7 @@ impl App {
                     .count();
                 ScoreInlineBarKind::Section {
                     section_id: sec.id,
-                    instance_id: inst_id,
+                    instance_id: visit.id,
                     name: sec.name.clone(),
                     bars_label,
                     tempo_label,
@@ -1325,10 +1289,10 @@ impl App {
         };
         Some(ScoreInlineBarView {
             destination,
-            active_tab: resolved,
-            has_placement,
-            has_section,
-            has_lane,
+            active_tab,
+            placement,
+            section,
+            lane,
             kind,
         })
     }

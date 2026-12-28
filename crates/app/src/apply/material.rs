@@ -2201,17 +2201,6 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
-        let label = match self.block(id) {
-            Some(block) => format!("Removed {}", self.song_form().block_label(&block)),
-            None => "Removed placement".into(),
-        };
-        let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
-        self.normalize_focus();
-        self.select_at_cursor();
-        Ok(out)
-    }
-
     pub(crate) fn apply_delete_modulation(&mut self, id: Id) -> Result<Outcome> {
         let name = self
             .doc()

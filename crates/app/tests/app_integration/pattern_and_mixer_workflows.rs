@@ -1677,9 +1677,8 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     };
     assert_eq!(placed_at(&app), [8 * 16], "defined and placed in one step");
     assert_eq!(bridge.length_steps, 4 * 16);
-    // Arrange cursor is now at Bridge's start; edit via `r` (`WorkflowKind::EditSection`):
-    // the form renames and resizes the section and moves the instance under the cursor.
-    app.set_arrange_cursor(None, 8 * 16);
+    // The Score addresses the section just created, so `r` edits it. The form renames and
+    // resizes the section and moves its visit.
     app.press_keys([
         cadence_app::KeyStep::text("rBridgeOut"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1700,9 +1699,9 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
     // Delete via `Shift+X` in Arrange (Confirm guarded) + undo!
-    app.set_arrange_cursor(None, 9 * 16);
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
+    assert!(app.confirm_prompt().unwrap().1.contains("BridgeOut"));
     app.press_keys(["y"]).unwrap();
     assert!(!app.project().sections.iter().any(|s| s.id == bridge.id));
     app.press_keys(["Ctrl+z"]).unwrap();
