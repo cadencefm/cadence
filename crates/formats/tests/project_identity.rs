@@ -81,7 +81,8 @@ fn rejected_bundle_and_session_files_are_left_intact() {
         load_document(&path).unwrap_err().to_string(),
         unsupported(version)
     );
-    let recovery = format!("{:#}", SessionRecovery::restore(&session).unwrap_err());
+    let mut recovery = SessionRecovery::open(session.acquire_lock().unwrap()).unwrap();
+    let recovery = format!("{:#}", recovery.restore().unwrap_err());
     assert!(recovery.contains(&unsupported(version)));
     assert!(recovery.contains(&snapshot.display().to_string()));
     let mut invalid = Project::empty();
@@ -169,4 +170,40 @@ fn recovery_accepts_a_torn_final_label_and_rejects_a_complete_unplayable_change(
     let broken = format!("{marked}{launch}\n");
     let error = parse_take_jsonl(broken.as_bytes(), true).unwrap_err();
     assert!(format!("{error:#}").contains("missing lane"));
+}
+
+#[test]
+fn a_running_session_can_restore_only_what_an_interrupted_one_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = SessionDir::at(dir.path().join("session"));
+    let open = || SessionRecovery::open(session.acquire_lock()?);
+    let flags = LiveFlags::default();
+    let song = |bpm: f64| {
+        let mut project = Project::demo();
+        project.bpm = cadence_core::domain::Bpm::new(bpm).unwrap();
+        project
+    };
+    open().unwrap().start(&song(151.0), &flags).unwrap();
+
+    let mut running = open().unwrap();
+    let own = running.start(&song(163.0), &flags).unwrap();
+    assert!(
+        open().is_err(),
+        "a second owner could reach this session's snapshot"
+    );
+    let (restored, work) = running.restore().unwrap().unwrap();
+    assert_eq!(work.project.bpm.as_f64(), 151.0);
+    assert!(running.restore().unwrap().is_none());
+    restored.remove();
+    own.remove();
+    drop(running);
+
+    // Deleting an interrupted snapshot by hand lets this session reuse its name.
+    let path = session.next_recovery_path().unwrap();
+    open().unwrap().start(&song(151.0), &flags).unwrap();
+    let mut running = open().unwrap();
+    fs::remove_file(&path).unwrap();
+    running.start(&song(163.0), &flags).unwrap();
+    assert!(path.is_file());
+    assert!(running.restore().unwrap().is_none());
 }

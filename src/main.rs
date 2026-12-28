@@ -857,7 +857,6 @@ fn run() -> Result<()> {
             }
         }
     }
-    let mut session_lock = None;
     let mut session_dir = None;
     let mut recovery = host::RecoverySync::default();
     if interactive || args.recover || args.session_dir.is_some() {
@@ -865,16 +864,16 @@ fn run() -> Result<()> {
             Some(path) => cadence_core::store::SessionDir::at(path.clone()),
             None => cadence_core::store::SessionDir::for_project(&save_path)?,
         };
-        session_lock = Some(dir.acquire_lock()?);
+        let lock = dir.acquire_lock()?;
         app.set_session_takes_dir(dir.takes_dir());
         if args.recover {
-            recovery = host::RecoverySync::restore(dir.clone(), &mut app)?;
+            recovery = host::RecoverySync::restore(lock, &mut app)?;
         } else {
-            if let Some(notice) = host::RecoverySync::notice(&dir) {
+            recovery = host::RecoverySync::new(lock)?;
+            if let Some(notice) = recovery.notice() {
                 app.set_status(notice);
                 has_custom_status = true;
             }
-            recovery = host::RecoverySync::new(dir.clone());
         }
         session_dir = Some(dir);
     }
@@ -886,7 +885,6 @@ fn run() -> Result<()> {
             has_custom_status = true;
         }
     }
-    let _session_lock = session_lock;
     if let Some(path) = &args.script {
         let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_BYTES)
             .with_context(|| format!("reading script {}", path.display()))?;

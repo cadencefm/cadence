@@ -169,7 +169,10 @@ impl InterruptedSong {
         for &bpm in tempos {
             let mut project = exported_demo();
             project.bpm = cadence_core::domain::Bpm::new(bpm).unwrap();
-            SessionRecovery::start(&session, &project, &LiveFlags::default()).unwrap();
+            SessionRecovery::open(session.acquire_lock().unwrap())
+                .unwrap()
+                .start(&project, &LiveFlags::default())
+                .unwrap();
         }
         Self { dir, song, session }
     }

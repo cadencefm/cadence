@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::store::{
-    read_bounded, write_atomic, SessionDir, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
+    read_bounded, write_atomic, InstanceLock, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use std::path::{Path, PathBuf};
@@ -130,52 +130,64 @@ impl UnreadableSnapshot {
     }
 }
 
-/// A crash-recovery snapshot that belongs to the running session, which either
-/// started it or restored it.
+/// The crash-recovery snapshots of the running session and the interrupted ones before it.
 ///
-/// Rewriting and removing a snapshot both need this handle. A snapshot left by an
-/// interrupted session gets one only through [`SessionRecovery::restore`], so
-/// autosaving, saving or discarding other work cannot reach it.
+/// It holds the session lock, so a session directory has only one at a time. The snapshots
+/// already there when it opens are what interrupted sessions left, and
+/// [`Self::restore`] chooses from those alone. A snapshot the running session starts is
+/// never offered back to it.
 #[derive(Debug)]
 pub struct SessionRecovery {
-    path: PathBuf,
+    lock: InstanceLock,
+    /// Oldest first.
+    interrupted: Vec<PathBuf>,
 }
 
 impl SessionRecovery {
-    /// Save unsaved work beside any snapshots already in `session`.
-    pub fn start(session: &SessionDir, project: &Project, flags: &LiveFlags) -> Result<Self> {
-        let recovery = Self {
-            path: session.next_recovery_path()?,
+    pub fn open(lock: InstanceLock) -> Result<Self> {
+        let interrupted = lock.session().recovery_paths()?;
+        Ok(Self { lock, interrupted })
+    }
+
+    /// Save unsaved work beside any snapshots already in the session.
+    pub fn start(&mut self, project: &Project, flags: &LiveFlags) -> Result<RecoverySnapshot> {
+        let snapshot = RecoverySnapshot {
+            path: self.lock.session().next_recovery_path()?,
         };
-        recovery.update(project, flags)?;
-        Ok(recovery)
+        // A snapshot deleted by hand frees its name for this one.
+        self.interrupted.retain(|path| *path != snapshot.path);
+        snapshot.update(project, flags)?;
+        Ok(snapshot)
     }
 
     /// The work [`Self::restore`] would bring back, leaving its snapshot where it is.
-    pub fn newest(session: &SessionDir) -> Result<Option<InterruptedWork>> {
-        Ok(Self::newest_readable(session)?.map(|(_, work)| work))
+    pub fn newest(&self) -> Result<Option<InterruptedWork>> {
+        Ok(self.newest_readable()?.map(|(_, work)| work))
     }
 
-    /// Read the newest snapshot in `session` that can be read and take it over. Any other
-    /// snapshot stays where it is.
-    pub fn restore(session: &SessionDir) -> Result<Option<(Self, InterruptedWork)>> {
-        Ok(Self::newest_readable(session)?.map(|(path, work)| (Self { path }, work)))
+    /// Read the newest interrupted work that can be read and take over its snapshot. Any
+    /// other snapshot stays where it is.
+    pub fn restore(&mut self) -> Result<Option<(RecoverySnapshot, InterruptedWork)>> {
+        let Some((index, work)) = self.newest_readable()? else {
+            return Ok(None);
+        };
+        let path = self.interrupted.remove(index);
+        Ok(Some((RecoverySnapshot { path }, work)))
     }
 
     /// Fails with the newest snapshot's error when snapshots exist but none can be read.
-    fn newest_readable(session: &SessionDir) -> Result<Option<(PathBuf, InterruptedWork)>> {
-        let paths = session.recovery_paths()?;
+    fn newest_readable(&self) -> Result<Option<(usize, InterruptedWork)>> {
         let mut unreadable = Vec::new();
-        for (earlier, path) in paths.iter().enumerate().rev() {
+        for (index, path) in self.interrupted.iter().enumerate().rev() {
             match load_playable(path, MAX_RECOVERY_BYTES) {
                 Ok((project, flags)) => {
                     let work = InterruptedWork {
                         project,
                         flags,
                         unreadable,
-                        earlier,
+                        earlier: index,
                     };
-                    return Ok(Some((path.clone(), work)));
+                    return Ok(Some((index, work)));
                 }
                 Err(error) => unreadable.push(UnreadableSnapshot {
                     path: path.clone(),
@@ -185,14 +197,26 @@ impl SessionRecovery {
         }
         unreadable.into_iter().next().map_or(Ok(None), |newest| {
             let error = newest.into_error();
-            Err(match paths.len() {
+            Err(match self.interrupted.len() {
                 1 => error,
                 count => error.context(format!("None of {count} recovery snapshots can be read")),
             })
         })
     }
+}
 
-    /// Atomically replace this snapshot without touching the user's saved project.
+/// A snapshot on disk that belongs to the running session, which either started it or
+/// restored it.
+///
+/// Rewriting and removing a snapshot both need this handle, and [`SessionRecovery`] gives
+/// out one for each. Autosaving, saving or discarding other work cannot reach it.
+#[derive(Debug)]
+pub struct RecoverySnapshot {
+    path: PathBuf,
+}
+
+impl RecoverySnapshot {
+    /// Atomically replace this snapshot without touching the saved song.
     pub fn update(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
         project.validate()?;
         write_atomic(&self.path, MAX_RECOVERY_BYTES, |buf| {

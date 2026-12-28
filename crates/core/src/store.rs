@@ -339,12 +339,20 @@ pub struct SessionDir {
 /// (`flock` / `LockFileEx`) so crashed holders release atomically without TOCTOU unlink races.
 #[derive(Debug)]
 pub struct InstanceLock {
-    path: PathBuf,
+    session: SessionDir,
     file: File,
+}
+
+impl InstanceLock {
+    /// The directory this lock guards.
+    pub fn session(&self) -> &SessionDir {
+        &self.session
+    }
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
+        let path = self.session.lock_path();
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -352,18 +360,18 @@ impl Drop for InstanceLock {
                 .file
                 .metadata()
                 .ok()
-                .zip(fs::metadata(&self.path).ok())
+                .zip(fs::metadata(&path).ok())
                 .is_some_and(|(fd_meta, path_meta)| {
                     fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
                 });
             if same_file {
-                let _ = fs::remove_file(&self.path);
+                let _ = fs::remove_file(&path);
             }
         }
         let _ = self.file.unlock();
         #[cfg(not(unix))]
         {
-            let _ = fs::remove_file(&self.path);
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -491,7 +499,7 @@ impl SessionDir {
                     file.sync_all()?;
                     sync_directory(&self.root);
                     return Ok(InstanceLock {
-                        path: lock_path,
+                        session: self.clone(),
                         file,
                     });
                 }

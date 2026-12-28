@@ -217,13 +217,14 @@ fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknow
 
     // Recovery snapshot roundtrip.
     let session = SessionDir::at(dir.path().join("session"));
-    assert!(SessionRecovery::restore(&session).unwrap().is_none());
-    SessionRecovery::start(&session, &p, &flags).unwrap();
-    let (recovery, work) = SessionRecovery::restore(&session).unwrap().unwrap();
+    let open = || SessionRecovery::open(session.acquire_lock().unwrap()).unwrap();
+    assert!(open().restore().unwrap().is_none());
+    open().start(&p, &flags).unwrap();
+    let (snapshot, work) = open().restore().unwrap().unwrap();
     assert_eq!(work.project, p);
     assert_eq!(work.flags, flags);
-    recovery.remove();
-    assert!(SessionRecovery::restore(&session).unwrap().is_none());
+    snapshot.remove();
+    assert!(open().restore().unwrap().is_none());
 
     // Stale flags referencing deleted lanes are pruned on write and rejected on read.
     let mut raw: Value = serde_json::from_str(&raw_text).unwrap();

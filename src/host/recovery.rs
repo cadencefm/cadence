@@ -2,18 +2,20 @@
 use anyhow::{Context, Result};
 use cadence_app::App;
 use cadence_core::mixer::LiveFlags;
-use cadence_core::store::SessionDir;
-use cadence_formats::project::{InterruptedWork, SessionRecovery};
+use cadence_core::store::InstanceLock;
+use cadence_formats::project::{InterruptedWork, RecoverySnapshot, SessionRecovery};
 use std::time::{Duration, Instant};
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Throttled atomic crash-recovery autosave tied to a [`SessionDir`].
+/// Throttled atomic crash-recovery autosave for one locked session directory.
 ///
-/// Without a session directory it writes nothing.
+/// It keeps the session locked for as long as it lives. Without a session directory it
+/// writes nothing.
 #[derive(Default)]
 pub struct RecoverySync {
-    session: Option<SessionDir>,
+    session: Option<SessionRecovery>,
+    discarded: bool,
     recovered: Option<Recovered>,
     /// Unsaved work that began in this session.
     own: Option<Snapshot>,
@@ -30,14 +32,14 @@ struct Recovered {
 
 /// A snapshot on disk and the state of the song it holds.
 struct Snapshot {
-    file: SessionRecovery,
+    file: RecoverySnapshot,
     /// Mutes and solos change without advancing the revision. None until the first write.
     holds: Option<(u64, LiveFlags)>,
 }
 
 impl Snapshot {
-    fn start(session: &SessionDir, app: &App) -> Result<Self> {
-        let file = SessionRecovery::start(session, app.committed_project(), app.flags())?;
+    fn start(session: &mut SessionRecovery, app: &App) -> Result<Self> {
+        let file = session.start(app.committed_project(), app.flags())?;
         Ok(Self {
             file,
             holds: Some((app.revision(), app.flags().clone())),
@@ -59,17 +61,19 @@ impl Snapshot {
 
 impl RecoverySync {
     /// Autosave beside any snapshots an interrupted session left behind.
-    pub fn new(session: SessionDir) -> Self {
-        Self {
-            session: Some(session),
+    pub fn new(lock: InstanceLock) -> Result<Self> {
+        Ok(Self {
+            session: Some(SessionRecovery::open(lock)?),
             ..Self::default()
-        }
+        })
     }
 
     /// Bring the newest readable snapshot back into `app` and keep it up to date until its
     /// work is saved or discarded.
-    pub fn restore(session: SessionDir, app: &mut App) -> Result<Self> {
-        let (file, work) = SessionRecovery::restore(&session)?
+    pub fn restore(lock: InstanceLock, app: &mut App) -> Result<Self> {
+        let mut session = SessionRecovery::open(lock)?;
+        let (file, work) = session
+            .restore()?
             .context("No crash-recovery snapshot found for this song")?;
         let skipped = skipped_note(&work);
         app.restore_recovered_snapshot(work.project, work.flags)?;
@@ -88,18 +92,19 @@ impl RecoverySync {
             eprintln!("cadence: warning: {:#}", snapshot.into_error());
         }
         Ok(Self {
+            session: Some(session),
             recovered: Some(Recovered {
                 snapshot: Snapshot { file, holds: None },
                 saved_version: app.document().saved_version(),
             }),
-            ..Self::new(session)
+            ..Self::default()
         })
     }
 
     /// What a launch without `--recover` tells the musician about interrupted work. It
     /// offers a restore only when [`Self::restore`] would find something to bring back.
-    pub fn notice(session: &SessionDir) -> Option<String> {
-        let work = match SessionRecovery::newest(session) {
+    pub fn notice(&self) -> Option<String> {
+        let work = match self.session.as_ref()?.newest() {
             Ok(work) => work?,
             Err(error) => return Some(format!("{error:#}")),
         };
@@ -120,16 +125,19 @@ impl RecoverySync {
     /// Drop this session's unsaved work after an explicit `"Discard & Quit"` and
     /// stop autosaving.
     pub fn discard(&mut self) {
-        self.session = None;
+        self.discarded = true;
         self.end_recovered();
         self.end_own();
     }
 
     pub fn sync(&mut self, app: &App) {
         self.finish(app);
-        let Some(session) = self.session.as_ref().filter(|_| app.dirty()) else {
+        let Some(session) = &mut self.session else {
             return;
         };
+        if self.discarded || !app.dirty() {
+            return;
+        }
         // Once the recovery is undone, the song no longer holds that work, so later edits
         // must not overwrite it.
         let snapshot = match &mut self.recovered {
@@ -203,6 +211,7 @@ mod tests {
     use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
     use cadence_core::material::Project;
     use cadence_core::mixer::RackRef;
+    use cadence_core::store::SessionDir;
     use cadence_formats::project::load_document;
     use std::path::Path;
 
@@ -229,7 +238,7 @@ mod tests {
         fn normal(dir: &Path) -> Self {
             let mut launch = Self {
                 app: Self::app(dir),
-                recovery: RecoverySync::new(session(dir)),
+                recovery: RecoverySync::new(lock(dir)).unwrap(),
             };
             launch.dispatch(&Default::default());
             launch
@@ -237,7 +246,7 @@ mod tests {
 
         fn recover(dir: &Path) -> Self {
             let mut app = Self::app(dir);
-            let recovery = RecoverySync::restore(session(dir), &mut app).unwrap();
+            let recovery = RecoverySync::restore(lock(dir), &mut app).unwrap();
             let mut launch = Self { app, recovery };
             launch.dispatch(&Default::default());
             launch
@@ -286,19 +295,24 @@ mod tests {
         SessionDir::at(dir.join("session"))
     }
 
+    fn lock(dir: &Path) -> InstanceLock {
+        session(dir).acquire_lock().unwrap()
+    }
+
     /// The tempo stored in each snapshot on disk, slowest first.
     fn snapshots(dir: &Path) -> Vec<f64> {
-        let mut tempos: Vec<f64> = std::fs::read_dir(session(dir).root())
-            .unwrap()
-            .map(|entry| load_document(&entry.unwrap().path()).unwrap().0)
-            .map(|project| project.bpm.as_f64())
+        let paths = session(dir).recovery_paths().unwrap();
+        let mut tempos: Vec<f64> = paths
+            .iter()
+            .map(|path| load_document(path).unwrap().0.bpm.as_f64())
             .collect();
         tempos.sort_by(f64::total_cmp);
         tempos
     }
 
-    fn newest_snapshot(dir: &Path) -> InterruptedWork {
-        SessionRecovery::newest(&session(dir)).unwrap().unwrap()
+    fn newest_snapshot(dir: &Path) -> (Project, LiveFlags) {
+        let paths = session(dir).recovery_paths().unwrap();
+        load_document(paths.last().unwrap()).unwrap()
     }
 
     fn crash_with_unsaved_tempo(dir: &Path, bpm: f64) {
@@ -508,10 +522,7 @@ mod tests {
                 "nothing is being tried out"
             );
             launch.wait_for_autosave();
-            assert!(
-                newest_snapshot(dir.path()).project == authored,
-                "at {bpm} BPM"
-            );
+            assert!(newest_snapshot(dir.path()).0 == authored, "at {bpm} BPM");
 
             launch.app.press_keys(["Esc"]).unwrap();
             assert!(launch.app.project() == &authored);
@@ -540,7 +551,7 @@ mod tests {
         ] {
             launch.act(change);
             launch.wait_for_autosave();
-            assert_eq!(&newest_snapshot(dir.path()).flags, launch.app.flags());
+            assert_eq!(&newest_snapshot(dir.path()).1, launch.app.flags());
         }
     }
 }
