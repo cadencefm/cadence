@@ -21,7 +21,7 @@ impl Document {
         self.save_path = DocumentPath::Native(path);
         self.saved = self.project.clone();
         self.saved_flags = self.flags.clone();
-        self.saved_version += 1;
+        self.recoveries_settled += u64::from(self.contains_recovered_work());
         self.history.break_coalesce();
     }
 }

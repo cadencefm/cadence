@@ -360,8 +360,8 @@ impl OutcomeHooks for GuiOutcomeHooks {
         self.recovery.sync(app);
     }
 
-    fn on_discard_recovery(&mut self) {
-        self.recovery.discard();
+    fn on_discard_recovery(&mut self, app: &App) {
+        self.recovery.discard(app);
     }
 }
 

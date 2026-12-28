@@ -22,12 +22,12 @@ pub struct RecoverySync {
     last_write: Option<Instant>,
 }
 
-/// Work an interrupted session left, back in the song or waiting behind an undo. Only
-/// saving the song, replacing it or discarding ends it.
+/// Work an interrupted session left, back in the song or waiting behind an undo. Saving,
+/// replacing or discarding the song ends it only while the song holds it.
 struct Recovered {
     snapshot: Snapshot,
-    /// The [`cadence_app::Document::saved_version`] it was restored over.
-    saved_version: u64,
+    /// [`cadence_app::Document::recoveries_settled`] when it was restored.
+    settled_before: u64,
 }
 
 /// A snapshot on disk and the state of the song it holds.
@@ -95,7 +95,7 @@ impl RecoverySync {
             session: Some(session),
             recovered: Some(Recovered {
                 snapshot: Snapshot { file, holds: None },
-                saved_version: app.document().saved_version(),
+                settled_before: app.document().recoveries_settled(),
             }),
             ..Self::default()
         })
@@ -122,11 +122,13 @@ impl RecoverySync {
         })
     }
 
-    /// Drop this session's unsaved work after an explicit `"Discard & Quit"` and
-    /// stop autosaving.
-    pub fn discard(&mut self) {
+    /// Drop the unsaved work in the song after an explicit `"Discard & Quit"` and stop
+    /// autosaving. An undone recovery is not in the song, so it waits for the next launch.
+    pub fn discard(&mut self, app: &App) {
         self.discarded = true;
-        self.end_recovered();
+        if app.document().contains_recovered_work() {
+            self.end_recovered();
+        }
         self.end_own();
     }
 
@@ -170,7 +172,7 @@ impl RecoverySync {
         if self
             .recovered
             .as_ref()
-            .is_some_and(|recovered| recovered.saved_version != document.saved_version())
+            .is_some_and(|recovered| recovered.settled_before != document.recoveries_settled())
         {
             self.end_recovered();
         }
@@ -225,8 +227,8 @@ mod tests {
         fn on_state_synced(&mut self, app: &App) {
             self.sync(app);
         }
-        fn on_discard_recovery(&mut self) {
-            self.discard();
+        fn on_discard_recovery(&mut self, app: &App) {
+            self.discard(app);
         }
     }
 
@@ -283,10 +285,14 @@ mod tests {
             self.recovery.finish(&self.app);
         }
 
-        fn discard_and_quit(mut self) {
+        fn answer_quit(&mut self, key: &str) {
             assert!(!self.app.request_quit().quit);
-            let outcomes = self.app.press_keys(["y"]).unwrap();
+            let outcomes = self.app.press_keys([key]).unwrap();
             assert!(outcomes.iter().any(|outcome| self.dispatch(outcome)));
+        }
+
+        fn discard_and_quit(mut self) {
+            self.answer_quit("y");
             self.recovery.finish(&self.app);
         }
     }
@@ -317,6 +323,15 @@ mod tests {
 
     fn crash_with_unsaved_tempo(dir: &Path, bpm: f64) {
         Launch::normal(dir).set_tempo(bpm);
+    }
+
+    /// Mutes stay outside undo, so the song still differs from the saved one after an undo.
+    fn crash_with_a_muted_lane(dir: &Path, bpm: f64) {
+        let mut launch = Launch::normal(dir);
+        let lane = launch.app.project().lanes[0].id;
+        launch.act(Action::SetLaneMuted { lane, muted: true });
+        launch.set_tempo(bpm);
+        launch.wait_for_autosave();
     }
 
     #[test]
@@ -432,21 +447,38 @@ mod tests {
         launch.wait_for_autosave();
         assert_eq!(snapshots(dir.path()), [151.0, 163.0]);
         launch.save();
-        assert!(snapshots(dir.path()).is_empty());
+        assert_eq!(snapshots(dir.path()), [151.0]);
+    }
+
+    #[test]
+    fn leaving_an_undone_recovery_keeps_its_work_whatever_becomes_of_the_song() {
+        let leave: [(&str, fn(&mut Launch)); 3] = [
+            ("Save & Quit", |launch| launch.answer_quit("s")),
+            ("Discard & Quit", |launch| launch.answer_quit("y")),
+            ("Save, then New", |launch| {
+                launch.save();
+                launch.act(Action::New { title: None });
+                assert!(launch.app.document().is_untitled());
+            }),
+        ];
+        for (way, leave) in leave {
+            let dir = tempfile::tempdir().unwrap();
+            crash_with_a_muted_lane(dir.path(), 151.0);
+            let mut launch = Launch::recover(dir.path());
+            launch.act(Action::Undo);
+            launch.wait_for_autosave();
+            leave(&mut launch);
+            launch.recovery.finish(&launch.app);
+            assert_eq!(snapshots(dir.path()), [151.0], "{way}");
+        }
     }
 
     #[test]
     fn undoing_a_recovery_that_muted_a_lane_keeps_the_recovered_notes() {
         let dir = tempfile::tempdir().unwrap();
-        let mut launch = Launch::normal(dir.path());
-        let lane = launch.app.project().lanes[0].id;
-        launch.act(Action::SetLaneMuted { lane, muted: true });
-        launch.set_tempo(151.0);
-        launch.wait_for_autosave();
-        drop(launch);
+        crash_with_a_muted_lane(dir.path(), 151.0);
         assert_eq!(snapshots(dir.path()), [151.0]);
 
-        // Mutes stay outside undo, so the song still differs from the saved one.
         let mut launch = Launch::recover(dir.path());
         launch.act(Action::Undo);
         assert!(launch.app.dirty());
@@ -512,8 +544,19 @@ mod tests {
                 app.open_groove_browser_view(filter).unwrap();
             },
         ];
-        for (bpm, open_browser) in [151.0, 163.0].into_iter().zip(browsers) {
+        let [presets, grooves] = browsers;
+        let cases = [
+            (presets, 151.0, true),
+            (presets, 153.0, false),
+            (grooves, 155.0, true),
+            (grooves, 157.0, false),
+        ];
+        for (open_browser, bpm, first_snapshot) in cases {
+            if first_snapshot {
+                launch.save();
+            }
             launch.set_tempo(bpm);
+            assert_eq!(snapshots(dir.path()).is_empty(), first_snapshot);
             let authored = launch.app.project().clone();
             open_browser(&mut launch.app);
             launch.app.press_keys(["Down", "Down", "Down"]).unwrap();

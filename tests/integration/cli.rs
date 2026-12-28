@@ -232,6 +232,22 @@ fn recovery_notice_holds_until_recovered_work_is_saved() {
 }
 
 #[test]
+fn a_script_that_saves_recovered_work_ends_its_notice() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let script = work.dir.path().join("save.jsonl");
+    let save = json!({"action":{"op":"save","path":work.song}});
+    write_script(&script, &[save]);
+    let output = example_command(work.dir.path())
+        .args(["--project", "song.json", "--session-dir", "session"])
+        .args(["--recover", "--script", "save.jsonl"])
+        .output();
+    assert_success(&output.unwrap());
+    assert_eq!(load_project(&work.song).unwrap().bpm.as_f64(), 151.0);
+    let state = work.launch(&[], &[]);
+    assert!(!status(&state).contains("--recover"), "{}", status(&state));
+}
+
+#[test]
 fn recovered_status_tells_what_each_way_of_keeping_the_work_does() {
     let work = InterruptedSong::with_tempos(&[151.0]);
     let saved = fs::read(&work.song).unwrap();

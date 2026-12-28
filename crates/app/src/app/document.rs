@@ -161,7 +161,7 @@ pub struct Document {
     history: History,
     saved: Project,
     saved_flags: LiveFlags,
-    saved_version: u64,
+    recoveries_settled: u64,
 }
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
@@ -219,7 +219,7 @@ impl Document {
             identities: Identities::new(&project),
             saved: project.clone(),
             saved_flags: flags.clone(),
-            saved_version: 0,
+            recoveries_settled: 0,
             project,
             flags,
             compiled,
@@ -268,10 +268,10 @@ impl Document {
     pub(crate) fn dirty_for(&self, project: &Project) -> bool {
         *project != self.saved || self.flags != self.saved_flags
     }
-    /// Changes each time the song is saved or replaced by another song. An edit, an undo or
-    /// a redo never changes it, even when it makes the song match the saved one.
-    pub fn saved_version(&self) -> u64 {
-        self.saved_version
+    /// Changes each time recovered work in the song is saved, or goes because another song
+    /// replaces it. While the recovery is undone, saving or replacing the song leaves it alone.
+    pub fn recoveries_settled(&self) -> u64 {
+        self.recoveries_settled
     }
     /// Whether the song still holds the work [`App::restore_recovered_snapshot`] brought
     /// back. Undoing the recovery takes that work out and redoing it puts it back.
@@ -606,10 +606,8 @@ impl Document {
             .checked_add(1)
             .context("Project identity exhausted")?;
         next.revision = self.revision.checked_add(1).context("Revision exhausted")?;
-        next.saved_version = self
-            .saved_version
-            .checked_add(1)
-            .context("Saved versions exhausted")?;
+        next.recoveries_settled = self.recoveries_settled;
+        next.recoveries_settled += u64::from(self.contains_recovered_work());
         next.high_water = next.high_water.max(self.high_water);
         Ok(next)
     }

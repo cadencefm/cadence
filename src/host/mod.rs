@@ -240,7 +240,7 @@ pub trait OutcomeHooks {
         None
     }
     fn on_state_synced(&mut self, _app: &App) {}
-    fn on_discard_recovery(&mut self) {}
+    fn on_discard_recovery(&mut self, _app: &App) {}
 }
 
 /// Default headless host hooks (no MIDI hardware ports or native OS file dialogs).
@@ -559,7 +559,7 @@ fn apply_outcome_inner(
     }
 
     if out.discard_recovery {
-        hooks.on_discard_recovery();
+        hooks.on_discard_recovery(app);
     }
     hooks.on_state_synced(app);
 
