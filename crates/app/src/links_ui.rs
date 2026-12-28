@@ -452,7 +452,7 @@ impl App {
                 self.open_song_properties(row, false);
             }
             ParamRef::Section { section, .. } => {
-                if self.resolve_placed_section_for_id(section).is_some() {
+                if self.song_form().resolve(section).is_some() {
                     self.open_section_detail(section, true);
                     self.focus_control_for_param(target);
                 } else {
@@ -537,7 +537,7 @@ impl App {
             }
             let rack_name = self.rack(lane.rack).map_or("?", |r| r.name.as_str());
             for (slot, entry) in lane.launch.iter().enumerate() {
-                let nname = self.node_name(entry.node);
+                let nname = self.project().node_name(entry.node);
                 out.push((
                     ChainSite::Launch {
                         lane: lane.id,
@@ -549,7 +549,7 @@ impl App {
             }
             let bar_map = project.bar_map();
             for pl in &lane.placements {
-                let nname = self.node_name(pl.node);
+                let nname = self.project().node_name(pl.node);
                 let bar = bar_map.bar_at_step(pl.start_step.max(0) as u64).bar + 1;
                 out.push((
                     ChainSite::Placement(pl.id),
@@ -560,7 +560,7 @@ impl App {
             for item in project.sheet_items() {
                 if item.lane() == lane.id {
                     if let Some(pl) = item.as_play() {
-                        let nname = self.node_name(pl.node);
+                        let nname = self.project().node_name(pl.node);
                         out.push((
                             ChainSite::Placement(pl.id),
                             format!("{} · § {nname}", lane.name),
@@ -760,7 +760,7 @@ impl App {
             } => (target.clone(), *bypassed),
             _ => bail!("Node is not a Control transform"),
         };
-        let curve_name = self.node_name(curve);
+        let curve_name = self.project().node_name(curve);
         let mut entries = vec![
             (
                 LinkMenuAction::JumpToNode(curve),
@@ -914,7 +914,7 @@ impl App {
                     let curve_id = stage.curve_id;
                     let bypassed = stage.bypassed;
                     if resolve_control_for_rack(&target_name, patch).ok() == Some(voice_param) {
-                        let cname = self.node_name(curve_id);
+                        let cname = self.project().node_name(curve_id);
                         entries.push((
                             LinkMenuAction::JumpToNode(curve_id),
                             format!("Jump to Control curve: {cname}"),
@@ -1030,7 +1030,7 @@ impl App {
             .find(|m| m.id == mod_id)
             .context("Modulation missing")?
             .clone();
-        let nname = self.node_name(m.node);
+        let nname = self.project().node_name(m.node);
         let entries = vec![
             (
                 LinkMenuAction::JumpToNode(m.node),
@@ -1060,7 +1060,7 @@ impl App {
         };
         let mut entries = Vec::new();
         if let Some(nid) = env_node {
-            let nname = self.node_name(nid);
+            let nname = self.project().node_name(nid);
             entries.push((
                 LinkMenuAction::JumpToNode(nid),
                 format!("Jump to Filter Env node: {nname}"),
@@ -1117,7 +1117,7 @@ impl App {
             .iter()
             .filter(|m| matches!(m.target, ParamRef::Effect { device: d, .. } if d == device))
         {
-            let nname = self.node_name(m.node);
+            let nname = self.project().node_name(m.node);
             entries.push((
                 LinkMenuAction::JumpToNode(m.node),
                 format!("Jump to Mod node: {nname}"),
@@ -1136,7 +1136,7 @@ impl App {
         }
         if let EffectKind::Filter(fp) = dev.kind {
             if let Some(nid) = fp.env_node_id {
-                let nname = self.node_name(nid);
+                let nname = self.project().node_name(nid);
                 entries.push((
                     LinkMenuAction::JumpToNode(nid),
                     format!("Jump to Filter Env: {nname}"),
@@ -1500,7 +1500,7 @@ impl App {
             }
             LinkMenuAction::PickSiteForCurveControl(curve_id) => {
                 let sites = self.candidate_control_sites(None);
-                let cname = self.node_name(curve_id);
+                let cname = self.project().node_name(curve_id);
                 let entries: Vec<_> = sites
                     .into_iter()
                     .map(|(site, name, detail)| {
@@ -1517,7 +1517,7 @@ impl App {
                 self.open_link_menu_picker(format!("CONTROL CHAIN · {cname}"), entries)
             }
             LinkMenuAction::PickTargetForCurveControl { site, curve } => {
-                let cname = self.node_name(curve);
+                let cname = self.project().node_name(curve);
                 let rack_id = match site {
                     ChainSite::Launch { lane, .. } => self.lane(lane).map(|l| l.rack),
                     ChainSite::Placement(id) => self.placement(id).map(|(l, _)| l.rack),

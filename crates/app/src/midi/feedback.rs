@@ -164,8 +164,7 @@ impl App {
             if let crate::layout::ScoreInlineFocus::Section(sec_id) =
                 self.workspace.score_state().inline_focus
             {
-                self.resolve_placed_section_for_id(sec_id)
-                    .map(|p| p.instance)
+                self.song_form().resolve(sec_id).map(|p| p.instance)
             } else {
                 None
             }
@@ -173,7 +172,7 @@ impl App {
             None
         };
         if let Some(inst_id) = active_section_inst {
-            if let Some(placed) = self.resolve_placed_section_for_id(inst_id) {
+            if let Some(placed) = self.song_form().resolve(inst_id) {
                 let mut out = Vec::new();
                 for &slot in ConductorSlotParam::ALL {
                     let addr = ParamRef::Section {
@@ -410,7 +409,10 @@ impl App {
         } else {
             self.workspace.arrange().step
         };
-        let heard = self.section_heard_at(u64::from(step))?;
+        let heard = self
+            .song_form()
+            .at(u64::from(step))
+            .map(|placed| placed.section)?;
         self.doc
             .project()
             .sections
@@ -426,7 +428,7 @@ impl App {
             .session
             .performance()
             .pending_timeline()
-            .and_then(|(_, seg)| self.section_starting_at(seg.song));
+            .and_then(|(_, seg)| self.song_form().section_starting_at(seg.song));
         std::array::from_fn(|i| match self.config().midi_pad_mode {
             MidiPadMode::Sections => {
                 if let Some(sec) = self.doc.project().sections.get(i) {

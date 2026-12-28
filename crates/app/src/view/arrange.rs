@@ -1122,7 +1122,8 @@ impl App {
                 position.block(project, id)
             });
         let sel_section = self
-            .placed_section_at(cursor_step)
+            .song_form()
+            .at(u64::from(cursor_step))
             .and_then(|ps| {
                 let sec = project.section(ps.section)?;
                 Some((sec, ps.instance))

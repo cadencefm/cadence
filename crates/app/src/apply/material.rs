@@ -1846,11 +1846,12 @@ impl App {
             cadence_core::material::BlockKind::Play { placement, .. } => {
                 format!(
                     "Updated {}",
-                    self.block_name(block.home, node.unwrap_or(placement.node))
+                    self.song_form()
+                        .block_name(block.home, node.unwrap_or(placement.node))
                 )
             }
             cadence_core::material::BlockKind::Silence { .. } => {
-                format!("Updated {}", self.block_label(&block))
+                format!("Updated {}", self.song_form().block_label(&block))
             }
         };
         self.commit(vec![edit], label)
@@ -2194,7 +2195,7 @@ impl App {
 
     pub(crate) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let label = match self.block(id) {
-            Some(block) => format!("Removed {}", self.block_label(&block)),
+            Some(block) => format!("Removed {}", self.song_form().block_label(&block)),
             None => "Removed placement".into(),
         };
         let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;

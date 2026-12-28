@@ -218,7 +218,8 @@ impl App {
     /// Resolve the authoritative [`RadialTarget`] for `BankHit::SectionPill(index)` by pill index.
     pub fn radial_target_for_bank_section(&self, index: usize) -> Option<RadialTarget> {
         let section_id = self.effective_bank_sections().get(index).copied()?;
-        self.resolve_placed_section_for_id(section_id)
+        self.song_form()
+            .resolve(section_id)
             .map(|placed| RadialTarget::ArrangeSection {
                 instance_id: placed.instance,
             })
@@ -358,7 +359,7 @@ impl App {
                     }
                 }
                 if let Detail::Orbit(Some(inst_id)) = self.detail() {
-                    if let Some(p) = self.resolve_placed_section_for_id(inst_id) {
+                    if let Some(p) = self.song_form().resolve(inst_id) {
                         return RadialTarget::ArrangeSection {
                             instance_id: p.instance,
                         };
@@ -838,7 +839,7 @@ impl App {
             "Silence".to_string()
         } else {
             play_item
-                .map(|p| self.node_name(p.node))
+                .map(|p| self.project().node_name(p.node))
                 .unwrap_or_else(|| "Placement".to_string())
         };
         let bar = project.bar_map().bar_at_step(u64::from(start_step)).bar + 1;

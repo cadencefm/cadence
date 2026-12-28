@@ -451,7 +451,7 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
     };
     let mut a = demo_app();
     sections(&mut a);
-    assert!(a.uses_sections());
+    assert!(!a.project().sections.is_empty());
     a.apply(Action::Play { playing: true }).unwrap();
     a.observe_transport(20, 21, true, false);
     // 1st press in song mode inside Seed (0..64) queues Coda (192) at end of Seed (64)

@@ -683,7 +683,10 @@ impl App {
             Some(layout::DeckKind::Arrange) => {
                 if let Some(id) = self.selected_placement() {
                     self.select_placement(id)?;
-                    if let Some(reach) = self.block(id).and_then(|b| self.block_reach(b.home)) {
+                    if let Some(reach) = self
+                        .block(id)
+                        .and_then(|b| self.song_form().block_reach(b.home))
+                    {
                         self.feedback.show(reach);
                     }
                 } else if let Some(lane) = self.selected_lane() {

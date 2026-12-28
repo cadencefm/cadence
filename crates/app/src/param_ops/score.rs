@@ -264,7 +264,10 @@ impl App {
                 let next = (index as isize + isize::from(sign))
                     .rem_euclid(candidates.len() as isize) as usize;
                 placement.context = candidates[next];
-                let label = format!("Updated {}", self.block_name(block.home, placement.node));
+                let label = format!(
+                    "Updated {}",
+                    self.song_form().block_name(block.home, placement.node)
+                );
                 let edit = self.put_placement(block.lane, placement)?;
                 self.commit_coalesced(
                     vec![edit],

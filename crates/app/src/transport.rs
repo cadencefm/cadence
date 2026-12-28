@@ -149,7 +149,8 @@ impl App {
         let cursor = self.workspace.arrange().step;
         let total = self.doc.project().arrangement_steps().max(1) as u32;
         let region = self.session.transport().loop_region.unwrap_or_else(|| {
-            self.placed_section_at(cursor)
+            self.song_form()
+                .at(u64::from(cursor))
                 .map_or((0, total), |placed| placed.region())
         });
         self.activate_loop(region)

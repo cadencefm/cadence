@@ -1378,7 +1378,7 @@ impl App {
             .or_else(|| self.section_at_cursor().map(|s| s.instance));
 
         let available_visit =
-            visit_inst_id.and_then(|id| self.visit_label(id).map(|label| (id, label)));
+            visit_inst_id.and_then(|id| self.song_form().visit_label(id).map(|label| (id, label)));
 
         let available_section = visit_inst_id
             .and_then(|iid| project.instance(iid))

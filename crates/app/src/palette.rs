@@ -1122,7 +1122,7 @@ impl App {
             );
         }
         for m in &p.modulations {
-            let node = self.node_name(m.node);
+            let node = self.project().node_name(m.node);
             let target = crate::links_ui::format_modulation_target(p, m.target);
             push(
                 &mut entries,

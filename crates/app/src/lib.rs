@@ -84,6 +84,7 @@ mod recording;
 mod sample_deck;
 mod sections;
 pub mod selection;
+mod song_form;
 mod song_props;
 mod state;
 mod transport;
@@ -804,6 +805,11 @@ impl App {
     /// The authored project. Changes go through actions and commands.
     pub fn project(&self) -> &Project {
         self.doc.project()
+    }
+
+    /// Where the sections lie on the song as it is written.
+    pub(crate) fn song_form(&self) -> song_form::SongForm<'_> {
+        song_form::SongForm::new(self.doc.project())
     }
     /// Live mute and solo flags (saved with the project, outside undo).
     pub fn flags(&self) -> &LiveFlags {

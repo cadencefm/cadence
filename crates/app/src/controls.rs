@@ -1134,7 +1134,7 @@ impl App {
             let step_in_bar = (start_step as u64 - span.start_step) + 1;
             format!("bar {} · step {step_in_bar}", span.bar + 1)
         };
-        let Some(placed) = self.placed_section_of(home) else {
+        let Some(placed) = self.song_form().placed_in(home) else {
             return song_pos;
         };
         let local = i64::from(start_step) - i64::from(placed.start_step);

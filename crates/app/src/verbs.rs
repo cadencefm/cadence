@@ -330,7 +330,7 @@ impl App {
             "Placement cannot extend past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        let within = self.placed_section_of(home);
+        let within = self.song_form().placed_in(home);
         if let Some(placed) = &within {
             let local = start - i64::from(placed.start_step);
             ensure!(
@@ -342,7 +342,7 @@ impl App {
         if home == Home::Song && end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let what = self.block_label(&block);
+        let what = self.song_form().block_label(&block);
         let label = match (&within, moved_start) {
             (None, true) => {
                 let span = bar_map.bar_at_step(start as u64);
@@ -418,10 +418,10 @@ impl App {
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let subject = match &block.kind {
-            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Play { placement, .. } => self.project().node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
-        let status = match (block.home, self.placed_section_of(block.home)) {
+        let status = match (block.home, self.song_form().placed_in(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
                 "Removed this {}'s own {subject} · the section's plays here again",
                 placed.name
@@ -491,12 +491,12 @@ impl App {
         let new_id = self.doc.fresh_ids(1)?[0];
         duplicated.id = new_id;
         duplicated.start_step = start_step as i32;
-        let node_name = self.node_name(duplicated.node);
+        let node_name = self.project().node_name(duplicated.node);
         let mut edits = Vec::new();
         if end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
-        let label = match self.placed_section_of(home) {
+        let label = match self.song_form().placed_in(home) {
             None => {
                 let span = bar_map.bar_at_step(u64::from(start_step));
                 let rel = start_step.saturating_sub(span.start_step as u32);
@@ -517,7 +517,10 @@ impl App {
                     )
                 }
             }
-            Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
+            Some(_) => format!(
+                "Duplicated {}",
+                self.song_form().block_name(home, duplicated.node)
+            ),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);
         let out = self.commit(edits, label)?;
@@ -542,7 +545,7 @@ impl App {
                     self.feedback.show("Already playing that".into());
                     return Ok(Outcome::default());
                 }
-                let node_name = self.node_name(with);
+                let node_name = self.project().node_name(with);
                 let mut updated = placement.clone();
                 updated.node = with;
                 let out = self.commit(
@@ -563,7 +566,7 @@ impl App {
         let (lane, placement) = self.placement(id).context("Placement missing")?;
         let lane_id = lane.id;
         let base = placement.node;
-        let base_name = self.node_name(base);
+        let base_name = self.project().node_name(base);
         let var_id = self.doc.fresh_ids(1)?[0];
         let mut updated = placement.clone();
         updated.node = var_id;

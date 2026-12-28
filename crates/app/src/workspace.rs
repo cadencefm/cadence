@@ -293,7 +293,7 @@ impl App {
                 placement.map(EntityRef::Placement).or_else(|| {
                     inst_opt
                         .or_else(|| self.active_orbit_instance_id())
-                        .and_then(|id| self.resolve_placed_section_for_id(id))
+                        .and_then(|id| self.song_form().resolve(id))
                         .map(|p| EntityRef::Section(p.section))
                 })
             }

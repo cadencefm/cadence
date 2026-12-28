@@ -177,7 +177,7 @@ impl App {
     pub fn bank_sections_view(&self) -> Vec<BankSectionItem> {
         let project = self.project();
         let heard = self.song_step_heard();
-        let heard_section = self.section_heard_at(heard);
+        let heard_section = self.song_form().at(heard).map(|placed| placed.section);
         let queued_section_start: Option<u64> = self
             .session
             .performance()
@@ -187,7 +187,8 @@ impl App {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             });
-        let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
+        let queued_section =
+            queued_section_start.and_then(|start| self.song_form().section_starting_at(start));
         let staged_section = self.staged_section();
         let bar_map = project.bar_map();
         self.effective_bank_sections()
@@ -202,9 +203,7 @@ impl App {
                     .unwrap_or(project.time_signature)
                     .steps_per_bar();
                 Some(BankSectionItem {
-                    instance: self
-                        .resolve_placed_section_for_id(id)
-                        .map(|placed| placed.instance),
+                    instance: self.song_form().resolve(id).map(|placed| placed.instance),
                     key_char: SECTION_KEYS.get(i).copied(),
                     name: s.name.clone(),
                     start_bar: instances.first().map(|instance| {

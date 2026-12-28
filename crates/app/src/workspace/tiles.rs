@@ -834,7 +834,7 @@ impl App {
             Target::Song => None,
             Target::Node(id) => self.node(id).map(Node::display_name),
             Target::Orbit(inst) => inst
-                .and_then(|id| self.resolve_placed_section_for_id(id))
+                .and_then(|id| self.song_form().resolve(id))
                 .map(|p| p.name),
             Target::Sample { rack, zone, .. } => self.rack(rack).map(|r| {
                 if let Some(patch) = r.voice_patch().filter(|p| p.zones.len() > 1) {

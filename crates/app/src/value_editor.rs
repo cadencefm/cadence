@@ -671,11 +671,11 @@ impl App {
     ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
         let node_name = match &block.kind {
-            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Play { placement, .. } => self.project().node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let current_display = self.format_placement_starts(block.start_step(), block.home);
-        let section_name = self.placed_section_of(block.home).map(|p| p.name);
+        let section_name = self.song_form().placed_in(block.home).map(|p| p.name);
         let (units_hint, status) = match &section_name {
             Some(sec) => (
                 format!("bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"),
@@ -709,7 +709,7 @@ impl App {
     ) -> Result<Outcome> {
         let block = self.block(placement).context("Placement missing")?;
         let node_name = match &block.kind {
-            BlockKind::Play { placement, .. } => self.node_name(placement.node),
+            BlockKind::Play { placement, .. } => self.project().node_name(placement.node),
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let current_length = block.length_steps();
@@ -735,7 +735,7 @@ impl App {
         let pl = block
             .as_play()
             .context("Silence block does not have a phase offset")?;
-        let node_name = self.node_name(pl.node);
+        let node_name = self.project().node_name(pl.node);
         let current_offset = block.offset_steps().unwrap_or(0);
         self.open_value_input_state(
             ValueInputTarget::PlacementOffset { placement },
@@ -1271,7 +1271,7 @@ impl App {
 
     fn resolve_placement_start_input(&self, placement: Id, trimmed: &str) -> Result<i32> {
         let block = self.block(placement).context("Placement missing")?;
-        let placed = self.placed_section_of(block.home);
+        let placed = self.song_form().placed_in(block.home);
         let project = self.doc.project();
         let bar_map = project.bar_map();
         let meter = self.block_time_signature(&block);

@@ -180,7 +180,8 @@ impl App {
             ConfirmAction::DeleteSection(id) => plain(
                 "Delete",
                 "DELETE SECTION",
-                self.section_delete_summary(*id)
+                self.song_form()
+                    .delete_question(*id)
                     .unwrap_or_else(|_| "Delete section?".into()),
             ),
             ConfirmAction::DiscardTake { .. } => plain(

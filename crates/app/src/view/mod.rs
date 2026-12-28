@@ -626,7 +626,10 @@ impl App {
         let project = self.project();
         let bank_count = self.jam_bank_count();
         let bank = self.clamped_bank();
-        let heard_section = self.section_heard_at(self.song_step_heard());
+        let heard_section = self
+            .song_form()
+            .at(self.song_step_heard())
+            .map(|placed| placed.section);
         let queued_section = self
             .session
             .performance()
@@ -636,7 +639,7 @@ impl App {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             })
-            .and_then(|start| self.section_starting_at(start));
+            .and_then(|start| self.song_form().section_starting_at(start));
         let sections = self
             .effective_bank_sections()
             .into_iter()
@@ -770,7 +773,7 @@ impl App {
         } else {
             self.project()
                 .instance_at(song_step)
-                .and_then(|(visit, _)| self.visit_label(visit.id))
+                .and_then(|(visit, _)| self.song_form().visit_label(visit.id))
         };
         let observed = output_observed(snapshot);
         let peak = cadence_core::dsp::sanitize_sample(snapshot.peak_left)
