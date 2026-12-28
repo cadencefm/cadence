@@ -108,11 +108,20 @@ impl RackUiState {
     }
 
     fn reveal_module(&mut self, zone: &RackZone, module: u16) -> bool {
+        self.move_to_module(zone, module, GraphPage::reveal)
+    }
+
+    fn move_to_module(
+        &mut self,
+        zone: &RackZone,
+        module: u16,
+        go: fn(&mut GraphPage, usize, usize),
+    ) -> bool {
         let columns = patchbay_columns(zone);
         let Some((col, row)) = GraphPage::locate(&columns, module) else {
             return false;
         };
-        self.patchbay.reveal(col, row);
+        go(&mut self.patchbay, col, row);
         self.patchbay_cable_id = None;
         true
     }
@@ -462,6 +471,27 @@ impl Workspace {
         zone_id: u16,
         module: u16,
     ) -> bool {
+        self.move_to_patchbay_module(project, rack, (zone_id, module), GraphPage::reveal)
+    }
+
+    /// Choose the module under the pointer, without moving the view.
+    pub(crate) fn point_at_patchbay_module(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        zone_id: u16,
+        module: u16,
+    ) -> bool {
+        self.move_to_patchbay_module(project, rack, (zone_id, module), GraphPage::point)
+    }
+
+    fn move_to_patchbay_module(
+        &mut self,
+        project: &Project,
+        rack: Id,
+        (zone_id, module): (u16, u16),
+        go: fn(&mut GraphPage, usize, usize),
+    ) -> bool {
         let Some(patch) = project.voice_patch(rack) else {
             return false;
         };
@@ -472,7 +502,7 @@ impl Workspace {
         else {
             return false;
         };
-        self.addressed_rack(rack).reveal_module(zone, module)
+        self.addressed_rack(rack).move_to_module(zone, module, go)
     }
 
     pub(crate) fn reveal_added_module(
@@ -500,7 +530,7 @@ impl Workspace {
         let ui = self.addressed_rack(rack);
         let zone = patch.zones.get(patch.clamp_zone_index(ui.zone_cursor))?;
         let module = *patchbay_columns(zone).get(col)?.get(row)?;
-        ui.patchbay.reveal(col, row);
+        ui.patchbay.point(col, row);
         ui.patchbay_cable_id = None;
         Some(module)
     }

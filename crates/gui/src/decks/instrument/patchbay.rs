@@ -140,8 +140,7 @@ pub(super) fn draw_patchbay_tab(
         .collect();
 
     let cable_graph = CableGraph::new(&columns, &edges, Some(pb.selected_col), pb.selected_row)
-        .with_zoom(pb.viewport.horizontal, pb.viewport.vertical)
-        .with_scroll(pb.viewport.column, pb.viewport.row);
+        .with_viewport(pb.viewport);
     draw_cable_graph(dl, graph_canvas, &cable_graph, theme);
 
     // Bottom footer strip: selected module/cable summary + compact live oscilloscope strip.

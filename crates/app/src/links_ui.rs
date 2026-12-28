@@ -1627,7 +1627,7 @@ impl App {
         };
         if !self
             .workspace_mut()
-            .reveal_signal_source(tile, edge.from_col, edge.from_row)
+            .point_at_signal_source(tile, edge.from_col, edge.from_row)
         {
             return;
         }

@@ -4,11 +4,11 @@ use crate::layout::{DeckKind, TileId};
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{GraphMode, Project, RackRef};
 
-/// Hover reveals a position. A click preserves the visible window while
-/// selecting an entity. Opening the entity brings its row into view.
+/// A pointed key moves the graph's cursor and a click also selects. Both leave the
+/// view still, so the card stays under the pointer. Opening brings its row into view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GraphPick {
-    Reveal,
+    Point,
     Select,
     Open,
 }
@@ -38,6 +38,9 @@ pub struct GraphViewport {
     pub vertical: f32,
     pub column: Option<usize>,
     pub row: Option<usize>,
+    /// The cell an unscrolled view centers on after the pointer moved the cursor
+    /// away from it. `None` centers on the cursor.
+    pub center: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,11 +69,12 @@ impl Default for GraphViewport {
 }
 
 impl GraphViewport {
-    const FIT: Self = Self {
+    pub const FIT: Self = Self {
         horizontal: 1.0,
         vertical: 1.0,
         column: None,
         row: None,
+        center: None,
     };
 
     pub fn zoom_badge(self) -> Option<String> {
@@ -86,6 +90,7 @@ impl GraphViewport {
     pub(crate) fn center(&mut self) {
         self.column = None;
         self.row = None;
+        self.center = None;
     }
 
     pub(crate) fn zoom(&mut self, change: GraphZoom) -> f32 {
@@ -114,12 +119,13 @@ impl GraphViewport {
 
     pub(crate) fn pan(
         &mut self,
-        (col, row): (usize, usize),
+        cursor: (usize, usize),
         lengths: &[usize],
         dx: isize,
         dy: isize,
         window: Option<GraphWindow>,
     ) {
+        let (col, row) = self.center.unwrap_or(cursor);
         let bottom = lengths.iter().copied().max().unwrap_or(0).saturating_sub(1);
         let window = window.unwrap_or_else(|| GraphWindow::measured(0, row, bottom));
         if dx != 0 {
@@ -181,6 +187,9 @@ impl GraphPage {
         if self.row != row {
             self.viewport.row = None;
         }
+        if self.position() != (col, row) {
+            self.viewport.center = None;
+        }
         self.col = col;
         self.row = row;
     }
@@ -220,12 +229,10 @@ impl GraphPage {
         self.reveal(col, if end { last } else { 0 });
     }
 
-    fn select(&mut self, col: usize, row: usize) {
-        if self.viewport.horizontal != 1.0 {
-            self.viewport.column.get_or_insert(self.col);
-        }
-        if col != self.col || self.row == 0 {
-            self.viewport.row.get_or_insert(0);
+    /// Move the cursor to a cell the pointer is on, without moving the view.
+    pub(super) fn point(&mut self, col: usize, row: usize) {
+        if self.position() != (col, row) {
+            self.viewport.center.get_or_insert((self.col, self.row));
         }
         self.col = col;
         self.row = row;
@@ -356,7 +363,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn reveal_signal_source(
+    pub(crate) fn point_at_signal_source(
         &mut self,
         tile: Option<TileId>,
         col: usize,
@@ -369,7 +376,7 @@ impl Workspace {
             return false;
         }
         graph.mode = GraphMode::Signal;
-        graph.signal.reveal(col, row);
+        graph.signal.point(col, row);
         true
     }
 
@@ -383,15 +390,16 @@ impl Workspace {
         pick: GraphPick,
     ) -> Option<GraphTarget> {
         let graph = self.graph_for_gesture(tile)?;
-        if pick == GraphPick::Reveal && graph.mode != mode {
+        if pick == GraphPick::Point && graph.mode != mode {
             return None;
         }
         let target = mode.target(project, col, row)?;
         graph.mode = mode;
         match pick {
-            GraphPick::Open | GraphPick::Reveal => graph.current_mut().reveal(col, row),
+            GraphPick::Open => graph.current_mut().reveal(col, row),
+            GraphPick::Point => graph.current_mut().point(col, row),
             GraphPick::Select => {
-                graph.current_mut().select(col, row);
+                graph.current_mut().point(col, row);
                 match target {
                     GraphTarget::Node(id) => self.select_node(Some(id)),
                     GraphTarget::Lane(id) => {
