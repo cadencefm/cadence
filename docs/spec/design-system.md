@@ -100,7 +100,7 @@ Give the navigation breadcrumbs, status text and **Palette** button distinct reg
 Strict 5-slot budget:
 1. `3px` semantic accent stripe.
 2. `[Lens ▾]` pill opening the Lens switcher (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`, plus utility Lenses).
-3. **Target Name & Context** (e.g., `Build II · Arp Shimmer` or `Lead Synth · Macro Circuit`, at most one compact semantic tag; `R` opens single-line `InlineRename`).
+3. **Target Name & Context** (e.g., `Build II · Arp Shimmer` or `Lead Synth · Macro Circuit`, at most one compact semantic tag; `R` opens a single-line name entry).
 4. Optional single lens-specific view toggle (e.g., `[§ Form]` on Score, `[Panel | Patchbay]` on Racks).
 5. Right tile controls: `[Pin | Follow]` · `[+]` split · `[×]` close.
 
@@ -139,7 +139,7 @@ Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Pat
     - `Transform` (`Apply` / `Variation`): Stage controls (shared rotary dials/selectors), `Bypass`, clickable **`Uses N`** consumer pill (cross-highlighting all consuming placements on the Score), and side-by-side **`INPUT → OUTPUT`** live musical diff with independent audition triggers.
   - **Pinned live stage monitors (default: `Placement Out`):** Compact time-aligned live output strip(s) docked at the bottom of the Material Rack (pure Lens UI state, zero schema on `Node`). **`Placement Out`** is pinned by default (showing computed notes and hatched/amber `Silence` spans for the active Section visit); musicians can optionally pin 1–2 additional intermediate/context stages (or unpin `Out` for maximum Piano Roll height) to watch downstream musical results live while editing upstream sources.
 - **Shared `Patchbay` & `Map` (`CableGraph`):**
-  - Both Material Rack `Patchbay` and Sound Rack `Patchbay` (plus project-wide `Material Map` / `Signal Map`) use one dotted-grid typed-port node-and-wire canvas (`Notes`, `Degrees`, `Normalized`, `Rhythm` ports in Material; `Audio`, `CV`, `Pitch`, `FM`, `Trig` ports + arc-length-dashed `z-1` feedback cables in Sound) with smooth horizontal pan/fit when tiled at narrow widths.
+  - Both Material Rack `Patchbay` and Sound Rack `Patchbay` (plus project-wide `Composition Graph` / `Signal Graph`) use one dotted-grid typed-port node-and-wire canvas (`Notes`, `Degrees`, `Normalized`, `Rhythm` ports in Material; `Audio`, `CV`, `Pitch`, `FM`, `Trig` ports + arc-length-dashed `z-1` feedback cables in Sound) with smooth horizontal pan/fit when tiled at narrow widths.
 
 ### 4.3 Mixer `Out` Strip & Routing Gutter
 - **Uniform Sound Rack `Out` strip:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.

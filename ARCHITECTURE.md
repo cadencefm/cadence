@@ -10,6 +10,8 @@ Keep the Score as the stable time axis. The Material Rack explains how an event 
 
 [Why Cadence?](docs/why-cadence.md) explains how live coding, trackers and modular synthesis shaped the instrument. Keep the speed of a familiar key sequence and the reach of a pointer. A musician editing a melody can point at a Mixer strip, mute it and carry on with the melody. Resolve the target of that gesture separately from the ongoing selection and keyboard focus. Check the next gesture during playback.
 
+Cadence is as much for arranging as for performing. A composer can stop the transport, choose one use of a phrase, type its exact start and length, and find it still selected after checking the bass. Keep the selection until they move it. Let every value they can drag also be typed. Name the object and its uses before a change reaches more than the one in front of them.
+
 Aim for production-grade sound, interaction and engineering. Start with the strongest musical outcome you can describe and test. Treat the running editor, other instruments and previous renders as useful comparisons. Improve on them wherever the evidence supports it. [Regression testing and quality assessment](docs/verification.md#regression-testing-and-quality-assessment) answer different questions.
 
 **Make experimentation safe without making it tame.** A musician can turn a rhythmic gesture into an abrasive texture and keep playing. Judge the resulting motion at its destination. Keep preparation, memory and callback work bounded even when individually reasonable edits combine into an extreme. Preserve the authored source so returning a control to its setting or undoing the edit restores the musical result. Check this with another part sounding.
@@ -38,7 +40,7 @@ Cadence is structured as **six orthogonal systems** with strict one-way dependen
 
 ```mermaid
 flowchart TD
-    S1["1. Authored Song Domain\nPure algebraic Project · Unified Rack-as-Channel\nEntityRef · ParamRef & ParamSpec · Atomic EditTx"]
+    S1["1. Authored Song Domain\nPure algebraic Project · Unified Rack-as-Channel\nEntityRef · ParamRef & ParamSpec · Atomic Edit batches"]
     S2["2. Evaluation, Compilation & RT Audio\nStateless Evaluator · ScoreWindow · Pure DSP\nLock-free Sub-block Engine · PDC · 32-bit Float"]
     S3["3. Live Performance, Audition & Capture\nSingle-Clock Transport · Overrides & Staging\nUnified Audition · Armed Takes · MIDI & Audio Capture"]
     S4["4. Workspace, Lenses & Interaction\nSelf-Contained Lenses · Focus/Hover Context\nComposable OverlayStack · Pure Commands & PointerOps"]
@@ -135,12 +137,12 @@ Reproducibility is scoped to a specified build and its inputs. Fix the assets, p
 - **`serde` lives strictly in System 6 (`cadence-formats` for disk files; `src/host/protocol` for wire RPC/CTL/MCP).**
 - Internal domain structs (`cadence-core`), audio runtime telemetry (`cadence-engine`), controller commands/pointer operations (`cadence-app`), and scene views (`cadence-gui`) are **pure Rust types**.
 - Internal controller flows never construct serialized wire RPC enums or carry JSON patch quirks (`Option<Option<T>>`, `#[serde(untagged)]`, RPC query variants). Wire DTOs deserialize at the host edge (`#[serde(deny_unknown_fields)]`), convert via `TryFrom<Dto> -> Result<Domain>`, and dispatch onto pure Rust controller methods and transactional `Edit` commits.
-- **`HostIo` speaks domain types:** `cadence-app` requests typed domain snapshots (`Project`, `InstrumentPreset`, `UserConfig`, `ImportedProject`) from `HostIo`; the production host delegates serialization to `cadence-formats`, while in-memory tests store pure domain values directly without touching JSON.
+- **`HostIo` speaks domain types:** `cadence-app` requests typed domain snapshots (`Project`, `RackPreset`, `UserConfig`, `ImportedProject`) from `HostIo`; the production host delegates serialization to `cadence-formats`, while in-memory tests store pure domain values directly without touching JSON.
 
 ### 2.3 Single Point of Truth for Domain Math & Parameters
 - **Pure DSP SPOT (`cadence-core::dsp`):** Every oscillator, filter, envelope, waveshaper, dynamics gain computer, spatial processor, meter ballistic, pan law, fader taper, dB conversion, waveform peak/RMS binning, and PCM quantization lives once in `cadence-core::dsp` and is composed by both `cadence-engine` and `cadence-app` visualizers.
 - **Universal `EntityRef` and `ParamRef` / `ParamSpec`:**
-  - One closed **`EntityRef`** identifies any addressable object in a song (Song, Section, Instance, Node, Lane, Placement, Rack, Zone, Module, Cable, Pin, Send, Duck, Macro) so generic verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) are implemented once rather than across N×M per-entity functions.
+  - One closed **`EntityRef`** identifies any addressable object in a song (Song, Section, Instance, Node, Lane, Placement, Rack, Zone, Module, Cable, Pin, Effect, Send, Duck, Modulation, Rack modulator and its links, Macro) so generic verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) are implemented once rather than across N×M per-entity functions.
   - One closed **`ParamRef`** paired with a single authoritative **`ParamSpec`** contract (range, taper/law, unit, default, parse, format, normalize/denormalize, nudge, reset, capabilities: automatable vs. structural) powers inspectors, inline value entry, radial sculpt/bind petals, MIDI Learn, Live CC recording, Macros, Modulations, and Section/Instance value pins.
 - **Single 5-Tier Parameter Precedence:** One pure resolver computes effective parameter values (`Live Ride → Direct Modulation → Section/Instance Pin → Macro Fan-Out → Written Constant`) for both score compilation and live UI readouts, preserving the strict **Value Rule** (unmodulated parameters read native values directly with zero normalize/denormalize round-trips).
 
@@ -161,7 +163,7 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | Sub-Controller | Exclusive Ownership |
 | :--- | :--- |
 | **`Document`** | Authored `Project`, `LiveFlags`, checked monotonic identity allocation, atomic edit batches, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
-| **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
+| **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (music from the Score or a sound on its own), and armed `TakeSession`. |
 | **`CaptureSession`** | MIDI connection state per direction, held notes and their original destinations across Jam keys and MIDI channels, profile selection, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
 | **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, tile-local selection, measured viewport capacity, hover lifetime, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
 | **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
@@ -183,6 +185,7 @@ Each operation has one decision point. The input layer identifies the gesture an
 | Whether an output meter belongs in the header | Chrome projection using layout visibility and the meter preference | An immutable layout and audio snapshot. Membership of the tile tree is a different query from visibility on screen. |
 | Which edit consumes an undo entry | Document | Typed edits and gesture identity. Only the document installs a prepared project and its matching compiled score. A growing kept passage may continue its own revision until a different edit intervenes. |
 | Which rack receives a material action | Workspace musical context | The initiating lens, stage and occurrence. An explicit placement identifies the lane. Only an unanchored graph needs to rank candidate readers. |
+| Which object an action addresses | The addressed lens, through `FocusContext` | The action and its route. An eligible hovered object comes first, then the lens's selection. The target menu and every direct key read the same answer. An action the object does not support reports that and never moves on to a different object. |
 | Which parameter an action addresses | Focused control resolver | An intent to inspect, automate or learn. Resolve the exact control first and apply the parameter descriptor's capabilities. A stale cable or sampler cannot become an unrelated module's control. |
 | Which lens opens | Workspace navigation | A lens kind or explicit subject. Direct keys, pointer, palette, host and radial routes request the same operation. Opening an existing monitor is idempotent. Toggling visibility is a distinct intent. |
 | Which shortcut to display | Command bindings | A typed action and its input context. The owner returns a formatted shortcut or no hint. Only this owner resolves precedence, modifiers, aliases and radial paths. |
@@ -248,10 +251,10 @@ A step query borrows the song and the musical context of the addressed Lens. Cop
 The header has two stable rows. Navigation history occupies a fixed region of the footer. Direct lens keys keep their meaning independently of the workspace presets. The detailed interaction rules live in [Lenses and interaction](docs/spec/lenses-and-interaction.md) and [Design system](docs/spec/design-system.md). Active audio metadata comes from the running device and snapshot. Only the engine reports stateful modulator signals, callback load and overruns. A stopped score preview can predict a deterministic curve without claiming a measured value.
 
 ### 3.3 Composable `OverlayStack` Primitives (Zero Bespoke Modal Loops)
-Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, compact single-line `InlineRename`). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
+Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, a compact single-line name entry). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
 
 1. **`FilterPicker<T>`:** Searchable filter list with category tabs, keyboard + wheel/pointer scroll, and optional revision-guarded **`PreviewSession`** (transactional live audio preview with guaranteed zero-trace rollback on cancel, rejecting stale rollback if revision diverged). Powers Action Palette, Preset Browser, Groove Browser, Sample Browser, Entity/Param Pickers, and File Hub browsing.
-2. **`PropertySheet` / `InlineEntry`:** Driven directly by `ParamSpec` / typed field descriptors (scalar, toggle, choice, entity reference, validated text) — sharing the exact same parsing, validation, and formatting rules as inline controls. Powers Song Properties, Settings, inline exact value/rename entry, and compact configuration sheets (e.g., Export/Bounce/Record).
+2. **`PropertySheet` / `ValueInput`:** Driven directly by `ParamSpec` / typed field descriptors (scalar, toggle, choice, entity reference, validated text) — sharing the exact same parsing, validation, and formatting rules as inline controls. Powers Song Properties, Settings, inline exact value/rename entry, and compact configuration sheets (e.g., Export/Bounce/Record).
 3. **`OverlayCard` / `Confirm`:** Lightweight non-scrolling cards (`Confirm` with target-aware save/discard actions — distinguishing project saves from take saves — `Help`, `Inspect`, and `Radial` marking menus).
 
 ### 3.4 Complete `Theme` Token Surface & Shared Scene Primitives (`cadence-gui`)
