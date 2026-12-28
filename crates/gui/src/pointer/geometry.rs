@@ -1025,7 +1025,10 @@ pub(super) fn build_hovered_context(
             ArrangeHit::LaneHeader { lane_id }
             | ArrangeHit::LaneMute { lane_id }
             | ArrangeHit::LaneSolo { lane_id },
-        ) => Some(HoveredEntity::ArrangeLane { lane_id }),
+        ) => Some(HoveredEntity::ArrangeLane {
+            lane_id,
+            step: None,
+        }),
         HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
             match resolve_arrange_lane_row_at(lane_id, h.bounds, pos[0], tile, frame) {
                 Some((_, Some((placement_id, start_step)))) => {
@@ -1035,7 +1038,10 @@ pub(super) fn build_hovered_context(
                         start_step,
                     })
                 }
-                _ => Some(HoveredEntity::ArrangeLane { lane_id }),
+                row => Some(HoveredEntity::ArrangeLane {
+                    lane_id,
+                    step: row.map(|(step, _)| step),
+                }),
             }
         }
         HitTarget::Arrange(
@@ -1052,18 +1058,16 @@ pub(super) fn build_hovered_context(
                 .and_then(|p| p.node_id)
                 .or(frame.interaction.selected_node);
             match pat_hit {
-                PatternHit::NoteBar { step, voice, midi } => {
+                PatternHit::NoteBar { step, voice, .. }
+                | PatternHit::NoteResizeRight { step, voice, .. }
+                | PatternHit::VelocityStem { step, voice } => {
                     node_id.map(|node_id| HoveredEntity::PatternNote {
                         node_id,
                         step,
                         voice,
-                        midi,
                     })
                 }
-                PatternHit::NoteResizeRight { step, .. }
-                | PatternHit::VelocityStem { step, .. }
-                | PatternHit::RhythmPad { step }
-                | PatternHit::ValuePoint { index: step } => {
+                PatternHit::RhythmPad { step } | PatternHit::ValuePoint { index: step } => {
                     node_id.map(|node_id| HoveredEntity::PatternStep { node_id, step })
                 }
                 PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
@@ -1082,7 +1086,28 @@ pub(super) fn build_hovered_context(
                 | PatternHit::TraceStep { node_id, .. } => {
                     Some(HoveredEntity::PatternSource { node_id })
                 }
-                _ => None,
+                PatternHit::MaterialTab { .. }
+                | PatternHit::StageBypass { .. }
+                | PatternHit::StageMonitorPin { .. }
+                | PatternHit::AddStage { .. }
+                | PatternHit::SideInputSwap { .. }
+                | PatternHit::EditScope { .. }
+                | PatternHit::ForkCopy { .. }
+                | PatternHit::ClearScopeOverride { .. }
+                | PatternHit::UsesBadge { .. }
+                | PatternHit::TraceToggle { .. }
+                | PatternHit::MonitorUnpin { .. }
+                | PatternHit::PatchbaySidePort { .. }
+                | PatternHit::NewMaterialButton { .. }
+                | PatternHit::BranchButton { .. }
+                | PatternHit::TransformDial { .. }
+                | PatternHit::TransformBypass { .. }
+                | PatternHit::TransformModeCycle { .. }
+                | PatternHit::ComposeToggle
+                | PatternHit::GhostsToggle
+                | PatternHit::ComposePetal(_)
+                | PatternHit::TupletOption(_)
+                | PatternHit::TupletBackdrop => None,
             }
         }
         HitTarget::Rack(rack_hit) => {
@@ -1275,7 +1300,43 @@ pub(super) fn build_hovered_context(
         HitTarget::Orbit(hit) => {
             orbit_occurrence_at(frame, tile, hit).map(HoveredEntity::OrbitPlacement)
         }
-        _ => None,
+        // Controls and empty space are not objects, so a key there acts on the selection.
+        HitTarget::Arrange(
+            ArrangeHit::AddLaneButton
+            | ArrangeHit::FormToggle(_)
+            | ArrangeHit::AddSectionButton
+            | ArrangeHit::CompareToggle
+            | ArrangeHit::InlineTab(_)
+            | ArrangeHit::InlinePlacementPhase { .. }
+            | ArrangeHit::InlinePlacementOwn { .. }
+            | ArrangeHit::InlinePlacementReplace { .. }
+            | ArrangeHit::InlinePlacementLocal { .. }
+            | ArrangeHit::InlinePlacementOpenRack { .. }
+            | ArrangeHit::InlineSectionLoop { .. }
+            | ArrangeHit::InlineSectionDup { .. }
+            | ArrangeHit::InlineSectionEdit { .. }
+            | ArrangeHit::InlineOpenOrbit { .. }
+            | ArrangeHit::InlineLaneReplaceRack { .. }
+            | ArrangeHit::InlineLaneTranspose { .. },
+        )
+        | HitTarget::Sample(
+            SampleHit::CropStart
+            | SampleHit::CropEnd
+            | SampleHit::LoopStart
+            | SampleHit::LoopEnd
+            | SampleHit::ToggleLoop
+            | SampleHit::ToggleSnapZero
+            | SampleHit::RiffSyncButton
+            | SampleHit::WavEditButton
+            | SampleHit::SliceActionButton
+            | SampleHit::Browse,
+        )
+        | HitTarget::Graph(GraphHit::ModeToggle(_) | GraphHit::Canvas)
+        | HitTarget::Take(TakeHit::ArmToggle | TakeHit::SaveAs)
+        | HitTarget::Devices(DevicesHit::Tab(_))
+        | HitTarget::Chrome(_)
+        | HitTarget::Overlay(_)
+        | HitTarget::Radial(_) => None,
     });
 
     HoveredContext {

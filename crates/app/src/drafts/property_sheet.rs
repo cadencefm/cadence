@@ -1,6 +1,7 @@
 //! Typed fields, focus and navigation for a single cancellable authoring sheet.
 use super::form::is_picker;
 use super::{Draft, DraftView, WorkflowDraft, CREATE_CHOICES};
+use crate::layout::TileId;
 use crate::*;
 
 enum Fields {
@@ -13,6 +14,8 @@ pub(crate) struct PropertySheet {
     fields: Fields,
     pub(crate) origin: Option<Navigation>,
     pub(crate) scroll_offset: Option<usize>,
+    /// The lens a phrase form was opened in, whose Edit scope its changes follow.
+    from: Option<TileId>,
 }
 
 impl PropertySheet {
@@ -44,6 +47,7 @@ impl PropertySheet {
             fields,
             origin,
             scroll_offset: None,
+            from: None,
         }
     }
 
@@ -51,8 +55,11 @@ impl PropertySheet {
         Self::new(Fields::Create(0), origin)
     }
 
-    pub(crate) fn material(draft: Draft, origin: Option<Navigation>) -> Self {
-        Self::new(Fields::Material(Box::new(draft)), origin)
+    pub(crate) fn material(draft: Draft, origin: Option<Navigation>, from: TileId) -> Self {
+        Self {
+            from: Some(from),
+            ..Self::new(Fields::Material(Box::new(draft)), origin)
+        }
     }
 
     pub(super) fn for_workflow(draft: WorkflowDraft, origin: Option<Navigation>) -> Self {
@@ -152,10 +159,11 @@ impl PropertySheet {
 impl App {
     pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
         let origin = Some(self.navigation());
+        let from = self.workspace().edit_tile();
         self.clear_browser();
         self.input_mut().enter_studio();
         self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
-            draft, origin,
+            draft, origin, from,
         )));
         Ok(self.release_held())
     }
@@ -169,6 +177,7 @@ impl App {
             .properties_mut()
             .context("Property sheet missing")?;
         sheet.scroll_offset = None;
+        let from = sheet.from;
         match &mut sheet.fields {
             Fields::Create(cursor) => {
                 if key.kind != KeyEventKind::Press
@@ -215,7 +224,7 @@ impl App {
                 }
                 DraftOutcome::Submit(submission) => {
                     let target = submission.target;
-                    match self.commit_authoring(submission) {
+                    match self.edit_from(from, |app| app.commit_authoring(submission)) {
                         Ok(outcome) => {
                             self.overlays_mut().close_properties();
                             if let Some(id) = target {

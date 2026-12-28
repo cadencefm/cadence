@@ -400,7 +400,13 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
         HitTarget::Chrome(ChromeHit::DeckBody { tile, kind }) => {
             Some(radial_target_for_deck_tile(kind, Some(tile), frame))
         }
-        HitTarget::Chrome(ChromeHit::TileHeader(tile)) => frame
+        HitTarget::Chrome(
+            ChromeHit::TileHeader(tile)
+            | ChromeHit::TilePinButton(tile)
+            | ChromeHit::TileZoomButton(tile)
+            | ChromeHit::TileSplitButton(tile)
+            | ChromeHit::TileCloseButton(tile),
+        ) => frame
             .decks
             .iter()
             .find(|p| p.id == tile)

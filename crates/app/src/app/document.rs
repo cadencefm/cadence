@@ -752,12 +752,10 @@ impl App {
         mut gesture: Option<(CoalesceKey, bool)>,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
-        let scope = self.workspace().material_state().edit_scope;
-        let in_material_rack = self.focused_deck_kind() == Some(DeckKind::Pattern);
+        let scope = self.workspace().phrase_scope();
         // Coalesced gestures also carry sound controls. Only stage edits are
         // restricted here. Step edits are already typed as SetException.
-        if in_material_rack
-            && scope.local_placement().is_some()
+        if scope.local_placement().is_some()
             && edits.iter_mut().any(|edit| {
                 node_edit_target(edit).is_some()
                     || matches!(
@@ -775,7 +773,7 @@ impl App {
         if self.session().is_from_here_armed() {
             return self.commit_with_rides(edits, label, rides);
         }
-        let Some(owner) = scope.override_scope().filter(|_| in_material_rack) else {
+        let Some(owner) = scope.override_scope() else {
             return self.commit_inner(edits, label, gesture, None, rides);
         };
         // An authoring sheet may already have allocated IDs for new side inputs.
@@ -789,6 +787,7 @@ impl App {
         let mut ids = TransactionIds { high_water };
         let mut targets = HashMap::new();
         let mut prefix = Vec::new();
+        let mut copies = Vec::new();
         for edit in &mut edits {
             let Some(destination) = node_edit_target(edit) else {
                 continue;
@@ -816,6 +815,7 @@ impl App {
             };
             targets.insert(authored, target);
             if source != target {
+                copies.push((source, target));
                 destination.redirect(
                     target,
                     self.node(source).and_then(Node::name_str),
@@ -827,14 +827,22 @@ impl App {
             }
         }
         let next = self
-            .selected_node()
-            .and_then(|id| targets.get(&scope.authored_stage_id(self.project(), id)))
-            .copied();
+            .pattern_viewport_context(Some(self.workspace().edit_tile()))
+            .0
+            .and_then(|shown| {
+                let copy = targets.get(&scope.authored_stage_id(self.project(), shown))?;
+                Some((shown, *copy))
+            });
         prefix.append(&mut edits);
         self.doc().inherit_material_drivers(&mut prefix)?;
         let out = self.commit_inner(prefix, label, gesture, None, rides)?;
-        if let Some(id) = next {
-            self.workspace_mut().focus_material_replacement(id);
+        if let Some(menu) = self.radial_mut() {
+            for (source, copy) in copies {
+                menu.follow_copy(source, copy);
+            }
+        }
+        if let Some((shown, copy)) = next {
+            self.workspace_mut().show_material_replacement(shown, copy);
         }
         Ok(out)
     }

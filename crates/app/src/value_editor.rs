@@ -5,6 +5,7 @@
 //! structural zone fields, Macro dials, Placement spans, and Song Properties (BPM, Key Root,
 //! Length) with live keystroke parse validation.
 use super::*;
+use crate::layout::TileId;
 use crate::param_ops::{parse_normalized, parse_percent};
 use crate::pointer::LensSource;
 use crate::verbs::ObjectVerb;
@@ -310,6 +311,8 @@ pub(crate) struct ValueInput {
     select_all: bool,
     live_preview: Option<String>,
     error: Option<String>,
+    /// The lens it was opened in, whose Edit scope the entry follows.
+    from: TileId,
 }
 
 impl App {
@@ -465,6 +468,7 @@ impl App {
             select_all,
             live_preview: None,
             error: None,
+            from: self.workspace().edit_tile(),
         };
         self.refresh_value_input_validation(&mut state);
 
@@ -1881,7 +1885,7 @@ impl App {
 
     fn commit_value_input(&mut self, input: &ValueInput) -> Result<Outcome> {
         let parsed = self.parse_value_input(&input.target, &input.text, true)?;
-        self.apply_parsed_value_op(parsed.op)
+        self.edit_from(Some(input.from), |app| app.apply_parsed_value_op(parsed.op))
     }
 
     fn apply_parsed_value_op(&mut self, op: ParsedValueOp) -> Result<Outcome> {
@@ -2245,11 +2249,7 @@ impl App {
         mode: Option<ValueMode>,
     ) -> Result<Outcome> {
         // PutNode replaces the whole curve. Read its scoped breakpoints before editing.
-        let scope = self
-            .layout()
-            .focused()
-            .filter(|deck| deck.kind == DeckKind::Pattern)
-            .and_then(|deck| deck.state.material.edit_scope.override_scope());
+        let scope = self.workspace().phrase_scope().override_scope();
         let (effective, _) = self.project().resolve_node_override(scope, node_id);
         let (edit, label) = plan_value_mode(self.project(), effective, mode)?;
         self.commit_material(vec![edit], label)

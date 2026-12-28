@@ -439,8 +439,9 @@ impl App {
             Draft::new_node_for_key(choice, self.doc().project())
         };
         if let Some(draft) = material {
+            let from = self.workspace().edit_tile();
             self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
-                draft, origin,
+                draft, origin, from,
             )));
         } else {
             let kind = match choice {

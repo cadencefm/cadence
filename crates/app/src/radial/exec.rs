@@ -118,6 +118,12 @@ impl App {
         entered
     }
 
+    /// Runs an item that names what it edits as if from the lens the menu was opened over.
+    fn edit_from_menu<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
+        let tile = self.radial().and_then(|menu| menu.pointed()?.tile);
+        self.edit_from(tile, edit)
+    }
+
     pub fn close_radial(&mut self) {
         self.overlays_mut().close_radial();
         self.feedback_mut().close_radial();
@@ -238,7 +244,7 @@ impl App {
                     self.set_status("Load a sample first before adjusting sample frame bounds");
                     return Ok(Outcome::default());
                 }
-                self.reset_param_default(address)
+                self.edit_from_menu(|app| app.reset_param_default(address))
             }
             RadialPetalKind::NoteSculpt { step, field, .. } => {
                 if self.enter_pointed_lens().is_none() {
@@ -383,7 +389,7 @@ impl App {
                     self.set_status("Load a sample first before adjusting sample frame bounds");
                     return Ok(Outcome::default());
                 }
-                self.reset_param_default(address)
+                self.edit_from_menu(|app| app.reset_param_default(address))
             }
             Some(RadialPetalKind::NoteSculpt { step, field, .. }) => {
                 if self.enter_pointed_lens().is_none() {
@@ -404,7 +410,7 @@ impl App {
                     self.set_status("Load a sample first before entering sample frame bounds");
                     return Ok(Outcome::default());
                 }
-                self.begin_param_value_input(address, String::new())
+                self.edit_from_menu(|app| app.begin_param_value_input(address, String::new()))
             }
             Some(RadialPetalKind::NoteSculpt {
                 node_id,
@@ -429,7 +435,7 @@ impl App {
                     self.set_status("Load a sample first before scrubbing sample frame bounds");
                     return Ok(Outcome::default());
                 }
-                self.nudge_param(address, dir, coarse, true)
+                self.edit_from_menu(|app| app.nudge_param(address, dir, coarse, true))
             }
             Some(RadialPetalKind::NoteSculpt {
                 node_id,
@@ -468,7 +474,9 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let key = self.pointer_drag_session().param_key(address);
-                self.set_param_normalized_with_key(address, norm, Some(key))
+                self.edit_from_menu(|app| {
+                    app.set_param_normalized_with_key(address, norm, Some(key))
+                })
             }
             RadialPetalKind::NoteSculpt {
                 node_id,
@@ -523,7 +531,7 @@ impl App {
                     self.set_status("Load a sample first before entering sample frame bounds");
                     return Ok(Outcome::default());
                 }
-                self.begin_param_value_input(address, String::new())
+                self.edit_from_menu(|app| app.begin_param_value_input(address, String::new()))
             }
             RadialPetalKind::NoteSculpt {
                 node_id,
@@ -540,11 +548,10 @@ impl App {
                 // or stack onto the radial cleanly!
                 match command {
                     RadialCommand::ResetParamDefault { address } => {
-                        self.reset_param_default(address)
+                        self.edit_from_menu(|app| app.reset_param_default(address))
                     }
-                    RadialCommand::ExactParamInput { address } => {
-                        self.begin_param_value_input(address, String::new())
-                    }
+                    RadialCommand::ExactParamInput { address } => self
+                        .edit_from_menu(|app| app.begin_param_value_input(address, String::new())),
                     other => {
                         if other.works_in_lens() && self.enter_pointed_lens().is_none() {
                             return Ok(Outcome::default());
@@ -556,7 +563,9 @@ impl App {
                                 self.reset_zoom_at(deck, Some(tile));
                                 Ok(Outcome::default())
                             }
-                            (other, _) => self.execute_radial_command(other),
+                            (other, tile) => {
+                                self.edit_from(tile, |app| app.execute_radial_command(other))
+                            }
                         }
                     }
                 }
@@ -650,11 +659,11 @@ impl App {
             }
 
             // ── Arrange Lane ──
-            RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
-                self.create_and_place_pattern_on_lane(lane_id, self.workspace().arrange().step)
+            RadialCommand::CreateAndPlacePatternOnLane { lane_id, step } => {
+                self.create_and_place_pattern_on_lane(lane_id, step)
             }
-            RadialCommand::PlaceExistingOnLane { lane_id } => {
-                self.open_place_existing_on_lane_picker(lane_id, self.workspace().arrange().step)
+            RadialCommand::PlaceExistingOnLane { lane_id, step } => {
+                self.open_place_existing_on_lane_picker(lane_id, step)
             }
             RadialCommand::AuditionLane { lane_id } => {
                 if let Ok(out) = self.lane_audition(lane_id) {
@@ -885,7 +894,8 @@ impl App {
                 rack_id,
                 zone_id,
                 module_id,
-            } => self.audition_active_sample_slice(rack_id, zone_id, module_id),
+                slice_index,
+            } => self.audition_sample_slice(rack_id, zone_id, module_id, slice_index),
             RadialCommand::SampleDetectTransients {
                 rack_id,
                 zone_id,

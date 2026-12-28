@@ -182,12 +182,7 @@ impl App {
                 )
             }
             EntityRef::Node(id) => {
-                if self.focused_deck_kind() == Some(DeckKind::Pattern) {
-                    self.workspace()
-                        .material_state()
-                        .edit_scope
-                        .ensure_stage_editable()?;
-                }
+                self.workspace().phrase_scope().ensure_stage_editable()?;
                 let node = project.node(id).context("Material node missing")?;
                 let uses = match project.pointer_counts().get(&id).copied().unwrap_or(0) {
                     1 => "1 use".into(),

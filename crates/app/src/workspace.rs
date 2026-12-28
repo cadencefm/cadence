@@ -95,6 +95,8 @@ pub(crate) struct Workspace {
     fallback_graph: GraphLensState,
     fallback_mixer: MixerUiState,
     fallback_control_cursor: usize,
+    /// The lens an edit is being made from while the player stays in another.
+    edit_from: Option<TileId>,
 }
 
 impl Workspace {
@@ -122,6 +124,7 @@ impl Workspace {
             fallback_graph: Default::default(),
             fallback_mixer: Default::default(),
             fallback_control_cursor: 0,
+            edit_from: None,
         }
     }
 
@@ -371,7 +374,8 @@ impl App {
                 ctx.entity = Some(EntityRef::Placement(at.placement));
                 ctx.step = Some(at.song_step);
             }
-            Some(HoveredEntity::ArrangeLane { lane_id }) => {
+            Some(HoveredEntity::ArrangeLane { lane_id, step }) => {
+                ctx.step = step;
                 ctx.lane = Some(lane_id);
                 ctx.entity = Some(EntityRef::Lane(lane_id));
             }
@@ -454,7 +458,14 @@ impl App {
                 let sections = self.effective_bank_sections();
                 ctx.entity = sections.get(index).copied().map(EntityRef::Section);
             }
-            _ => {}
+            // These are places and controls with no object for a verb to act on.
+            Some(
+                HoveredEntity::ControlRow { .. }
+                | HoveredEntity::BankPane(_)
+                | HoveredEntity::TakeBar { .. }
+                | HoveredEntity::DevicesRow { .. },
+            )
+            | None => {}
         }
         ctx
     }

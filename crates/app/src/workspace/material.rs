@@ -2,7 +2,7 @@
 use super::{DeckState, EditScope, Target, TileId, Workspace};
 use crate::layout::{Deck, MaterialEditScope, MaterialOccurrence, MaterialRackTab};
 use crate::selection::PatternSelection;
-use crate::{DeckKind, Id, NodeType, Project};
+use crate::{App, DeckKind, Id, NodeType, Project};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -211,7 +211,38 @@ impl DeckState {
     }
 }
 
+impl App {
+    /// Runs an edit as if from the lens in `tile`, while the player stays where they are.
+    /// `None` edits from the focused lens.
+    pub(crate) fn edit_from<R>(
+        &mut self,
+        tile: Option<TileId>,
+        edit: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let before = std::mem::replace(&mut self.workspace_mut().edit_from, tile);
+        let result = edit(self);
+        self.workspace_mut().edit_from = before;
+        result
+    }
+}
+
 impl Workspace {
+    /// The lens that edits are made from: the focused one, unless [`App::edit_from`] names another.
+    pub(crate) fn edit_tile(&self) -> TileId {
+        self.edit_from.unwrap_or_else(|| self.layout.focus())
+    }
+
+    /// The scope a phrase edit follows. A Material Rack edits in the scope it shows, and every
+    /// other lens edits the shared source.
+    pub(crate) fn phrase_scope(&self) -> MaterialEditScope {
+        self.layout
+            .deck(self.edit_tile())
+            .filter(|deck| deck.kind == DeckKind::Pattern)
+            .map_or_else(MaterialEditScope::default, |deck| {
+                deck.state.material.edit_scope
+            })
+    }
+
     fn material_deck_mut(&mut self, tile: TileId) -> Result<&mut Deck> {
         self.layout
             .deck_mut(tile)

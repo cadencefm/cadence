@@ -23,6 +23,9 @@ mod menus_in_place;
 #[path = "pointer_hit_dispatch/pointed_objects.rs"]
 mod pointed_objects;
 
+#[path = "pointer_hit_dispatch/menu_places.rs"]
+mod menu_places;
+
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{

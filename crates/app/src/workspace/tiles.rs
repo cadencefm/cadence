@@ -299,14 +299,18 @@ impl TileWorkspace {
         self.layout.rebind_materials(previous, current);
     }
 
-    pub(crate) fn focus_material_replacement(&mut self, id: Id) {
-        self.select_node(Some(id));
+    /// Keep showing a stage after an edit gave its scope a copy of its own.
+    pub(crate) fn show_material_replacement(&mut self, shown: Id, copy: Id) {
+        if self.subject.node() == Some(shown) {
+            self.select_node(Some(copy));
+        }
+        let tile = self.edit_tile();
         if let Some(deck) = self
             .layout
-            .focused_mut()
+            .deck_mut(tile)
             .filter(|d| d.kind == DeckKind::Pattern)
         {
-            deck.target = Target::Node(id);
+            deck.target = Target::Node(copy);
         }
     }
 }

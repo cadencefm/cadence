@@ -689,7 +689,14 @@ impl App {
                 placement_id,
                 start_step,
             } => self.build_arrange_placement_ring(lane_id, placement_id, start_step),
-            RadialTarget::ArrangeLane { lane_id } => self.build_arrange_lane_ring(lane_id),
+            RadialTarget::ArrangeLane { lane_id } => {
+                let step = match pointed.and_then(|at| at.entity.as_ref()) {
+                    Some(&HoveredEntity::ArrangeLane { step, .. }) => step,
+                    _ => None,
+                };
+                let step = step.unwrap_or_else(|| self.workspace().arrange().step);
+                self.build_arrange_lane_ring(lane_id, step)
+            }
             RadialTarget::ArrangeSection { instance_id } => {
                 self.build_arrange_section_ring(instance_id)
             }
@@ -1187,7 +1194,7 @@ impl App {
         )
     }
 
-    fn build_arrange_lane_ring(&self, lane_id: Id) -> RadialRing {
+    fn build_arrange_lane_ring(&self, lane_id: Id, step: u32) -> RadialRing {
         let lane = self.lane(lane_id);
         let lane_name = lane.map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
         let rack_id = lane.map(|l| l.rack);
@@ -1258,14 +1265,14 @@ impl App {
         petals.push(RadialPetal::action(
             'c',
             "New Pattern Here",
-            RadialCommand::CreateAndPlacePatternOnLane { lane_id },
+            RadialCommand::CreateAndPlacePatternOnLane { lane_id, step },
             Some("NEW".into()),
             false,
         ));
         petals.push(RadialPetal::action(
             'd',
             "Place Existing…",
-            RadialCommand::PlaceExistingOnLane { lane_id },
+            RadialCommand::PlaceExistingOnLane { lane_id, step },
             Some("PICK".into()),
             false,
         ));
@@ -3348,6 +3355,7 @@ impl App {
                         rack_id,
                         zone_id,
                         module_id,
+                        slice_index,
                     },
                     None,
                     false,

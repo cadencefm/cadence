@@ -168,7 +168,7 @@ impl App {
                     self.select_arrange_placement(lane_id, placement_id, start_step);
                 }
             }
-            HoveredEntity::ArrangeLane { lane_id } => {
+            HoveredEntity::ArrangeLane { lane_id, .. } => {
                 if !self.has_arrange_multi_selection() && self.selected_lane() != Some(lane_id) {
                     self.set_arrange_cursor(Some(lane_id), self.workspace().arrange().step);
                     self.workspace_mut()
@@ -198,12 +198,18 @@ impl App {
                 voice,
                 ..
             } => {
-                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                if self.selected_node() != Some(node_id) {
+                    return None;
+                }
+                if !self.has_pattern_multi_selection() {
                     self.focus_material_voice(step, voice);
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
-                if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                if self.selected_node() != Some(node_id) {
+                    return None;
+                }
+                if !self.has_pattern_multi_selection() {
                     self.set_cursor(step);
                 }
             }
@@ -1224,7 +1230,10 @@ mod tests {
             cursor_pos: [0.0, 0.0],
             tile: app.layout().find_kind(DeckKind::Arrange),
             deck: Some(DeckKind::Arrange),
-            entity: Some(HoveredEntity::ArrangeLane { lane_id }),
+            entity: Some(HoveredEntity::ArrangeLane {
+                lane_id,
+                step: None,
+            }),
             param: None,
             radial_target: None,
         }));

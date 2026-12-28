@@ -32,8 +32,10 @@ pub enum HoveredEntity {
         placement_id: Id,
         start_step: u32,
     },
+    /// `step` is where the pointer is along an empty part of the lane. A lane's name has none.
     ArrangeLane {
         lane_id: Id,
+        step: Option<u32>,
     },
     ArrangeSection {
         instance_id: Id,
@@ -45,7 +47,6 @@ pub enum HoveredEntity {
         node_id: Id,
         step: usize,
         voice: usize,
-        midi: u8,
     },
     PatternStep {
         node_id: Id,

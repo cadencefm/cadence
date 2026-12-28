@@ -642,16 +642,30 @@ impl App {
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
+        let slice = self.active_sample_marker(inst, zone, module);
+        self.audition_sample_slice(inst, zone, module, slice)
+    }
+
+    /// Plays one slice, or everything between the sample's start and end for `None`.
+    pub(crate) fn audition_sample_slice(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+        slice: Option<usize>,
+    ) -> Result<Outcome> {
         let smp = self
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?;
         let sample = self
             .loaded_sample_for(inst, zone, module)
             .with_context(|| self.sample_required())?;
-        let (a_start, a_end, label) = if let Some((idx, marker)) = active_slice_at_cursor(
-            smp.visible_markers(sample.frames),
-            self.workspace().sample().cursor_frame(),
-        ) {
+        let slice = slice.and_then(|index| {
+            smp.visible_markers(sample.frames)
+                .enumerate()
+                .find(|(_, marker)| marker.index == index)
+        });
+        let (a_start, a_end, label) = if let Some((idx, marker)) = slice {
             let name = marker
                 .label
                 .map(str::to_string)
