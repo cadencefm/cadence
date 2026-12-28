@@ -6,6 +6,7 @@
 //! take in progress, so it goes through a transition in [`song`].
 use super::*;
 
+pub(crate) mod document;
 mod song;
 
 /// Public session facade. Each field owns its transitions behind a module boundary.
@@ -22,8 +23,8 @@ pub struct App {
     assets: AssetCatalogs,
 }
 
-/// Every owner at once, for changing one while reading another. The song is read-only
-/// here too.
+/// The owners that are changed together, for changing one while reading another. The
+/// song is read-only here too.
 pub(crate) struct Owners<'a> {
     pub(crate) doc: &'a Document,
     pub(crate) io: &'a Arc<dyn HostIo>,

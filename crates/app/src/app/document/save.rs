@@ -5,7 +5,7 @@ use cadence_core::assets::SampleRelocation;
 use cadence_core::rack::ModuleSampleKey;
 
 impl Document {
-    pub(crate) fn record_saved_at(
+    pub(in crate::app) fn record_saved_at(
         &mut self,
         project: Project,
         base: PathBuf,

@@ -22,7 +22,7 @@ pub fn load_project_with_io(io: &dyn HostIo, path: &Path) -> Result<Project> {
     load_document_with_io(io, path).map(|(project, _)| project)
 }
 
-pub(super) fn atomic_save_with_io(
+pub(crate) fn atomic_save_with_io(
     io: &dyn HostIo,
     project: &Project,
     flags: &LiveFlags,
@@ -32,7 +32,7 @@ pub(super) fn atomic_save_with_io(
     io.save_document(path, project, flags)
 }
 
-pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<PathBuf> {
+pub(crate) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -51,13 +51,13 @@ use crate::workspace::Selection;
 /// A suggested filename locates project assets without granting Quick Save
 /// permission to replace an existing file.
 #[derive(Clone)]
-pub(super) enum DocumentPath {
+pub(crate) enum DocumentPath {
     Native(PathBuf),
     Suggested(PathBuf),
 }
 
 impl DocumentPath {
-    pub(super) fn path(&self) -> &PathBuf {
+    pub(crate) fn path(&self) -> &PathBuf {
         match self {
             Self::Native(path) | Self::Suggested(path) => path,
         }
@@ -66,14 +66,14 @@ impl DocumentPath {
 
 /// Which way to move through undo history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HistoryStep {
+pub(crate) enum HistoryStep {
     Undo,
     Redo,
 }
 
 /// Key identifying consecutive held nudges or continuous gestures that coalesce into a single undo entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CoalesceKey {
+pub(crate) enum CoalesceKey {
     Param(ParamRef),
     Zone {
         rack: Id,
@@ -165,12 +165,12 @@ pub struct Document {
 
 /// A proposed edit may need additional identities as it discovers splits or forks.
 /// Only installing the completed project advances the document's high-water mark.
-pub(super) struct TransactionIds {
+pub(crate) struct TransactionIds {
     high_water: Id,
 }
 
 impl TransactionIds {
-    pub(super) fn allocate(&mut self) -> Result<Id> {
+    pub(crate) fn allocate(&mut self) -> Result<Id> {
         self.high_water = self
             .high_water
             .checked_add(1)
@@ -179,13 +179,13 @@ impl TransactionIds {
     }
 }
 
-pub(super) struct PreparedFlags {
+pub(crate) struct PreparedFlags {
     flags: LiveFlags,
     compiled: ScoreWindow,
 }
 
 impl PreparedFlags {
-    pub(super) fn flags(&self) -> &LiveFlags {
+    pub(crate) fn flags(&self) -> &LiveFlags {
         &self.flags
     }
 }
@@ -204,7 +204,7 @@ impl PreparedEdit {
 }
 
 impl Document {
-    pub(super) fn new(
+    pub(crate) fn new(
         project: Project,
         mut flags: LiveFlags,
         save_path: DocumentPath,
@@ -228,7 +228,7 @@ impl Document {
             history: History::default(),
         })
     }
-    pub(super) fn set_filter_grooves_bank(
+    pub(crate) fn set_filter_grooves_bank(
         &mut self,
         bank: Arc<[cadence_core::filter_patterns::CompiledFilterPattern]>,
     ) {
@@ -265,16 +265,16 @@ impl Document {
     pub fn dirty(&self) -> bool {
         self.dirty_for(&self.project)
     }
-    pub(super) fn dirty_for(&self, project: &Project) -> bool {
+    pub(crate) fn dirty_for(&self, project: &Project) -> bool {
         *project != self.saved || self.flags != self.saved_flags
     }
-    pub(super) fn identity(&self) -> u64 {
+    pub(crate) fn identity(&self) -> u64 {
         self.identity
     }
     /// Scope-local copies keep the controls that shaped their input. Rebind
     /// the authored links in the same transaction so undo and replay see no
     /// intermediate, undriven version of the node.
-    pub(super) fn inherit_material_drivers(&self, edits: &mut Vec<Edit>) -> Result<()> {
+    pub(crate) fn inherit_material_drivers(&self, edits: &mut Vec<Edit>) -> Result<()> {
         let mut copies = HashMap::new();
         let mut high = self.high_water;
         for edit in edits.iter() {
@@ -360,13 +360,13 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn transaction_ids(&self) -> TransactionIds {
+    pub(crate) fn transaction_ids(&self) -> TransactionIds {
         TransactionIds {
             high_water: self.high_water,
         }
     }
 
-    pub(super) fn fresh_ids(&self, count: usize) -> Result<Vec<Id>> {
+    pub(crate) fn fresh_ids(&self, count: usize) -> Result<Vec<Id>> {
         let mut ids = self.transaction_ids();
         (0..count).map(|_| ids.allocate()).collect()
     }
@@ -390,7 +390,7 @@ impl Document {
         self.score_from(&self.project, &self.flags, &self.compiled, next, flags)
     }
 
-    pub(crate) fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
+    pub(super) fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
         let next = self.project.edited(edits)?;
         let compiled = self.score_for(&next, &self.flags)?;
         Ok(PreparedEdit {
@@ -400,7 +400,7 @@ impl Document {
         })
     }
     /// Update live mute/solo flags without creating an undo entry or advancing revision.
-    pub(super) fn prepare_flags(&self, flags: LiveFlags) -> Result<Option<PreparedFlags>> {
+    pub(crate) fn prepare_flags(&self, flags: LiveFlags) -> Result<Option<PreparedFlags>> {
         self.project.validate_flags(&flags)?;
         if flags == self.flags {
             return Ok(None);
@@ -409,14 +409,14 @@ impl Document {
         Ok(Some(PreparedFlags { flags, compiled }))
     }
 
-    pub(super) fn install_flags(&mut self, prepared: PreparedFlags) {
+    pub(crate) fn install_flags(&mut self, prepared: PreparedFlags) {
         self.flags = prepared.flags;
         self.compiled = prepared.compiled;
     }
 
     /// A kept performance spans navigation gestures but ends at the next
     /// authored revision. Only the live passage owner can issue an extension.
-    pub(crate) fn prepare_extension(
+    pub(super) fn prepare_extension(
         &self,
         extension: crate::overrides::KeepExtension,
     ) -> Result<(PreparedEdit, Vec<Edit>, crate::overrides::GrowingKeeps)> {
@@ -430,13 +430,13 @@ impl Document {
 
     /// A batch may remove a destination and put an identical one back.
     /// End the lifetime without creating an empty undo step.
-    pub(crate) fn accept_unchanged(&mut self, prepared: PreparedEdit) {
+    pub(super) fn accept_unchanged(&mut self, prepared: PreparedEdit) {
         if !prepared.retired.is_empty() {
             self.identities.observe(&self.project, &prepared.retired);
         }
     }
 
-    pub(crate) fn install(&mut self, prepared: PreparedEdit) {
+    pub(super) fn install(&mut self, prepared: PreparedEdit) {
         self.revision += 1;
         self.high_water = self.high_water.max(prepared.project.max_id());
         self.identities
@@ -447,7 +447,7 @@ impl Document {
         self.compiled = prepared.compiled;
     }
 
-    pub(crate) fn record_edit(
+    pub(super) fn record_edit(
         &mut self,
         prepared: PreparedEdit,
         selection: Selection,
@@ -457,7 +457,7 @@ impl Document {
         self.install(prepared);
     }
 
-    pub(super) fn break_coalesce(&mut self) {
+    pub(crate) fn break_coalesce(&mut self) {
         self.history.break_coalesce();
     }
 
@@ -467,7 +467,7 @@ impl Document {
     /// Always clones `base` (never a previously previewed project) so scrolling past a preset with
     /// fewer zones (such as `Blank Kit`) never cascades zone-pruning into subsequent
     /// previews or leaks into the real document. Leaves history and the saved baseline intact.
-    pub(super) fn preview_rack_voice_from(
+    pub(crate) fn preview_rack_voice_from(
         &mut self,
         base: &Project,
         base_flags: &LiveFlags,
@@ -485,7 +485,7 @@ impl Document {
     /// Temporarily switch a `Filter` effect's active groove starting from an untouched `base`
     /// project snapshot for non-destructive live Groove Browser auditioning.
     /// Leaves history and the saved baseline intact.
-    pub(super) fn preview_filter_groove_from(
+    pub(crate) fn preview_filter_groove_from(
         &mut self,
         base: &Project,
         base_flags: &LiveFlags,
@@ -516,7 +516,7 @@ impl Document {
     /// Restore the exact pre-preview `Project` verbatim (reusing `base_compiled` when live
     /// mute/solo flags are unchanged, or recompiling under current flags otherwise) without
     /// changing history or the saved baseline.
-    pub(super) fn restore_preview_snapshot(
+    pub(crate) fn restore_preview_snapshot(
         &mut self,
         project: Project,
         base_flags: &LiveFlags,
@@ -533,18 +533,18 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn peek_step(&self, step: HistoryStep) -> Option<&Project> {
+    pub(crate) fn peek_step(&self, step: HistoryStep) -> Option<&Project> {
         self.history.peek(step)
     }
 
-    pub(crate) fn prepare_history(&self, project: &Project) -> Result<PreparedFlags> {
+    pub(super) fn prepare_history(&self, project: &Project) -> Result<PreparedFlags> {
         let mut flags = self.flags.clone();
         project.prune_flags(&mut flags);
         let compiled = self.score_for(project, &flags)?;
         Ok(PreparedFlags { flags, compiled })
     }
 
-    pub(crate) fn apply_step(
+    pub(super) fn apply_step(
         &mut self,
         step: HistoryStep,
         current_selection: Selection,
@@ -561,7 +561,7 @@ impl Document {
         Ok(selection)
     }
 
-    pub(crate) fn prepare_snapshot(
+    pub(super) fn prepare_snapshot(
         &self,
         project: &Project,
         mut flags: LiveFlags,
@@ -572,7 +572,7 @@ impl Document {
         Ok(PreparedFlags { flags, compiled })
     }
 
-    pub(crate) fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
+    pub(super) fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
         self.history.record(&self.project, None, None);
         self.flags = prepared.flags;
         self.install(PreparedEdit {
@@ -583,7 +583,7 @@ impl Document {
     }
 
     /// Only monotonic session counters carry over to a different document.
-    pub(crate) fn replacement(
+    pub(super) fn replacement(
         &self,
         project: Project,
         flags: LiveFlags,
@@ -602,7 +602,7 @@ impl Document {
 }
 
 /// Computes a portable relative path (`./...` or `../...`) from `from_dir` to `to_file`.
-pub(super) fn relative_path(from_dir: &Path, to_file: &Path) -> Option<String> {
+pub(crate) fn relative_path(from_dir: &Path, to_file: &Path) -> Option<String> {
     use std::path::Component;
     let from_comps: Vec<_> = from_dir.components().collect();
     let to_comps: Vec<_> = to_file.components().collect();
@@ -645,7 +645,7 @@ struct FromHereRewrite {
 /// Fingerprint of every sample-backed Voice Rack, zone, & Sampler module locator so we only
 /// re-run `sync_loaded_samples()` / publish a new `SampleBank` when sample
 /// paths or Sampler modules actually change.
-pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool {
+pub(crate) fn sample_bindings_changed(before: &Project, after: &Project) -> bool {
     type SampleBindingSig<'a> = (Id, &'a str, u16, &'a str, u16, Option<&'a str>);
     fn sig(project: &Project) -> Vec<SampleBindingSig<'_>> {
         let mut out = Vec::new();
@@ -839,11 +839,11 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+    pub(crate) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
         self.commit_with_rides(edits, label, Vec::new())
     }
 
-    pub(super) fn commit_with_rides(
+    pub(crate) fn commit_with_rides(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1195,7 +1195,7 @@ impl App {
             status: format!(" · forked from bar {bar_num}"),
         }))
     }
-    pub(super) fn commit_param(
+    pub(crate) fn commit_param(
         &mut self,
         address: ParamRef,
         value: f32,
@@ -1279,7 +1279,7 @@ impl App {
         Ok((vec![Edit::SetParam { address, value }], default_label))
     }
 
-    pub(super) fn commit_param_with_key(
+    pub(crate) fn commit_param_with_key(
         &mut self,
         address: ParamRef,
         value: f32,
@@ -1330,7 +1330,7 @@ impl App {
         }
         Ok(out)
     }
-    pub(super) fn commit_coalesced(
+    pub(crate) fn commit_coalesced(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1339,7 +1339,7 @@ impl App {
     ) -> Result<Outcome> {
         self.commit_material_gesture(edits, label, Some((key, coalesce)), Vec::new())
     }
-    pub(super) fn commit_control_pair(
+    pub(crate) fn commit_control_pair(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1360,7 +1360,7 @@ impl App {
 
     /// A written CC point and the handoff from its live ride share a window
     /// and one recording boundary, including when the point is unchanged.
-    pub(super) fn commit_midi_point(
+    pub(crate) fn commit_midi_point(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -1384,7 +1384,7 @@ impl App {
     }
 
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
-    pub(super) fn finish_active_take(&mut self) -> Result<()> {
+    pub(crate) fn finish_active_take(&mut self) -> Result<()> {
         let owners = self.owners();
         owners.session.finish_take(owners.io)
     }

@@ -50,7 +50,7 @@ pub(crate) mod commands;
 mod confirm;
 mod controls;
 mod devices;
-mod document;
+pub(crate) use app::document;
 pub mod drafts;
 mod editing;
 mod feedback;

@@ -1,8 +1,9 @@
 //! Every change to the song.
 //!
 //! An edit, an undo, a preview and a scheduled launch each have to agree with undo
-//! history, playback and the take in progress. This module is the only one that can reach
-//! the document mutably, so that agreement is kept here and nowhere else.
+//! history, playback and the take in progress. This module keeps them in step. It lends
+//! the document to playback for mute and solo, and to a preview for a sound being tried
+//! out. Installing an edit or recording a save stays private to [`crate::app`].
 use super::*;
 use crate::document::{sample_bindings_changed, CoalesceKey};
 use crate::live_session::{LiveBatch, PreparedPlayback, Ride};
@@ -12,7 +13,10 @@ use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::timeline::Segment;
 
 impl App {
-    pub(crate) fn commit_inner(
+    /// Install edits exactly as given. [`App::commit`] and [`App::commit_material`] decide
+    /// first whether an edit belongs to one visit or continues from here, so callers outside
+    /// this module start there.
+    pub(super) fn commit_inner(
         &mut self,
         edits: Vec<Edit>,
         label: String,
@@ -240,7 +244,7 @@ impl App {
     }
 
     /// Point the song, and the take in progress, at the files a save has just written.
-    pub(crate) fn record_save(
+    pub(super) fn record_save(
         &mut self,
         saved: Project,
         folder: PathBuf,
