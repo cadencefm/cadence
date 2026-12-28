@@ -137,39 +137,13 @@ impl App {
         }
     }
 
-    /// True when the petal at `index` on the active ring is an automatable `Sculpt` parameter
-    /// that can open a `BIND ·` (`Macro / MIDI / Curve`) sub-ring.
-    pub fn radial_petal_is_bindable_sculpt(&self, index: usize) -> bool {
-        let Some(ring) = self.radial().and_then(RadialMenuState::active_ring) else {
-            return false;
-        };
-        if ring.title.starts_with("BIND · ") {
-            return false;
-        }
-        matches!(
-            ring.petals.get(index).map(|p| &p.kind),
-            Some(RadialPetalKind::Sculpt { .. })
-        )
-    }
-
     pub(crate) fn radial_open_petal_bind(&mut self, index: usize) -> Result<Outcome> {
-        let target_bind = self
+        let target = self
             .radial()
             .and_then(RadialMenuState::active_ring)
-            .filter(|r| !r.title.starts_with("BIND · "))
-            .and_then(|r| r.petals.get(index))
-            .and_then(|p| match &p.kind {
-                RadialPetalKind::Sculpt {
-                    address,
-                    label_override,
-                    ..
-                } => Some((
-                    *address,
-                    label_override.clone().unwrap_or_else(|| p.label.clone()),
-                )),
-                _ => None,
-            });
-        if let Some((address, label)) = target_bind {
+            .and_then(|ring| ring.petals.get(index)?.bind_target())
+            .map(|(address, label)| (address, label.to_string()));
+        if let Some((address, label)) = target {
             if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
                 ring.cursor = index;
                 ring.hover_active = true;
@@ -273,7 +247,7 @@ impl App {
                         .and_then(|r| r.petals.get(idx))
                         .is_some_and(|p| p.is_sculpt());
                     if is_sculpt {
-                        if was_focused && self.radial_petal_is_bindable_sculpt(idx) {
+                        if was_focused {
                             return self.radial_open_petal_bind(idx);
                         }
                         return Ok(Outcome::default());

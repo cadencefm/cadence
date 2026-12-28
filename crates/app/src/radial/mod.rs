@@ -735,6 +735,9 @@ pub enum RadialPetalKind {
         address: ParamRef,
         label_override: Option<String>,
         disabled: bool,
+        /// Whether the dial opens a menu of its Macro, MIDI and curve links. The dial inside
+        /// that menu does not.
+        bindable: bool,
     },
     NoteSculpt {
         node_id: Id,
@@ -802,7 +805,29 @@ impl RadialPetal {
                 address,
                 label_override,
                 disabled,
+                bindable: true,
             },
+        }
+    }
+
+    /// This dial inside its own link menu, where it opens no further one.
+    fn in_link_menu(mut self) -> Self {
+        if let RadialPetalKind::Sculpt { bindable, .. } = &mut self.kind {
+            *bindable = false;
+        }
+        self
+    }
+
+    /// The parameter and name this dial's link menu is about, if the dial opens one.
+    pub(crate) fn bind_target(&self) -> Option<(ParamRef, &str)> {
+        match &self.kind {
+            RadialPetalKind::Sculpt {
+                address,
+                label_override,
+                bindable: true,
+                ..
+            } => Some((*address, label_override.as_deref().unwrap_or(&self.label))),
+            _ => None,
         }
     }
 

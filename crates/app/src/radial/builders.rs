@@ -513,7 +513,8 @@ impl App {
             address,
             Some(param_label.into()),
             disabled,
-        )];
+        )
+        .in_link_menu()];
 
         if address.is_automatable() {
             if cadence_core::macros::MacroBinding::accepts(address) {
