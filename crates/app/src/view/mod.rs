@@ -710,9 +710,7 @@ impl App {
             .enumerate()
             .take(9)
             .map(|(i, entry)| {
-                let name = self
-                    .node(entry.node)
-                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
+                let name = self.project().node_name(entry.node);
                 let is_ov = active_ov == Some(entry.node);
                 let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
                 (i + 1, name, is_active, is_ov)

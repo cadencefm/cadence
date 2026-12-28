@@ -105,12 +105,7 @@ impl Draft {
         }
         DraftView {
             title: if let Some((_, input, reader)) = &self.wrap {
-                format!(
-                    "ADD TRANSFORM · {reader} ← {}",
-                    project
-                        .node(*input)
-                        .map_or_else(|| "?".to_string(), |n| n.display_name())
-                )
+                format!("ADD TRANSFORM · {reader} ← {}", project.node_name(*input))
             } else if self.target.is_some() {
                 if self.derived {
                     "EDIT DERIVATION"
@@ -216,14 +211,10 @@ impl Draft {
             return text.into();
         }
         match field {
-            DraftField::GateSource => self.links.gate_source.map_or_else(
-                || "None (keep source)".into(),
-                |id| {
-                    project
-                        .node(id)
-                        .map_or_else(|| format!("Missing #{id}"), |n| n.display_name())
-                },
-            ),
+            DraftField::GateSource => self
+                .links
+                .gate_source
+                .map_or_else(|| "None (keep source)".into(), |id| project.node_name(id)),
             DraftField::ExtraNodes => {
                 if self.links.extra_nodes.is_empty() {
                     "None (2 nodes)".into()
@@ -231,11 +222,7 @@ impl Draft {
                     self.links
                         .extra_nodes
                         .iter()
-                        .map(|&id| {
-                            project
-                                .node(id)
-                                .map_or_else(|| format!("#{id}"), |n| n.display_name())
-                        })
+                        .map(|&id| project.node_name(id))
                         .collect::<Vec<_>>()
                         .join(", ")
                 }
@@ -246,9 +233,7 @@ impl Draft {
                     if id == INLINE_SIDE_PLACEHOLDER_ID {
                         "+ New inline curve".into()
                     } else {
-                        project
-                            .node(id)
-                            .map_or_else(|| format!("Missing #{id}"), |n| n.display_name())
+                        project.node_name(id)
                     }
                 },
             ),

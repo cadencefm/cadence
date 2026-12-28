@@ -419,8 +419,7 @@ impl App {
     pub fn value_input_view(&self) -> Option<ValueInputView> {
         let input = self.overlays().value_input()?;
         let title = if let ValueInputTarget::NodeValue { node, .. } = &input.target {
-            self.node(*node)
-                .map_or_else(|| "Missing source".into(), |n| n.display_name())
+            self.project().node_name(*node)
         } else {
             input.prompt.title.clone()
         };
@@ -481,9 +480,7 @@ impl App {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
         self.suspend_follow();
-        let title = self
-            .node(value.node)
-            .map_or_else(|| "Missing source".into(), |n| n.display_name());
+        let title = self.project().node_name(value.node);
         let units_hint = if value.unit == ValueUnit::Degrees {
             "DEGREES · integer offset (e.g. -2, +4)".into()
         } else {

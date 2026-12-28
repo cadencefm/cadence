@@ -1405,9 +1405,7 @@ impl App {
         let output_node_id = material
             .with_scope(edit_scope)
             .output_for(project, focused_id);
-        let output_name = self
-            .node(output_node_id)
-            .map_or_else(|| "Material".into(), |n| n.display_name());
+        let output_name = self.project().node_name(output_node_id);
 
         let (key_root, key_scale) = key_for_step(cursor);
         let query_step = material.occurrence.map_or_else(

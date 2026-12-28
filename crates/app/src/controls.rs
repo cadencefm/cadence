@@ -433,10 +433,7 @@ impl App {
             );
             if is_filter && p.param == EffectParam::EnvPattern {
                 let src_display = match custom_node_id {
-                    Some(nid) => self.node(nid).map_or_else(
-                        || format!("Node #{nid}"),
-                        |node| format!("Node: {}", node.display_name()),
-                    ),
+                    Some(nid) => format!("Node: {}", self.project().node_name(nid)),
                     None => "Groove Bank".into(),
                 };
                 result.push(text(
@@ -498,8 +495,7 @@ impl App {
             result.push(text(
                 "LINKS",
                 &format!("Mod · {} · {param_label}", modulation.name),
-                self.node(modulation.node)
-                    .map_or_else(|| "Missing".into(), Node::display_name),
+                self.project().node_name(modulation.node),
                 ControlTarget::ModulationLink {
                     id: modulation.id,
                     node: modulation.node,
@@ -868,8 +864,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(stage.curve_id)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(stage.curve_id),
                                 ControlTarget::ControlStage {
                                     stage: stage.stage_id,
                                     curve: stage.curve_id,
@@ -1031,8 +1026,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(m.node)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(m.node),
                                 ControlTarget::ModulationLink {
                                     id: m.id,
                                     node: m.node,

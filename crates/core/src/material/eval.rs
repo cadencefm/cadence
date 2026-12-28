@@ -1141,18 +1141,14 @@ impl Project {
                 .instance(id)
                 .and_then(|inst| self.section(inst.section).map(|s| s.name.clone()))
                 .unwrap_or_else(|| format!("Instance #{id}")),
-            EntityRef::Node(id) => self
-                .node(id)
-                .map_or_else(|| format!("Node #{id}"), Node::display_name),
+            EntityRef::Node(id) => self.node_name(id),
             EntityRef::Lane(id) => self
                 .lane(id)
                 .map_or_else(|| format!("Lane #{id}"), |l| l.name.clone()),
             EntityRef::Placement(id) => self.any_placement(id).map_or_else(
                 || format!("Placement #{id}"),
                 |(_, pl)| {
-                    let nname = self
-                        .node(pl.node)
-                        .map_or_else(|| format!("Node #{}", pl.node), Node::display_name);
+                    let nname = self.node_name(pl.node);
                     format!("{nname} #{id}")
                 },
             ),

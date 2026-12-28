@@ -1061,9 +1061,7 @@ impl App {
 
     pub(crate) fn open_material_uses_picker(&mut self, node_id: Id) -> Result<Outcome> {
         let project = self.doc().project();
-        let node_name = project
-            .node(node_id)
-            .map_or_else(|| "Material".into(), Node::display_name);
+        let node_name = project.node_name(node_id);
         let mut targets: Vec<(Id, Id, u32)> = Vec::new();
         let mut items: Vec<(Id, String, String)> = Vec::new();
         let bar_map = project.bar_map();
@@ -1074,9 +1072,7 @@ impl App {
             };
             let Some(pl) = block.as_play() else { continue };
             let lane_name = project.lane(at.lane).map_or("Lane", |l| l.name.as_str());
-            let name = project
-                .node(pl.node)
-                .map_or_else(|| "Material".into(), Node::display_name);
+            let name = project.node_name(pl.node);
             let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(at.song_step));
             let section = block
                 .home
@@ -2886,11 +2882,7 @@ impl App {
                     .node(target_node)
                     .cloned()
                     .context("Stage node missing")?;
-                let new_name = self
-                    .doc()
-                    .project()
-                    .node(chosen)
-                    .map_or_else(|| "Node".into(), Node::display_name);
+                let new_name = self.doc().project().node_name(chosen);
                 let cadence_core::material::NodeBody::Apply { ref mut side, .. } = node.body else {
                     bail!("Selected stage no longer has a side input");
                 };

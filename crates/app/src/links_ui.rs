@@ -787,9 +787,7 @@ impl App {
             .iter()
             .filter(|m| m.target == addr)
             .map(|m| {
-                let nname = project
-                    .node(m.node)
-                    .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+                let nname = project.node_name(m.node);
                 (m.id, m.name.clone(), m.node, nname)
             })
             .collect();
@@ -871,9 +869,7 @@ impl App {
         let mut has_direct_mod = false;
         for m in project.modulations.iter().filter(|m| m.target == address) {
             has_direct_mod = true;
-            let nname = project
-                .node(m.node)
-                .map_or_else(|| format!("Node #{}", m.node), Node::display_name);
+            let nname = project.node_name(m.node);
             entries.push((
                 LinkMenuAction::JumpToNode(m.node),
                 format!("Jump to Mod node: {nname}"),

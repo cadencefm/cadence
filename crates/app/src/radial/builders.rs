@@ -3435,9 +3435,7 @@ impl App {
             open_target = target.map(GraphTarget::from);
             match target {
                 Some(CompositionTarget::Node(id)) => {
-                    let name = self
-                        .node(id)
-                        .map_or_else(|| format!("Node {id}"), Node::display_name);
+                    let name = self.project().node_name(id);
                     let kind = self.node(id).map_or("Material", |n| n.body.label());
                     if let Some(NodeBody::Apply { op, bypassed, .. }) =
                         self.node(id).map(|n| &n.body)
@@ -3980,9 +3978,7 @@ impl App {
     }
 
     fn build_branch_pattern_ring(&self, tile: Option<TileId>, node_id: Id) -> RadialRing {
-        let name = self
-            .node(node_id)
-            .map_or_else(|| "Pattern".into(), Node::display_name);
+        let name = self.project().node_name(node_id);
         RadialRing::new(
             format!("+ BRANCH FROM {name}"),
             Some("Non-destructive child · parent stays linked".into()),

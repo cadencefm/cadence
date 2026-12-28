@@ -97,12 +97,7 @@ impl Boundary {
             Self::Beat => "beat".into(),
             Self::Bar => "bar".into(),
             Self::Bars { count } => format!("{count} bars"),
-            Self::Cycle { node } => format!(
-                "cycle {}",
-                project
-                    .node(node)
-                    .map_or_else(|| "?".to_string(), |n| n.display_name())
-            ),
+            Self::Cycle { node } => format!("cycle {}", project.node_name(node)),
         }
     }
 

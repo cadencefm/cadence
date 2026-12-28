@@ -548,9 +548,7 @@ impl App {
             if in_song {
                 new_growing.push(keep);
             }
-            let node_name = self
-                .node(entry.node)
-                .map_or_else(|| "the node".into(), |n| n.display_name());
+            let node_name = self.project().node_name(entry.node);
             let start_bar = (bar_map.bar_at_step(u64::from(start)).bar + 1) as u32;
             let end_bar = bar_map.bars_covering(u64::from(end)) as u32;
             summary.push((node_name, lane_name, start_bar, end_bar));

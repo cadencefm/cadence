@@ -60,9 +60,7 @@ impl App {
                 ..
             }) = self.bank_slot()
             {
-                let node_name = self
-                    .node(entry.node)
-                    .map_or_else(|| "Node".to_string(), Node::display_name);
+                let node_name = self.project().node_name(entry.node);
                 let lane = self.lane(lane)?;
                 return Some((
                     MidiTarget::LaunchLaneSlot {

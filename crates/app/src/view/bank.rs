@@ -301,8 +301,7 @@ impl App {
                         slot_num: n + 1,
                         node_id: slot.node,
                         node_name: self
-                            .node(slot.node)
-                            .map_or_else(|| "?".into(), Node::display_name),
+                            .project().node_name(slot.node),
                         phase: slot.phase,
                         offset_steps: slot.offset_steps,
                         status,

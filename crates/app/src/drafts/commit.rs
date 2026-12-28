@@ -601,9 +601,7 @@ impl App {
                     self.restore_navigation(origin);
                 }
                 let out = self.add_launchable(*lane, *entry)?;
-                let node_name = self
-                    .node(entry.node)
-                    .map_or_else(|| format!("Node #{}", entry.node), Node::display_name);
+                let node_name = self.project().node_name(entry.node);
                 let lane_name = self
                     .lane(*lane)
                     .map_or("Lane", |l| l.name.as_str())

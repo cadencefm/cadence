@@ -627,11 +627,7 @@ impl App {
                     )
                 }
             }
-            Some(nid) => format!(
-                "Env Source → Node: {}",
-                self.node(nid)
-                    .map_or_else(|| "?".to_string(), |n| n.display_name())
-            ),
+            Some(nid) => format!("Env Source → Node: {}", self.project().node_name(nid)),
         };
         let out = self.commit(vec![edit], label.clone())?;
         self.set_status(label);
