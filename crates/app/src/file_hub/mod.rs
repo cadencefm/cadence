@@ -381,17 +381,16 @@ impl App {
 
     pub(crate) fn open_save_before(&mut self, action: ConfirmAction) {
         self.open_file_hub_sheet(FileHubTab::Save, Some(action));
-        self.feedback
-            .show("Choose a save path before continuing".into());
+        self.set_status("Choose a save path before continuing");
     }
 
     fn open_file_hub_sheet(&mut self, tab: FileHubTab, after_save: Option<ConfirmAction>) {
-        let slug = slugify(&self.doc.project().title);
-        let dir = self.doc.asset_base().clone();
-        let save_as_path = if self.doc.is_untitled() {
+        let slug = slugify(&self.doc().project().title);
+        let dir = self.doc().asset_base().clone();
+        let save_as_path = if self.doc().is_untitled() {
             dir.join(format!("{slug}.json")).display().to_string()
         } else {
-            self.doc.save_path().display().to_string()
+            self.doc().save_path().display().to_string()
         };
         let bundle_dir = dir.join(format!("{slug}-bundle")).display().to_string();
         let preset_name = self
@@ -423,7 +422,7 @@ impl App {
         let master_wav = output(format!("{slug}.wav"));
         let stems_dir = output(format!("{slug}-stems"));
         let take_wav = output(format!("{slug}-take.wav"));
-        let export_custom_bars = self.doc.project().bars.get() as u32;
+        let export_custom_bars = self.doc().project().bars.get() as u32;
 
         let mut state = FileHubState {
             pending: None,
@@ -461,7 +460,7 @@ impl App {
             self.warm_file_hub_preview(&mut state);
         }
         self.open_sheet_overlay(ActiveOverlay::FileHub(Box::new(state)));
-        self.feedback.show(format!("File Hub · {}", tab.label()));
+        self.set_status(format!("File Hub · {}", tab.label()));
     }
 
     /// Switch active File Hub tab cleanly, clearing any search filter and setting
@@ -472,7 +471,7 @@ impl App {
             hub.after_save = None;
         }
         hub.tab = tab;
-        self.feedback.show(format!("File Hub · {}", tab.label()));
+        self.set_status(format!("File Hub · {}", tab.label()));
         hub.query.clear();
         hub.input.finish_search();
         hub.editing_export = false;
@@ -490,7 +489,7 @@ impl App {
     /// Open File Hub on the Quick Open tab focused on `.take.jsonl` live takes when present.
     pub fn open_file_hub_for_take_load(&mut self) {
         self.open_file_hub(FileHubTab::Quick);
-        if let Some(mut hub) = self.overlays.take_file_hub() {
+        if let Some(mut hub) = self.overlays_mut().take_file_hub() {
             if let Some(idx) = hub
                 .entries
                 .iter()
@@ -501,28 +500,26 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.feedback
-            .show("File Hub · Choose a take to load".into());
+        self.set_status("File Hub · Choose a take to load");
     }
 
     /// Open File Hub on the Save tab pre-positioned on `Save Active Live Take`.
     pub fn open_file_hub_for_take_save(&mut self) {
         let suggested = self.suggested_take_path();
         self.open_file_hub(FileHubTab::Save);
-        if let Some(hub) = self.overlays.file_hub_mut() {
+        if let Some(hub) = self.overlays_mut().file_hub_mut() {
             hub.cursor = 5;
             hub.take_path = suggested
                 .map(|path| path.display().to_string())
                 .unwrap_or_default();
         }
-        self.feedback
-            .show("Save Take As · choose a destination".into());
+        self.set_status("Save Take As · choose a destination");
     }
 
     /// Open File Hub on the Import tab focused on discovered Filter Groove Banks when present.
     pub fn open_file_hub_for_groove_bank_load(&mut self) {
         self.open_file_hub(FileHubTab::Import);
-        if let Some(mut hub) = self.overlays.take_file_hub() {
+        if let Some(mut hub) = self.overlays_mut().take_file_hub() {
             if let Some(idx) = hub
                 .entries
                 .iter()
@@ -533,14 +530,13 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.feedback
-            .show("File Hub · Choose a filter groove bank (.json)".into());
+        self.set_status("File Hub · Choose a filter groove bank (.json)");
     }
 
     /// Open File Hub on the Import tab focused on `.midi.json` custom profiles when present.
     pub fn open_file_hub_for_midi_profile_load(&mut self) {
         self.open_file_hub(FileHubTab::Import);
-        if let Some(mut hub) = self.overlays.take_file_hub() {
+        if let Some(mut hub) = self.overlays_mut().take_file_hub() {
             if let Some(idx) = hub
                 .entries
                 .iter()
@@ -551,34 +547,33 @@ impl App {
             }
             self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
         }
-        self.feedback
-            .show("File Hub · Choose a MIDI profile (.midi.json)".into());
+        self.set_status("File Hub · Choose a MIDI profile (.midi.json)");
     }
 
     /// Open File Hub on the Save tab pre-positioned on `Save Active MIDI Profile`.
     pub fn open_file_hub_for_midi_profile_save(&mut self) {
         self.open_file_hub(FileHubTab::Save);
-        if let Some(hub) = self.overlays.file_hub_mut() {
+        if let Some(hub) = self.overlays_mut().file_hub_mut() {
             hub.cursor = 4;
         }
-        self.feedback
-            .show("File Hub · Save Active MIDI Profile · Click or Enter write · F Finder".into());
+        self.set_status("File Hub · Save Active MIDI Profile · Click or Enter write · F Finder");
     }
 
     pub fn record_export_summary(&mut self, summary: ExportSummary) {
-        self.feedback.show(self.session.record_export(summary));
+        let message = self.session_mut().record_export(summary);
+        self.set_status(message);
     }
 
     pub(crate) fn handle_file_hub(&mut self, key: KeyEvent) -> Result<Outcome> {
         let Some(mut dispatch) = self
-            .overlays
+            .overlays_mut()
             .file_hub_mut()
             .and_then(FileHubState::begin_dispatch)
         else {
             return Ok(Outcome::default());
         };
         let result = self.handle_file_hub_inner(&mut dispatch.hub, key);
-        self.overlays.finish_file_hub(dispatch);
+        self.overlays_mut().finish_file_hub(dispatch);
         result
     }
 
@@ -599,8 +594,7 @@ impl App {
                         (FileHubTab::Export, 3) => hub.set_export_dest(buf),
                         _ => {}
                     }
-                    self.feedback
-                        .show("Path updated · confirm to continue".into());
+                    self.set_status("Path updated · confirm to continue");
                     return Ok(Outcome::default());
                 }
                 KeyCode::Backspace => {
@@ -671,11 +665,11 @@ impl App {
         if hub.tab == FileHubTab::Export && hub.editing_export {
             if key.code == KeyCode::Esc {
                 hub.editing_export = false;
-                self.feedback.show("File Hub · Export browse".into());
+                self.set_status("File Hub · Export browse");
                 return Ok(Outcome::default());
             }
             if key.code == crate::commands::browser::PLAY && key.kind != KeyEventKind::Repeat {
-                return self.apply_play(!self.session.performance().playing);
+                return self.apply_play(!self.session().performance().playing);
             }
             return self.handle_file_hub_export_key(hub, key);
         }
@@ -685,11 +679,11 @@ impl App {
         let max_row = hub.row_count().saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
-                self.overlays.take_file_hub();
+                self.overlays_mut().take_file_hub();
                 return Ok(Outcome::default());
             }
             crate::commands::browser::PLAY if key.kind != KeyEventKind::Repeat => {
-                return self.apply_play(!self.session.performance().playing);
+                return self.apply_play(!self.session().performance().playing);
             }
             KeyCode::Char('0') => {
                 hub.cursor = 0;
@@ -813,28 +807,28 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "dispatch.json".into()).unwrap();
         app.open_file_hub(FileHubTab::Save);
         let mut edit = app
-            .overlays
+            .overlays_mut()
             .file_hub_mut()
             .unwrap()
             .begin_dispatch()
             .unwrap();
         edit.hub.cursor = 3;
         app.open_confirm_overlay(ConfirmAction::Quit);
-        app.overlays.finish_file_hub(edit);
-        assert!(app.overlays.file_hub().is_none());
-        app.overlays.take_confirm();
-        assert_eq!(app.overlays.file_hub().unwrap().cursor, 3);
+        app.overlays_mut().finish_file_hub(edit);
+        assert!(app.overlays().file_hub().is_none());
+        app.overlays_mut().take_confirm();
+        assert_eq!(app.overlays().file_hub().unwrap().cursor, 3);
 
         let stale = app
-            .overlays
+            .overlays_mut()
             .file_hub_mut()
             .unwrap()
             .begin_dispatch()
             .unwrap();
-        app.overlays.take_file_hub();
+        app.overlays_mut().take_file_hub();
         app.open_file_hub(FileHubTab::Save);
-        app.overlays.finish_file_hub(stale);
-        assert_eq!(app.overlays.file_hub().unwrap().cursor, 0);
+        app.overlays_mut().finish_file_hub(stale);
+        assert_eq!(app.overlays().file_hub().unwrap().cursor, 0);
     }
 
     #[test]
@@ -843,11 +837,11 @@ mod tests {
         app.open_file_hub(FileHubTab::Quick);
         for (i, tab) in FileHubTab::ALL.into_iter().enumerate() {
             app.press_key(&(i + 1).to_string()).unwrap();
-            assert_eq!(app.overlays.file_hub().unwrap().tab, tab);
+            assert_eq!(app.overlays().file_hub().unwrap().tab, tab);
             assert!(app.status().contains(tab.label()));
         }
         app.press_keys(["1", "/", "3"]).unwrap();
-        let hub = app.overlays.file_hub().unwrap();
+        let hub = app.overlays().file_hub().unwrap();
         assert_eq!(hub.tab, FileHubTab::Quick);
         assert_eq!(hub.query, "3");
     }
@@ -919,7 +913,7 @@ mod tests {
         // 1. `Ctrl+f` opens File Hub on Quick Open tab; `F` emits native OpenProject dialog request!
         app.press_keys(["Ctrl+f"]).unwrap();
         assert_eq!(app.mode_name(), "FILES");
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Quick);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Quick);
         let dlg_out = app
             .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
             .unwrap();
@@ -927,15 +921,18 @@ mod tests {
 
         // 2. Switch to Export Audio tab with `5`, enter Export edit mode (`e`), toggle Master+Stems, cycle rate to 96k, render!
         app.press_keys(["5"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Export);
         app.press_keys(["e", "Right"]).unwrap(); // Enter Export edit mode and toggle Master+Stems on row 0
         assert_eq!(
-            app.overlays.file_hub().unwrap().export_mode(),
+            app.overlays().file_hub().unwrap().export_mode(),
             ExportMode::MasterAndStems
         );
         app.press_keys(["Down", "Down"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
         app.press_keys(["Right"]).unwrap(); // 48_000 -> 96_000
-        assert_eq!(app.overlays.file_hub().unwrap().export_sample_rate, 96_000);
+        assert_eq!(
+            app.overlays().file_hub().unwrap().export_sample_rate,
+            96_000
+        );
         app.press_keys(["Down", "Down"]).unwrap(); // Move to Render Now (row 4)
         let exp_out = app
             .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -998,12 +995,12 @@ mod tests {
         app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
             .unwrap();
         let expected_path = app
-            .doc
+            .doc()
             .asset_base()
             .join("presets")
             .join(format!("{}.preset.json", slugify(&rack.name)));
         {
-            let hub = app.overlays.file_hub().expect("FileHub state active");
+            let hub = app.overlays().file_hub().expect("FileHub state active");
             assert_eq!(hub.tab, FileHubTab::Save);
             assert_eq!(hub.cursor, 3);
             assert_eq!(PathBuf::from(&hub.preset_path), expected_path);
@@ -1057,14 +1054,14 @@ mod tests {
         // 1. Selecting corrupt `.preset.json` inside FileHub Browse tab returns real error & stays in FileHub.
         app.open_file_hub(FileHubTab::Browse);
         let preset_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "broken.preset.json")
             .expect("broken.preset.json listed in Browse tab");
-        app.overlays.file_hub_mut().unwrap().cursor = preset_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = preset_idx;
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(
             err.is_err(),
@@ -1072,7 +1069,7 @@ mod tests {
         );
         assert_eq!(app.mode_name(), "FILES");
         assert!(
-            app.overlays.file_hub().is_some(),
+            app.overlays().file_hub().is_some(),
             "FileHub must stay open on corrupt .preset.json"
         );
         assert!(app.dirty());
@@ -1080,32 +1077,32 @@ mod tests {
         // 2. Selecting corrupt `.midi.json` inside FileHub Import tab returns real error & stays in FileHub.
         app.open_file_hub(FileHubTab::Import);
         let midi_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "broken.midi.json")
             .expect("broken.midi.json listed in Import tab");
-        app.overlays.file_hub_mut().unwrap().cursor = midi_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = midi_idx;
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(
             err.is_err(),
             "corrupt .midi.json while dirty must return parse error, before any project confirmation"
         );
         assert_eq!(app.mode_name(), "FILES");
-        assert!(app.overlays.file_hub().is_some());
+        assert!(app.overlays().file_hub().is_some());
 
         // 3. Native Finder `ImportAsset` with corrupt `.preset.json` or `.json` while dirty stays in FileHub.
         let err = app.apply_file_dialog_result(FileDialogRequest::ImportAsset, corrupt_preset);
         assert!(err.is_err());
         assert_eq!(app.mode_name(), "FILES");
-        assert!(app.overlays.file_hub().is_some());
+        assert!(app.overlays().file_hub().is_some());
 
         let err = app.apply_file_dialog_result(FileDialogRequest::ImportAsset, corrupt_generic);
         assert!(err.is_err());
         assert_eq!(app.mode_name(), "FILES");
-        assert!(app.overlays.file_hub().is_some());
+        assert!(app.overlays().file_hub().is_some());
     }
 
     #[test]
@@ -1127,19 +1124,19 @@ mod tests {
         // 1. Valid `.midi.json` via FileHub Browse tab closes FileHub and installs custom profile.
         app.open_file_hub(FileHubTab::Browse);
         let idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "studio.midi.json")
             .expect("studio.midi.json listed in Browse tab");
-        app.overlays.file_hub_mut().unwrap().cursor = idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = idx;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("valid .midi.json must load cleanly");
         assert_eq!(app.mode_name(), "STUDIO");
         assert!(
-            app.overlays.file_hub().is_none(),
+            app.overlays().file_hub().is_none(),
             "FileHub must auto-close after loading a valid .midi.json"
         );
         assert!(app.status().contains("Studio Rig"));
@@ -1151,37 +1148,37 @@ mod tests {
         // 2. Valid `.midi.json` via FileHub Import tab also auto-closes FileHub.
         app.open_file_hub(FileHubTab::Import);
         let imp_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "studio.midi.json")
             .expect("studio.midi.json listed in Import tab");
-        app.overlays.file_hub_mut().unwrap().cursor = imp_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = imp_idx;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("valid .midi.json via Import tab must load cleanly");
         assert_eq!(app.mode_name(), "STUDIO");
-        assert!(app.overlays.file_hub().is_none());
+        assert!(app.overlays().file_hub().is_none());
 
         // 3. Ambiguously named `.json` containing a valid MidiProfile via Finder also auto-closes FileHub.
         app.open_file_hub(FileHubTab::Quick);
         app.apply_file_dialog_result(FileDialogRequest::OpenProject, ambig_midi)
             .expect("valid MidiProfile .json via Finder must load cleanly");
         assert_eq!(app.mode_name(), "STUDIO");
-        assert!(app.overlays.file_hub().is_none());
+        assert!(app.overlays().file_hub().is_none());
 
         // 4. Corrupt `.midi.json` via FileHub Browse stays in FileHub and surfaces error without clobbering state.
         app.open_file_hub(FileHubTab::Browse);
         let bad_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "corrupt.midi.json")
             .expect("corrupt.midi.json listed in Browse tab");
-        app.overlays.file_hub_mut().unwrap().cursor = bad_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = bad_idx;
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(err.is_err(), "corrupt .midi.json must surface error");
         assert_eq!(
@@ -1190,7 +1187,7 @@ mod tests {
             "FileHub mode must remain active on corrupt .midi.json"
         );
         assert!(
-            app.overlays.file_hub().is_some(),
+            app.overlays().file_hub().is_some(),
             "FileHub overlay must stay open on corrupt .midi.json"
         );
         assert_eq!(
@@ -1235,7 +1232,7 @@ mod tests {
         // 1. `Ctrl+f` opens Quick Open: zero directory clutter, capped at 8 RECENT entries.
         app.press_keys(["Ctrl+f"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.tab, FileHubTab::Quick);
             assert_eq!(hub.entries[0].kind, FileEntryKind::NewProject);
             assert!(
@@ -1256,7 +1253,7 @@ mod tests {
         ])
         .unwrap();
         assert!(app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
@@ -1270,7 +1267,7 @@ mod tests {
         ])
         .unwrap();
         assert!(app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
@@ -1281,7 +1278,7 @@ mod tests {
         // 3. `2` switches to dedicated Browse tab; cursor lands on first child (`alpha/`), NOT `..`.
         app.press_keys(["2"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.tab, FileHubTab::Browse);
             assert_eq!(hub.entries[0].kind, FileEntryKind::ParentDir);
             assert_eq!(hub.cursor, 1, "Browse must land on first real child entry");
@@ -1291,14 +1288,14 @@ mod tests {
         // 4. Move to `beta/`, Enter -> lands on `deep/` (index 1); Enter -> lands on `nested.json` (index 1).
         app.press_keys(["Down", "Enter"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta"));
             assert_eq!(hub.cursor, 1);
             assert_eq!(hub.entries[hub.cursor].label, "deep/");
         }
         app.press_keys(["Enter"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta/deep"));
             assert_eq!(hub.cursor, 1);
             assert_eq!(hub.entries[hub.cursor].label, "nested.json");
@@ -1307,7 +1304,7 @@ mod tests {
         // 5. Backspace restores focus onto `deep/`; Enter on `..` restores focus onto `beta/`!
         app.press_keys(["Backspace"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta"));
             assert_eq!(
                 hub.entries[hub.cursor].label, "deep/",
@@ -1316,7 +1313,7 @@ mod tests {
         }
         app.press_keys(["0", "Enter"]).unwrap(); // index 0 = `.. (Parent Directory)`
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio"));
             assert_eq!(
                 hub.entries[hub.cursor].label, "beta/",
@@ -1327,40 +1324,41 @@ mod tests {
         // 6. Entering an empty folder lands cleanly on `..` (index 0); Backspace restores onto `empty/`.
         app.press_keys(["Down", "Enter"]).unwrap(); // `empty/` is right after `beta/`
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/empty"));
             assert_eq!(hub.cursor, 0);
             assert_eq!(hub.entries[0].kind, FileEntryKind::ParentDir);
         }
         app.press_keys(["Backspace"]).unwrap();
         assert_eq!(
-            app.overlays.file_hub().unwrap().entries[app.overlays.file_hub().unwrap().cursor].label,
+            app.overlays().file_hub().unwrap().entries[app.overlays().file_hub().unwrap().cursor]
+                .label,
             "empty/"
         );
 
         // 7. `~` jumps to Home directory and `.` jumps back to project directory.
         app.press_keys(["~"]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/home"));
             assert_eq!(hub.entries[hub.cursor].label, "home-sketch.json");
         }
         app.press_keys(["."]).unwrap();
         {
-            let hub = app.overlays.file_hub().unwrap();
+            let hub = app.overlays().file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio"));
             assert_eq!(hub.entries[hub.cursor].label, "alpha/");
         }
 
         // 8. Numeric tab shortcuts `1`..=`5` switch cleanly across all 5 tabs.
         app.press_keys(["3"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Save);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Save);
         app.press_keys(["4"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Import);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Import);
         app.press_keys(["5"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Export);
         app.press_keys(["1"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Quick);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Quick);
     }
 
     #[test]
@@ -1423,7 +1421,7 @@ mod tests {
         assert!(out.changed);
         assert_eq!(app.filter_grooves().len(), 2);
         assert_eq!(app.filter_grooves().preset(1).name, "01 Acid Gate");
-        assert_eq!(app.session.audio_score().mixer.filter_grooves.len(), 2);
+        assert_eq!(app.session().audio_score().mixer.filter_grooves.len(), 2);
 
         app.open_groove_browser().unwrap();
         let gb = app.groove_browser_view().expect("GrooveBrowser open");
@@ -1434,7 +1432,7 @@ mod tests {
         app.press_keys(["o"]).unwrap();
         assert_eq!(app.mode_name(), "FILES");
         {
-            let hub = app.overlays.file_hub().expect("FileHub open after o");
+            let hub = app.overlays().file_hub().expect("FileHub open after o");
             assert_eq!(hub.tab, FileHubTab::Import);
             let cur = &hub.entries[hub.cursor];
             assert_eq!(cur.kind, FileEntryKind::FilterGrooveBank);
@@ -1461,22 +1459,23 @@ mod tests {
         assert_eq!(app.mode_name(), "FILES");
         app.press_keys(["2"]).unwrap(); // Browse tab
         let banks_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "banks/")
             .expect("banks/ folder listed");
-        app.overlays.file_hub_mut().unwrap().cursor = banks_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = banks_idx;
         app.press_keys(["Enter"]).unwrap(); // enters banks/, lands on acid_house.grooves.json
         assert_eq!(
-            app.overlays.file_hub().unwrap().entries[app.overlays.file_hub().unwrap().cursor].kind,
+            app.overlays().file_hub().unwrap().entries[app.overlays().file_hub().unwrap().cursor]
+                .kind,
             FileEntryKind::FilterGrooveBank
         );
         app.press_keys(["Enter"]).unwrap(); // loads & auto-closes
         assert_eq!(app.mode_name(), "STUDIO");
-        assert!(app.overlays.file_hub().is_none());
+        assert!(app.overlays().file_hub().is_none());
         assert_eq!(app.filter_grooves().len(), 2);
 
         // 5. Ambiguously named `.json` groove bank via Finder (`OpenProject` & `ImportAsset`) loads & closes cleanly.
@@ -1487,7 +1486,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
-        assert!(app.overlays.file_hub().is_none());
+        assert!(app.overlays().file_hub().is_none());
         assert_eq!(app.filter_grooves().preset(5).name, "05 Weird Polyrhythm");
 
         // 6. Corrupt explicit `*.grooves.json` while project is dirty returns Err, stays in FileHub (without prompting for a project),
@@ -1496,18 +1495,18 @@ mod tests {
         assert!(app.dirty());
         app.open_file_hub(FileHubTab::Browse);
         let bad_idx = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .entries
             .iter()
             .position(|e| e.label == "broken.grooves.json")
             .expect("broken.grooves.json listed");
-        app.overlays.file_hub_mut().unwrap().cursor = bad_idx;
+        app.overlays_mut().file_hub_mut().unwrap().cursor = bad_idx;
         let err = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(err.is_err());
         assert_eq!(app.mode_name(), "FILES");
-        assert!(app.overlays.file_hub().is_some());
+        assert!(app.overlays().file_hub().is_some());
         assert_eq!(
             app.filter_grooves().preset(5).name,
             "05 Weird Polyrhythm",
@@ -1523,7 +1522,7 @@ mod tests {
         app.open_file_hub(FileHubTab::Save);
         app.press_keys(["Down", "e"]).unwrap();
         let orig_path = app
-            .overlays
+            .overlays()
             .file_hub()
             .unwrap()
             .editing_field
@@ -1537,35 +1536,35 @@ mod tests {
             app.handle_key(ev).unwrap();
         }
         assert_eq!(
-            app.overlays.file_hub().unwrap().editing_field.as_deref(),
+            app.overlays().file_hub().unwrap().editing_field.as_deref(),
             Some(orig_path.as_str()),
             "Ctrl/Alt chords must never type characters into FileHub path editor"
         );
         app.press_keys(["Esc"]).unwrap();
 
         // 2. Unhandled Ctrl+1..5 does not switch FileHub tabs.
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Save);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Save);
         app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL))
             .unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Save);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Save);
 
         // 3. Export edit sub-mode handles keys BEFORE global tab-switching keys (`1`, `2`).
         app.press_keys(["5"]).unwrap();
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Export);
         app.press_keys(["e"]).unwrap();
-        assert!(app.overlays.file_hub().unwrap().editing_export);
+        assert!(app.overlays().file_hub().unwrap().editing_export);
         for key in [KeyCode::Char('1'), KeyCode::Char('2')] {
             app.handle_key(KeyEvent::new(key, KeyModifiers::NONE))
                 .unwrap();
             assert_eq!(
-                app.overlays.file_hub().unwrap().tab,
+                app.overlays().file_hub().unwrap().tab,
                 FileHubTab::Export,
                 "Export edit mode must not switch tabs on {key:?}"
             );
-            assert!(app.overlays.file_hub().unwrap().editing_export);
+            assert!(app.overlays().file_hub().unwrap().editing_export);
         }
         app.press_keys(["Esc"]).unwrap();
-        assert!(!app.overlays.file_hub().unwrap().editing_export);
-        assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
+        assert!(!app.overlays().file_hub().unwrap().editing_export);
+        assert_eq!(app.overlays().file_hub().unwrap().tab, FileHubTab::Export);
     }
 }

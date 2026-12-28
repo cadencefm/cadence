@@ -32,9 +32,11 @@ impl GraphOp {
         } else {
             GraphPick::Select
         };
+        let owners = app.owners();
         let Some(target) =
-            app.workspace
-                .pick_graph_node(app.doc.project(), None, mode, col, row, intent)
+            owners
+                .workspace
+                .pick_graph_node(owners.doc.project(), None, mode, col, row, intent)
         else {
             return Ok(Outcome::default());
         };

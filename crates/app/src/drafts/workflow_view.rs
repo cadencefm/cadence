@@ -161,9 +161,7 @@ impl WorkflowDraft {
             }
             WorkflowKind::EditLaunchable { lane, node } => {
                 let l_name = project.lane(lane).map_or("Lane", |l| l.name.as_str());
-                let n_name = project
-                    .node(node)
-                    .map_or_else(|| "Node".to_string(), |n| n.display_name());
+                let n_name = project.node_name(node);
                 let phase = self.placement().map_or(PhaseMode::Song, |p| p.phase);
                 let offset = self
                     .placement()
@@ -175,9 +173,7 @@ impl WorkflowDraft {
                 )
             }
             WorkflowKind::FreezeNode(id) => {
-                let src = project
-                    .node(id)
-                    .map_or_else(|| "Node".to_string(), |n| n.display_name());
+                let src = project.node_name(id);
                 let node_len = self.placement().map_or("16", |p| p.node_length.as_str());
                 let start = self.start_text().unwrap_or("1");
                 format!(
@@ -412,10 +408,10 @@ impl WorkflowDraft {
                 .lane
                 .and_then(|id| project.lane(id))
                 .map_or_else(|| "Lane".into(), |l| format!("Lane '{}'", l.name)),
-            BounceScopeKind::Node => capture
-                .node
-                .and_then(|id| project.node(id))
-                .map_or_else(|| "Node".into(), |n| format!("Node '{}'", n.display_name())),
+            BounceScopeKind::Node => capture.node.map_or_else(
+                || "Node".into(),
+                |id| format!("Node '{}'", project.node_name(id)),
+            ),
             BounceScopeKind::Range => format!("Bars {}", capture.range),
         }
     }
@@ -749,9 +745,7 @@ pub(super) fn format_mod_node(project: &Project, node: ModTargetNode) -> String 
             || format!("M{}", usize::from(index) + 1),
             |m| format!("M{} {}", usize::from(index) + 1, m.name),
         ),
-        ModTargetNode::Node(id) => project
-            .node(id)
-            .map_or_else(|| format!("Node #{id}"), |n| n.display_name()),
+        ModTargetNode::Node(id) => project.node_name(id),
         ModTargetNode::Lane(id) => project
             .lane(id)
             .map_or_else(|| format!("Lane #{id}"), |l| l.name.clone()),
@@ -761,9 +755,7 @@ pub(super) fn format_mod_node(project: &Project, node: ModTargetNode) -> String 
                 let lname = project
                     .lane(lane_id)
                     .map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
-                let nname = project
-                    .node(pl.node)
-                    .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                let nname = project.node_name(pl.node);
                 format!("{lname} · {nname} #{id}")
             },
         ),

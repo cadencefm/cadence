@@ -52,7 +52,7 @@ impl App {
         }
         let in_object_deck =
             self.deck_focused() && matches!(self.detail(), Detail::Rack(_) | Detail::Effect(_));
-        if !in_object_deck && self.doc.project().macro_control(slot as u8).is_some() {
+        if !in_object_deck && self.doc().project().macro_control(slot as u8).is_some() {
             return Some(slot as u8);
         }
         None
@@ -92,7 +92,7 @@ impl App {
     /// Resolve up to 8 smart macro parameter targets for the user's current musical focus.
     pub fn focused_macro_targets(&self) -> Vec<(String, ParamRef)> {
         // 0. If Song Properties is open, expose Song Conductor Tempo & Feel.
-        if self.overlays.song_props().is_some() {
+        if self.overlays().song_props().is_some() {
             return ConductorSlotParam::ALL
                 .iter()
                 .map(|&slot| {
@@ -162,10 +162,9 @@ impl App {
             }
         } else if self.arrange_canvas_focused() {
             if let crate::layout::ScoreInlineFocus::Section(sec_id) =
-                self.workspace.score_state().inline_focus
+                self.workspace().score_state().inline_focus
             {
-                self.resolve_placed_section_for_id(sec_id)
-                    .map(|p| p.instance)
+                self.song_form().resolve(sec_id).map(|p| p.instance)
             } else {
                 None
             }
@@ -173,7 +172,7 @@ impl App {
             None
         };
         if let Some(inst_id) = active_section_inst {
-            if let Some(placed) = self.resolve_placed_section_for_id(inst_id) {
+            if let Some(placed) = self.song_form().resolve(inst_id) {
                 let mut out = Vec::new();
                 for &slot in ConductorSlotParam::ALL {
                     let addr = ParamRef::Section {
@@ -187,7 +186,7 @@ impl App {
                         }
                     }
                 }
-                if let Some(sec) = self.doc.project().section(placed.section) {
+                if let Some(sec) = self.doc().project().section(placed.section) {
                     for &(addr, _) in &sec.values {
                         if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
                             out.push((self.param_label(addr), addr));
@@ -197,7 +196,7 @@ impl App {
                         }
                     }
                 }
-                if let Some(inst) = self.doc.project().instance(placed.instance) {
+                if let Some(inst) = self.doc().project().instance(placed.instance) {
                     for &(addr, _) in &inst.values {
                         if addr.is_automatable() && !out.iter().any(|(_, a)| *a == addr) {
                             out.push((self.param_label(addr), addr));
@@ -216,7 +215,8 @@ impl App {
         // 1b. If Pattern deck or Composition Graph focuses a parameterized Node, map its NodeParams.
         let focused_node_id = if self.pattern_canvas_focused() {
             self.selected_node()
-        } else if self.graph_focused() && self.workspace.graph().mode() == GraphMode::Composition {
+        } else if self.graph_focused() && self.workspace().graph().mode() == GraphMode::Composition
+        {
             match self.selected_composition_target() {
                 Some(crate::view::CompositionTarget::Node(id)) => Some(id),
                 _ => None,
@@ -303,7 +303,7 @@ impl App {
             .jam_rack()
             .or_else(|| self.selected_voice_rack_id())
             .or_else(|| {
-                self.doc
+                self.doc()
                     .project()
                     .racks
                     .iter()
@@ -400,18 +400,21 @@ impl App {
     }
 
     fn lane_rack_ref(&self, lane_index: usize) -> Option<RackRef> {
-        let lane = self.doc.project().lanes.get(lane_index)?;
+        let lane = self.doc().project().lanes.get(lane_index)?;
         self.rack(lane.rack).map(|_| RackRef::Rack(lane.rack))
     }
 
     pub(crate) fn current_section_index(&self) -> Option<usize> {
-        let step = if self.session.performance().playing {
+        let step = if self.session().performance().playing {
             self.song_step_heard() as u32
         } else {
-            self.workspace.arrange().step
+            self.workspace().arrange().step
         };
-        let heard = self.section_heard_at(u64::from(step))?;
-        self.doc
+        let heard = self
+            .song_form()
+            .at(u64::from(step))
+            .map(|placed| placed.section)?;
+        self.doc()
             .project()
             .sections
             .iter()
@@ -423,13 +426,13 @@ impl App {
         let profile = self.active_midi_profile();
         let active_sec = self.current_section_index();
         let pending_section = self
-            .session
+            .session()
             .performance()
             .pending_timeline()
-            .and_then(|(_, seg)| self.section_starting_at(seg.song));
+            .and_then(|(_, seg)| self.song_form().section_starting_at(seg.song));
         std::array::from_fn(|i| match self.config().midi_pad_mode {
             MidiPadMode::Sections => {
-                if let Some(sec) = self.doc.project().sections.get(i) {
+                if let Some(sec) = self.doc().project().sections.get(i) {
                     let is_active = active_sec == Some(i);
                     let is_pending = pending_section == Some(sec.id);
                     let rgb = if is_pending {
@@ -445,7 +448,7 @@ impl App {
                 }
             }
             MidiPadMode::Mutes => {
-                if let Some(lane) = self.doc.project().lanes.get(i) {
+                if let Some(lane) = self.doc().project().lanes.get(i) {
                     let muted = self.effective_lane_muted(lane.id);
                     let solo = self.effective_lane_solo(lane.id);
                     let rgb = if muted {
@@ -462,7 +465,7 @@ impl App {
             }
             MidiPadMode::Notes => {
                 let note = profile.pad_notes[i];
-                let held = self.capture.midi_holds(note);
+                let held = self.capture().midi_holds(note);
                 let rgb = if held {
                     (127, 127, 127)
                 } else {
@@ -493,7 +496,7 @@ impl App {
         }
         let pads = self.compute_pad_states();
         for (i, (_, rgb, _)) in pads.iter().enumerate() {
-            if self.capture.midi_pad_changed(i, *rgb) {
+            if self.capture_mut().midi_pad_changed(i, *rgb) {
                 outcome.midi_feedback.push(MidiFeedback::PadRgb {
                     index: i as u8,
                     r: rgb.0,
@@ -504,13 +507,16 @@ impl App {
         }
         let transport_states = [
             (TransportLedKind::Loop, self.playing_loop().is_some()),
-            (TransportLedKind::Stop, !self.session.performance().playing),
-            (TransportLedKind::Play, self.session.performance().playing),
+            (
+                TransportLedKind::Stop,
+                !self.session().performance().playing,
+            ),
+            (TransportLedKind::Play, self.session().performance().playing),
             (TransportLedKind::Record, self.midi().recording()),
             (TransportLedKind::Tap, self.midi().tapping()),
         ];
         for (idx, (kind, active)) in transport_states.into_iter().enumerate() {
-            if self.capture.midi_transport_changed(idx, active) {
+            if self.capture_mut().midi_transport_changed(idx, active) {
                 outcome
                     .midi_feedback
                     .push(MidiFeedback::TransportLed { kind, active });
@@ -520,13 +526,13 @@ impl App {
 
     /// Reset LED diff cache and emit full DAW handshake + welcome OLED + every pad & transport LED.
     pub fn force_midi_feedback_sync(&mut self) -> Vec<MidiFeedback> {
-        self.capture.reset_midi_feedback();
+        self.capture_mut().reset_midi_feedback();
         let mut out = Outcome::default();
         if self.active_midi_feedback_protocol() != FeedbackProtocol::None {
             out.midi_feedback.push(MidiFeedback::InitDawMode(true));
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
-                line2: self.doc.project().title.to_string(),
+                line2: self.doc().project().title.to_string(),
                 value_bar: None,
             });
             self.sync_midi_feedback(&mut out);

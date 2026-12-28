@@ -4,7 +4,7 @@
 use crate::layout::MaterialOccurrence;
 use crate::pointer::HoveredEntity;
 use crate::App;
-use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Node, Placement, Project};
+use cadence_core::material::{BlockKind, Id, InstanceAt, Lane, Placement, Project};
 use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 
@@ -148,7 +148,7 @@ impl App {
 
         let project = self.project();
         let resolved_inst = target_instance.or_else(|| self.active_orbit_instance_id());
-        let placed = resolved_inst.and_then(|id| self.resolve_placed_section_for_id(id));
+        let placed = resolved_inst.and_then(|id| self.song_form().resolve(id));
 
         let hero_block = self.selected_placement().and_then(|pid| self.block(pid));
         let (window_start, span_steps, section_name, section_instance_id) = match &placed {
@@ -179,7 +179,7 @@ impl App {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.session.performance().live_values();
+        let live_values = self.session().performance().live_values();
 
         let smooth_pos = snapshot
             .playing
@@ -308,13 +308,11 @@ impl App {
                 });
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
-            let node_name = self
-                .node(
-                    project
-                        .resolve_node_override(ctx.override_scope, placement.node)
-                        .0,
-                )
-                .map_or_else(|| "?".into(), Node::display_name);
+            let node_name = self.project().node_name(
+                project
+                    .resolve_node_override(ctx.override_scope, placement.node)
+                    .0,
+            );
             let rack_name = self
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
@@ -373,7 +371,7 @@ impl App {
             None => "ORBIT".to_string(),
         };
         let scope = section_instance_id
-            .and_then(|id| self.visit_label(id))
+            .and_then(|id| self.song_form().visit_label(id))
             .map_or_else(|| span_lbl.clone(), |label| format!("{label} · {span_lbl}"));
         let header = if lane_count > rings.len() {
             format!("{scope} · {} of {lane_count} lanes", rings.len())
@@ -418,7 +416,7 @@ mod tests {
 
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Orbit));
         assert_eq!(
-            app.workspace.score_state().inline_focus,
+            app.workspace().score_state().inline_focus,
             ScoreInlineFocus::Section(inst.section)
         );
 

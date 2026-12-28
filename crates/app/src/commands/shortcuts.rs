@@ -44,7 +44,7 @@ impl App {
         let modal = if self.top_overlay_captures_text() {
             None
         } else {
-            match self.overlays.top() {
+            match self.overlays().top() {
                 Some(ActiveOverlay::Confirm(_)) => Some(Sheet::Confirm),
                 Some(ActiveOverlay::Card {
                     kind: OverlayCard::Help,
@@ -409,7 +409,13 @@ impl ShortcutIndex {
                     | (Op::SampleGridSlice, R::SampleEqualGridSlice { .. })
                     | (Op::SampleSliceToKit, R::SampleBuildPadKit { .. })
                     | (Op::SampleWriteRiffMeta, R::SampleWriteRiff { .. })
-                    | (Op::FreezeNode, R::FreezeNode { .. })
+                    | (
+                        Op::FreezeNode,
+                        R::Stage {
+                            command: crate::StageCommand::Freeze,
+                            ..
+                        },
+                    )
                     | (Op::DiscardTake, R::DiscardTake)
                     | (Op::RescanAudio, R::DevicesRescan)
                     | (Op::RestartAudio, R::DevicesRestartAudio)

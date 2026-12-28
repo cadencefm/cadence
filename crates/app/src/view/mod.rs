@@ -583,7 +583,7 @@ impl App {
         let jam_hud = self.is_jam().then(|| self.build_jam_hud());
         let lane_layer = self.build_lane_layer_hud();
         let overlay = self.build_overlay_view(snapshot);
-        let active_pat = self.workspace.pattern_state();
+        let active_pat = self.workspace().pattern_state();
         let deck_zoom = DeckZoomView {
             pattern_v: crate::state::sanitize_zoom(
                 active_pat.pattern_v_zoom(),
@@ -591,10 +591,10 @@ impl App {
                 crate::state::PATTERN_V_ZOOM_MAX,
             ),
             pattern_pitch_scroll: active_pat.pattern_pitch_scroll,
-            sample_v: self.workspace.sample().v_zoom(),
-            take_bar_scroll: self.session.takes().bar_scroll_offset,
-            devices_scroll: match self.capture.devices().tab {
-                crate::DevicesTab::Audio => self.capture.devices().scroll_offset,
+            sample_v: self.workspace().sample().v_zoom(),
+            take_bar_scroll: self.session().takes().bar_scroll_offset,
+            devices_scroll: match self.capture().devices().tab {
+                crate::DevicesTab::Audio => self.capture().devices().scroll_offset,
                 crate::DevicesTab::Midi => self.midi().scroll_offset(),
             },
         };
@@ -626,9 +626,12 @@ impl App {
         let project = self.project();
         let bank_count = self.jam_bank_count();
         let bank = self.clamped_bank();
-        let heard_section = self.section_heard_at(self.song_step_heard());
+        let heard_section = self
+            .song_form()
+            .at(self.song_step_heard())
+            .map(|placed| placed.section);
         let queued_section = self
-            .session
+            .session()
             .performance()
             .pending()
             .iter()
@@ -636,7 +639,7 @@ impl App {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             })
-            .and_then(|start| self.section_starting_at(start));
+            .and_then(|start| self.song_form().section_starting_at(start));
         let sections = self
             .effective_bank_sections()
             .into_iter()
@@ -662,7 +665,7 @@ impl App {
                     LANE_KEYS[i],
                     lane.name.clone(),
                     focused == Some(id),
-                    self.session.performance().lane_state(id).is_some(),
+                    self.session().performance().lane_state(id).is_some(),
                     self.flags().lane_muted(id),
                     self.flags().lane_solo(id),
                 ))
@@ -690,7 +693,7 @@ impl App {
         let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
         let active_ov = self
-            .session
+            .session()
             .performance()
             .lane_state(lane_id)
             .map(|s| s.entry.node);
@@ -707,9 +710,7 @@ impl App {
             .enumerate()
             .take(9)
             .map(|(i, entry)| {
-                let name = self
-                    .node(entry.node)
-                    .map_or_else(|| "?".into(), cadence_core::material::Node::display_name);
+                let name = self.project().node_name(entry.node);
                 let is_ov = active_ov == Some(entry.node);
                 let is_active = is_ov || (active_ov.is_none() && arranged == Some(entry.node));
                 (i + 1, name, is_active, is_ov)
@@ -739,7 +740,7 @@ impl App {
     pub fn active_bpm(&self, snapshot: &AudioSnapshot) -> f64 {
         let song_step = self.observed_song_step(snapshot);
         self.project()
-            .tempo_at(song_step, self.session.performance().live_values())
+            .tempo_at(song_step, self.session().performance().live_values())
     }
 
     /// Active heard time signature label at `snapshot`, honoring section overrides
@@ -770,7 +771,7 @@ impl App {
         } else {
             self.project()
                 .instance_at(song_step)
-                .and_then(|(visit, _)| self.visit_label(visit.id))
+                .and_then(|(visit, _)| self.song_form().visit_label(visit.id))
         };
         let observed = output_observed(snapshot);
         let peak = cadence_core::dsp::sanitize_sample(snapshot.peak_left)
@@ -787,8 +788,8 @@ impl App {
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
         let status = self
-            .feedback
-            .projected_status(&self.capture, self.takes(), self.ready());
+            .feedback()
+            .projected_status(self.capture(), self.takes(), self.ready());
         let timing = self.project().timing;
         let live_timing_label = timing.launch.label(self.project());
         let live_timing_cycle = matches!(
@@ -798,15 +799,15 @@ impl App {
         let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
         let inp = snapshot.input;
         let rec_phase =
-            if self.capture.recording().phase != cadence_core::runtime::CapturePhase::Idle {
-                self.capture.recording().phase
+            if self.capture().recording().phase != cadence_core::runtime::CapturePhase::Idle {
+                self.capture().recording().phase
             } else {
                 inp.capture_phase
             };
         let recording_badge = match rec_phase {
             cadence_core::runtime::CapturePhase::Idle => None,
             cadence_core::runtime::CapturePhase::Armed => {
-                if let Some(req) = &self.capture.recording().active_request {
+                if let Some(req) = &self.capture().recording().active_request {
                     let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
@@ -820,16 +821,16 @@ impl App {
             cadence_core::runtime::CapturePhase::Recording => {
                 let sr = inp
                     .sample_rate
-                    .max(self.capture.recording().input_sample_rate)
+                    .max(self.capture().recording().input_sample_rate)
                     .max(snapshot.sample_rate)
                     .max(48_000);
                 let frames = self
-                    .capture
+                    .capture()
                     .recording()
                     .captured_frames
                     .max(inp.captured_frames);
                 let secs = frames as f32 / sr as f32;
-                if let Some(req) = &self.capture.recording().active_request {
+                if let Some(req) = &self.capture().recording().active_request {
                     if let Some(end) = req.punch_out_abs_step {
                         let bar_map = self.project().bar_map();
                         let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
@@ -882,11 +883,11 @@ impl App {
             live_timing_label,
             live_timing_cycle,
             live_edits_on_launch,
-            override_count: self.session.performance().active().len(),
-            pending_count: self.session.performance().pending().len(),
+            override_count: self.session().performance().active().len(),
+            pending_count: self.session().performance().pending().len(),
             staged_count: self.staging().map(<[_]>::len),
             end_rule_label,
-            take_armed: self.session.takes().armed,
+            take_armed: self.session().takes().armed,
             take_recording: self.take_recording().map(|(_, n)| n),
             take_capped: self.take_capped(),
             recording_phase: rec_phase,
@@ -897,7 +898,7 @@ impl App {
             input_peak: inp.peak,
             input_meter: StereoMeterNorms::from_peaks(inp.peak),
             input_clipped: inp.clipped,
-            from_here: self.session.is_from_here_armed(),
+            from_here: self.session().is_from_here_armed(),
             jam_active: self.is_jam(),
             midi_port: self.midi().input_port().map(str::to_owned),
             midi_out_port: self.midi().output_port().map(str::to_owned),
@@ -915,7 +916,7 @@ impl App {
                         .is_driven(cadence_core::params::ParamRef::Macro { index: mc.index })
                 })
                 .count(),
-            live_values: self.session.performance().live_values().len(),
+            live_values: self.session().performance().live_values().len(),
             output_observed: observed,
             show_compact_meter: match self.config().top_bar_meter {
                 cadence_core::config::TopBarMeterMode::Auto => {
@@ -954,7 +955,7 @@ impl App {
                 || self.takes().recovery_notice().is_some()
                 || snapshot.health.overloaded
                 || snapshot.health.failed
-                || self.capture.active_fault().is_some(),
+                || self.capture().active_fault().is_some(),
             trail: self.trail(),
         }
     }

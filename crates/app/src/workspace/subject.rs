@@ -5,7 +5,7 @@ use crate::editing::{step_voices_sorted_in_key, StepVoiceInfo};
 use crate::{view::GraphTarget, BankPane, RackRef};
 use crate::{Edit, EditScope, NodeBody, NodeType, NodeValue, NoteEvent, Project, StepCondition};
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::material::{Block, Id, Lane};
+use cadence_core::material::{Block, Id, Lane, NodeOverrideScope};
 
 #[derive(Clone, Copy)]
 pub(crate) struct MaterialContext<'a> {
@@ -96,9 +96,28 @@ impl Workspace {
         origin == Some(lane) && project.lane(lane).is_some_and(|l| l.rack == rack)
     }
 
-    /// An explicit occurrence determines the lane even when the same upstream
-    /// node feeds several instruments. Only unplaced inspection ranks readers.
+    /// Where notes played into `node` sound: the rack that plays it, or the selected instrument
+    /// while nothing does.
     pub(crate) fn material_rack_destination(
+        &self,
+        project: &Project,
+        node: Id,
+        scope: EditScope,
+        material: Option<&MaterialRackState>,
+    ) -> Option<Id> {
+        let placed = matches!(scope, EditScope::Placement(_))
+            || material.is_some_and(|m| m.occurrence.is_some());
+        self.rack_that_plays(project, node, scope, material)
+            .or_else(|| {
+                (!placed && project.node(node).is_some())
+                    .then(|| self.selection().voice_rack(project))?
+            })
+    }
+
+    /// The rack that plays `node`, or `None` while no lane reads it. An explicit occurrence
+    /// determines the lane even when the same upstream node feeds several instruments. Only
+    /// unplaced inspection ranks readers.
+    pub(crate) fn rack_that_plays(
         &self,
         project: &Project,
         node: Id,
@@ -142,9 +161,31 @@ impl Workspace {
                 .min_by_key(|lane| Some(lane.rack) != selected)
                 .map(|lane| lane.rack)
         }
-        preferred(project, selected, reads)
-            .or_else(|| preferred(project, selected, derives))
-            .or(selected)
+        let known =
+            preferred(project, selected, reads).or_else(|| preferred(project, selected, derives));
+        if known.is_some() {
+            return known;
+        }
+        // A copy plays where its section or visit puts it in place of the original.
+        let uses = |copies: &[(Id, Id)]| {
+            let mut copies = copies.iter();
+            copies.any(|&(_, copy)| project.contains_material(copy, node, None))
+        };
+        let sections = project.sections.iter().filter(|s| uses(&s.node_overrides));
+        let visits = project.instances.iter();
+        let visits = visits.filter(|visit| uses(&visit.node_overrides));
+        let scopes: Vec<_> = sections
+            .map(|section| NodeOverrideScope::Section(section.id))
+            .chain(visits.map(|visit| NodeOverrideScope::Instance(visit.id)))
+            .collect();
+        let copied = |lane: &Lane| {
+            let mut nodes = project.lane_nodes(lane);
+            nodes.any(|played| {
+                let mut scopes = scopes.iter();
+                scopes.any(|&scope| project.contains_material(played, node, Some(scope)))
+            })
+        };
+        preferred(project, selected, copied)
     }
 
     pub(crate) fn material_context<'a>(&self, project: &'a Project) -> MaterialContext<'a> {

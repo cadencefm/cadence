@@ -367,7 +367,7 @@ impl App {
     }
 
     pub(super) fn build_midi_view(&self, snapshot: &AudioSnapshot) -> MidiDeckView {
-        let active_tab = self.capture.devices().tab;
+        let active_tab = self.capture().devices().tab;
         let tabs = [
             (
                 DevicesTab::Audio,
@@ -518,7 +518,7 @@ impl App {
                 profile.feedback.label()
             ),
         };
-        let out_detail = match &self.capture.devices().midi_out_error {
+        let out_detail = match &self.capture().devices().midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
             None => "LED/OLED feedback".into(),
         };
@@ -543,7 +543,7 @@ impl App {
                 detail: out_detail,
                 active: self.midi().output_port().is_some(),
                 selected: cursor == MidiDeckRow::Out.index(),
-                alert: self.capture.devices().midi_out_error.is_some(),
+                alert: self.capture().devices().midi_out_error.is_some(),
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Profile,
@@ -646,7 +646,7 @@ impl App {
             active_tab,
             tabs,
             audio: Box::new(AudioDeckView::empty()),
-            midi_out_error: self.capture.devices().midi_out_error.clone(),
+            midi_out_error: self.capture().devices().midi_out_error.clone(),
             in_port: self.midi().input_port().map(str::to_owned),
             out_port: self.midi().output_port().map(str::to_owned),
             in_count: self.midi().input_ports().len(),
@@ -671,14 +671,14 @@ impl App {
     }
 
     pub(super) fn audio_device_summary(&self, snapshot: &AudioSnapshot) -> AudioDeviceSummary {
-        ActiveOutput::observed(&self.capture.devices().inventory, snapshot).summary()
+        ActiveOutput::observed(&self.capture().devices().inventory, snapshot).summary()
     }
 
     fn build_audio_deck_view(&self, snapshot: &AudioSnapshot) -> AudioDeckView {
-        let inv = &self.capture.devices().inventory;
+        let inv = &self.capture().devices().inventory;
         let health = snapshot.health;
         let cursor = self
-            .capture
+            .capture()
             .devices()
             .cursor
             .min(AudioDeckRow::ALL.len().saturating_sub(1));
@@ -946,13 +946,13 @@ impl App {
             })
             .collect();
 
-        let cap_phase = if self.capture.recording().phase != CapturePhase::Idle {
-            self.capture.recording().phase
+        let cap_phase = if self.capture().recording().phase != CapturePhase::Idle {
+            self.capture().recording().phase
         } else {
             inp.capture_phase
         };
         let captured_frames = self
-            .capture
+            .capture()
             .recording()
             .captured_frames
             .max(inp.captured_frames);
@@ -985,7 +985,7 @@ impl App {
             capture_phase: cap_phase,
             captured_sec,
             dropped_frames: self
-                .capture
+                .capture()
                 .recording()
                 .dropped_frames
                 .max(inp.dropped_frames),

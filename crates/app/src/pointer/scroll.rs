@@ -40,7 +40,7 @@ impl App {
         window: Option<crate::layout::GraphWindow>,
     ) {
         // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
-        if matches!(self.overlays.top(), Some(state::ActiveOverlay::Radial(_))) {
+        if matches!(self.overlays().top(), Some(state::ActiveOverlay::Radial(_))) {
             return;
         }
 
@@ -61,39 +61,45 @@ impl App {
 
         match deck {
             DeckKind::Arrange => {
-                let Some(viewport) = self.workspace.score_at(tile) else {
+                let Some(viewport) = self.workspace().score_at(tile) else {
                     return;
                 };
                 let visible = viewport
                     .visible_bars(self.project().bars.get(), self.arrange_max_visible_bars());
-                let page = self.score_page(viewport, self.session.transport().step, visible);
+                let page = self.score_page(viewport, self.session().transport().step(), visible);
                 self.suspend_follow();
-                self.workspace
-                    .pan_score(self.doc.project(), tile, page, visible, dx, dy);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .pan_score(owners.doc.project(), tile, page, visible, dx, dy);
             }
             DeckKind::Pattern => {
-                if self
-                    .workspace
-                    .pan_material_patchbay(self.doc.project(), tile, dx, dy, window)
-                    || window.is_some()
+                let owners = self.owners();
+                if owners.workspace.pan_material_patchbay(
+                    owners.doc.project(),
+                    tile,
+                    dx,
+                    dy,
+                    window,
+                ) || window.is_some()
                 {
                     return;
                 }
                 let (node, scope, len) = self.pattern_viewport_context(tile);
-                let state = self.workspace.pattern_at(tile);
+                let state = self.workspace().pattern_at(tile);
                 let meter = self.material_meter(state.material.occurrence);
                 let (vis, _) =
                     Self::pattern_window(len, meter.steps_per_bar(), state.pattern_zoom());
                 let max_start = len.saturating_sub(vis);
                 let pre_follow_start = if self.follow_mode() == FollowMode::Active {
-                    let observed = self.session.transport().step;
+                    let observed = self.session().transport().step();
                     self.playback_request_of(node, scope, observed)
                         .and_then(|req| {
-                            self.session
+                            self.session()
                                 .follow()
                                 .pattern_page_live_sized(
-                                    self.doc.project(),
-                                    self.doc.flags(),
+                                    self.doc().project(),
+                                    self.doc().flags(),
                                     self.live_projection(observed),
                                     req,
                                     state.position.step(),
@@ -122,10 +128,14 @@ impl App {
                 } else {
                     0
                 };
-                if self
-                    .workspace
-                    .pan_material(tile, pre_follow_start, vis, max_start, dx, vertical)
-                {
+                if self.workspace_mut().pan_material(
+                    tile,
+                    pre_follow_start,
+                    vis,
+                    max_start,
+                    dx,
+                    vertical,
+                ) {
                     self.suspend_follow();
                 }
             }
@@ -133,23 +143,28 @@ impl App {
                 self.scroll_sample_viewport(delta_x, delta_y);
             }
             DeckKind::Mixer => {
-                self.workspace.pan_mixer(self.doc.project(), tile, dx, dy);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .pan_mixer(owners.doc.project(), tile, dx, dy);
             }
             DeckKind::Bank => {
                 let delta = if dy != 0 { dy } else { dx };
-                match self.workspace.bank_pane_at(tile) {
-                    BankPane::Sections => self.workspace.pan_bank_sections(
-                        tile,
-                        self.effective_bank_sections().len(),
-                        delta,
-                    ),
+                match self.workspace().bank_pane_at(tile) {
+                    BankPane::Sections => {
+                        let sections = self.effective_bank_sections().len();
+                        self.workspace_mut()
+                            .pan_bank_sections(tile, sections, delta)
+                    }
                     BankPane::Launch => {
-                        self.workspace
-                            .pan_bank_launch(self.doc.project(), tile, dx, dy)
+                        let owners = self.owners();
+                        owners
+                            .workspace
+                            .pan_bank_launch(owners.doc.project(), tile, dx, dy)
                     }
                     BankPane::Material => {
                         let bank = self
-                            .workspace
+                            .workspace()
                             .lens_at(DeckKind::Bank, tile)
                             .map_or_else(|| self.bank_ui(), |deck| &deck.state.bank);
                         let focused = tile.is_none_or(|id| id == self.layout().focus());
@@ -157,41 +172,49 @@ impl App {
                         let selected = nodes
                             .iter()
                             .position(|node| Some(node.id) == bank.selected_node());
-                        self.workspace
-                            .pan_bank_material(tile, nodes.len(), selected, delta);
+                        let nodes = nodes.len();
+                        self.workspace_mut()
+                            .pan_bank_material(tile, nodes, selected, delta);
                     }
                 }
             }
             DeckKind::Graph => {
-                self.workspace
-                    .pan_graph(self.doc.project(), tile, dx, dy, window);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .pan_graph(owners.doc.project(), tile, dx, dy, window);
             }
             DeckKind::Rack => {
-                self.workspace
-                    .pan_rack(self.doc.project(), tile, dx, dy, window);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .pan_rack(owners.doc.project(), tile, dx, dy, window);
             }
-            DeckKind::Macros => self.workspace.pan_macros(self.doc.project(), dx, dy),
+            DeckKind::Macros => {
+                let owners = self.owners();
+                owners.workspace.pan_macros(owners.doc.project(), dx, dy)
+            }
             DeckKind::Take => {
                 let delta = if dx != 0 { dx } else { dy };
                 let total = self.take_bar_count();
                 if total > 0 && delta != 0 {
                     let cur = self
-                        .session
+                        .session()
                         .takes()
                         .bar_scroll_offset
-                        .unwrap_or(self.session.takes().cursor_bar);
-                    self.session
+                        .unwrap_or(self.session().takes().cursor_bar);
+                    self.session_mut()
                         .set_take_scroll(Some(step_clamped(cur, delta, total)));
                 }
             }
             DeckKind::Midi => {
                 let delta = if dy != 0 { dy } else { dx };
                 if delta != 0 {
-                    match self.capture.devices().tab {
-                        DevicesTab::Audio => self.capture.scroll_audio_rows(delta),
+                    match self.capture().devices().tab {
+                        DevicesTab::Audio => self.capture_mut().scroll_audio_rows(delta),
                         DevicesTab::Midi => {
-                            self.capture
-                                .scroll_midi_rows(delta, self.effective_midi_mappings().len());
+                            let mappings = self.effective_midi_mappings().len();
+                            self.capture_mut().scroll_midi_rows(delta, mappings);
                         }
                     }
                 }
@@ -206,13 +229,13 @@ impl App {
             return;
         };
         if let Some(sample) = self.loaded_sample_for(rack, zone, module) {
-            self.workspace
+            self.workspace_mut()
                 .pan_sample(tile, sample.frames, delta_x, delta_y);
         }
     }
 
     fn scroll_active_overlay(&mut self, dx: isize, dy: isize) -> bool {
-        let Some(top) = self.overlays.top() else {
+        let Some(top) = self.overlays().top() else {
             return false;
         };
         let delta = if dy != 0 { dy } else { dx };
@@ -222,16 +245,19 @@ impl App {
             }
             ActiveOverlay::Card { .. } => self.navigate_card(state::CardMove::By(delta)),
             ActiveOverlay::Settings => {
-                self.overlays.scroll_settings(self.preferences.get(), delta);
+                let owners = self.owners();
+                owners
+                    .overlays
+                    .scroll_settings(owners.preferences.get(), delta);
             }
             ActiveOverlay::SongProperties(_) => {
-                if let Some(sp) = self.overlays.song_props_mut() {
+                if let Some(sp) = self.overlays_mut().song_props_mut() {
                     let cur = sp.scroll_offset.unwrap_or(sp.cursor);
                     sp.scroll_offset = Some(step_clamped(cur, delta, SongPropRow::ALL.len()));
                 }
             }
             ActiveOverlay::FileHub(_) => {
-                if let Some(hub) = self.overlays.file_hub_mut() {
+                if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     let count = hub.row_count();
                     let cur = hub
                         .scroll_offset
@@ -240,9 +266,9 @@ impl App {
                 }
             }
             ActiveOverlay::Browser(_) => {
-                let count = self.assets.filtered_sample_count();
-                let lib_cursor = self.assets.sample_cursor();
-                if let Some(b) = self.overlays.browser_mut() {
+                let count = self.assets().filtered_sample_count();
+                let lib_cursor = self.assets().sample_cursor();
+                if let Some(b) = self.overlays_mut().browser_mut() {
                     let cur = b
                         .scroll_offset
                         .unwrap_or_else(|| lib_cursor.saturating_sub(4));
@@ -250,30 +276,31 @@ impl App {
                 }
             }
             ActiveOverlay::PresetBrowser(_) => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
+                if let Some(pb) = self.overlays_mut().preset_browser_mut() {
                     let count = pb.visible_count();
                     pb.list.step_scroll(delta, count);
                 }
             }
             ActiveOverlay::GrooveBrowser(_) => {
-                if let Some(gb) = self.overlays.groove_browser_mut() {
+                if let Some(gb) = self.overlays_mut().groove_browser_mut() {
                     let count = gb.visible_count();
                     gb.list.step_scroll(delta, count);
                 }
             }
             ActiveOverlay::Picker(_) => {
-                if let Some(picker) = self.overlays.picker_mut() {
+                if let Some(picker) = self.overlays_mut().picker_mut() {
                     picker.scroll(delta);
                 }
             }
             ActiveOverlay::Palette(_) => {
-                if let Some(state) = self.overlays.palette_mut() {
+                if let Some(state) = self.overlays_mut().palette_mut() {
                     state.list.step_scroll(delta, state.len());
                 }
             }
             ActiveOverlay::Properties(_) => {
-                if let Some(sheet) = self.overlays.properties_mut() {
-                    let view = sheet.view(self.doc.project());
+                let owners = self.owners();
+                if let Some(sheet) = owners.overlays.properties_mut() {
+                    let view = sheet.view(owners.doc.project());
                     let cur = sheet
                         .scroll_offset
                         .unwrap_or_else(|| view.selected.unwrap_or(0).saturating_sub(3));
@@ -285,11 +312,11 @@ impl App {
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
                 let cur = self
-                    .workspace
+                    .workspace()
                     .arrange()
                     .inspect_scroll_offset
-                    .unwrap_or_else(|| self.workspace.arrange().source_cursor.saturating_sub(3));
-                self.workspace
+                    .unwrap_or_else(|| self.workspace().arrange().source_cursor.saturating_sub(3));
+                self.workspace_mut()
                     .scroll_inspection(Some(step_clamped(cur, delta, count)));
             }
             ActiveOverlay::Confirm(_)

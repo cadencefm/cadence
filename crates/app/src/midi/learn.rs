@@ -15,7 +15,7 @@ impl App {
 
     /// Determine the most natural `MidiTarget` for 1-key MIDI Learn (`M`) based on current UI focus.
     pub fn learn_target_from_focus(&self) -> Option<(MidiTarget, String)> {
-        if let Some(sp) = self.overlays.song_props() {
+        if let Some(sp) = self.overlays().song_props() {
             let row = crate::song_props::SongPropRow::from_index(sp.cursor);
             let slot = match row {
                 crate::song_props::SongPropRow::Tempo => Some(ConductorSlotParam::Tempo),
@@ -29,7 +29,7 @@ impl App {
         }
         if self.macros_focused() {
             let slot = self.macro_ui().slot();
-            let name = self.doc.project().macro_control(slot).map_or_else(
+            let name = self.doc().project().macro_control(slot).map_or_else(
                 || cadence_core::macros::MacroControl::default_name(slot),
                 |m| m.name.clone(),
             );
@@ -41,7 +41,7 @@ impl App {
             ));
         }
         if self.devices_focused() {
-            if self.capture.devices().tab == DevicesTab::Midi {
+            if self.capture().devices().tab == DevicesTab::Midi {
                 let mappings = self.effective_midi_mappings();
                 if let Some(map_idx) = self.midi().cursor().checked_sub(super::MidiDeckRow::COUNT) {
                     if let Some((m, _)) = mappings.get(map_idx) {
@@ -60,9 +60,7 @@ impl App {
                 ..
             }) = self.bank_slot()
             {
-                let node_name = self
-                    .node(entry.node)
-                    .map_or_else(|| "Node".to_string(), Node::display_name);
+                let node_name = self.project().node_name(entry.node);
                 let lane = self.lane(lane)?;
                 return Some((
                     MidiTarget::LaunchLaneSlot {
@@ -90,7 +88,7 @@ impl App {
                 MidiTarget::ProjectMacro { slot }
             }
             _ => {
-                self.doc.project().validate_address(address)?;
+                self.doc().project().validate_address(address)?;
                 ensure!(
                     address.is_automatable(),
                     "Choose an automatable control for MIDI Learn"
@@ -104,8 +102,8 @@ impl App {
     /// Arm MIDI Learn for an explicit `(target, label)` pair and emit controller OLED feedback.
     pub(crate) fn arm_midi_learn_target(&mut self, target: MidiTarget, label: String) -> Outcome {
         let mut out = Outcome::default();
-        self.capture.arm_midi_learn(target);
-        self.feedback.show(format!(
+        self.capture_mut().arm_midi_learn(target);
+        self.set_status(format!(
             "MIDI LEARN armed → {label} · move a control or play a note"
         ));
         out.midi_feedback.push(MidiFeedback::Display {
@@ -119,8 +117,8 @@ impl App {
     /// Arm or toggle off 1-key MIDI Learn (`M`).
     pub fn toggle_midi_learn(&mut self) -> Outcome {
         let mut out = Outcome::default();
-        if self.capture.take_midi_learn().is_some() {
-            self.feedback.show("MIDI Learn cancelled".into());
+        if self.capture_mut().take_midi_learn().is_some() {
+            self.set_status("MIDI Learn cancelled");
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
                 line2: "Learn cancelled".into(),
@@ -129,13 +127,13 @@ impl App {
             return out;
         }
         let Some((target, label)) = self.learn_target_from_focus() else {
-            self.feedback.show(
-                if self.devices_focused() && self.capture.devices().tab == DevicesTab::Audio {
-                    "Switch to the MIDI tab or focus a parameter for MIDI Learn".into()
+            self.set_status(
+                if self.devices_focused() && self.capture().devices().tab == DevicesTab::Audio {
+                    "Switch to the MIDI tab or focus a parameter for MIDI Learn"
                 } else if self.devices_focused() {
-                    "Select a MIDI mapping to re-learn or add one with C".into()
+                    "Select a MIDI mapping to re-learn or add one with C"
                 } else {
-                    "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn".into()
+                    "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn"
                 },
             );
             return out;
@@ -147,16 +145,15 @@ impl App {
     pub fn unlearn_midi_target(&mut self, target: Option<MidiTarget>) -> Outcome {
         let mut out = Outcome::default();
         let target = target
-            .or_else(|| self.capture.take_midi_learn())
+            .or_else(|| self.capture_mut().take_midi_learn())
             .or_else(|| self.learn_target_from_focus().map(|(t, _)| t));
         let Some(target) = target else {
-            self.feedback
-                .show("No MIDI target selected to unlearn".into());
+            self.set_status("No MIDI target selected to unlearn");
             return out;
         };
-        if self.preferences.unlearn(target) {
+        if self.preferences_mut().unlearn(target) {
             self.midi_bindings_changed();
-            self.feedback.show(format!(
+            self.set_status(format!(
                 "Unlearned MIDI mapping for {}",
                 target.default_label()
             ));
@@ -166,7 +163,7 @@ impl App {
                 value_bar: None,
             });
         } else {
-            self.feedback.show(format!(
+            self.set_status(format!(
                 "No user MIDI mapping on {}",
                 target.default_label()
             ));
@@ -207,17 +204,16 @@ impl App {
             ) => MidiValueMode::Trigger,
             _ => MidiValueMode::Absolute,
         };
-        let label = match self.preferences.learn(source, mode, target) {
+        let label = match self.preferences_mut().learn(source, mode, target) {
             Ok(label) => label,
             Err(error) => {
-                self.feedback.show(error.to_string());
+                self.set_status(error.to_string());
                 return Outcome::default();
             }
         };
         self.midi_bindings_changed();
-        self.feedback
-            .show(format!("Learned {} → {label}", source.display_label()));
-        self.capture.push_midi_log(
+        self.set_status(format!("Learned {} → {label}", source.display_label()));
+        self.capture_mut().push_midi_log(
             source.short_badge(),
             "LEARN".into(),
             format!("Bound → {label}"),

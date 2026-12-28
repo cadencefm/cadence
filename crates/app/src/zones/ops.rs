@@ -116,7 +116,7 @@ impl App {
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
         );
-        let zone_id = self.doc.zone_ids(id)?.allocate()?;
+        let zone_id = self.doc().zone_ids(id)?.allocate()?;
         let note = midi.unwrap_or_else(|| next_free_midi(&rack));
         RackZone::validate_midi_bounds(note, note, None)?;
         let zone_name = name
@@ -209,7 +209,7 @@ impl App {
                 .max(1);
             let first_new_idx = rack.zones.len();
             let mut edits = Vec::with_capacity(starter.zones.len());
-            let mut ids = self.doc.zone_ids(rack_id)?;
+            let mut ids = self.doc().zone_ids(rack_id)?;
             for mut sz in starter.zones {
                 sz.id = ids.allocate()?;
                 sz.name = crate::unique_name(
@@ -244,7 +244,7 @@ impl App {
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
         );
-        let zone_id = self.doc.zone_ids(rack_id)?.allocate()?;
+        let zone_id = self.doc().zone_ids(rack_id)?.allocate()?;
         let next_num = rack.zones.len() + 1;
         let is_pad_kit = rack.zones.iter().any(|z| z.low_midi == z.high_midi);
         let (zone, kind_label) = match template {
@@ -326,7 +326,7 @@ impl App {
             .into_iter()
             .next()
             .context("Preset has no zones")?;
-        let zone_id = self.doc.zone_ids(rack_id)?.allocate()?;
+        let zone_id = self.doc().zone_ids(rack_id)?.allocate()?;
         zone.id = zone_id;
         let zname = crate::unique_name(
             &compact_text(&preset_name, 28),
@@ -378,7 +378,7 @@ impl App {
         );
         let cur = self.active_zone_index(id, &rack);
         let mut dup = rack.zones[cur].clone();
-        dup.id = self.doc.zone_ids(id)?.allocate()?;
+        dup.id = self.doc().zone_ids(id)?.allocate()?;
         let new_name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -409,7 +409,8 @@ impl App {
 
     pub(crate) fn apply_zone_remove(&mut self, rack_opt: Option<Id>) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack_opt)?;
-        self.delete_active_rack_zone(id)
+        let zone = self.active_rack_zone(id).context("Active zone missing")?.id;
+        self.remove_rack_zone(id, zone)
     }
 
     pub(crate) fn apply_zone_set_sample(
@@ -494,9 +495,9 @@ impl App {
             format!("Loaded preset '{preset_name}' into zone {zone_name}"),
         )?;
         if has_samplers {
-            let missing_count = self.assets.missing_in_rack(id);
+            let missing_count = self.assets().missing_in_rack(id);
             if missing_count > 0 {
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Loaded preset '{preset_name}' into zone {zone_name} ({missing_count} missing sample{} — check Assets)",
                     if missing_count == 1 { "" } else { "s" }
                 ));

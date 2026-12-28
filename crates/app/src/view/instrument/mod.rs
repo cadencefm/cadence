@@ -2,6 +2,7 @@
 use super::live_params::LiveParamCache;
 use super::output_observed;
 use crate::rack::RackTab;
+use crate::rack_item::RackItem;
 use crate::{App, Control, Detail};
 use cadence_core::dsp::sanitize_sample;
 use cadence_core::material::Id;
@@ -88,6 +89,8 @@ pub struct RackLensView {
     pub muted: bool,
     pub solo: bool,
     pub chain_focus: crate::RackChainFocus,
+    /// The menu for what this tile has selected.
+    pub menu: crate::RadialTarget,
     pub controls: Vec<ControlView>,
     pub control_cursor: usize,
     pub chain_effects: Vec<RackInsertCardView>,
@@ -863,7 +866,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> RackLensView {
         let rack_ui = self
-            .workspace
+            .workspace()
             .rack_ui_for_target(rack_ref)
             .copied()
             .unwrap_or_default();
@@ -905,6 +908,9 @@ impl App {
                 muted: false,
                 solo: false,
                 chain_focus: crate::RackChainFocus::Overview,
+                menu: crate::RadialTarget::DeckGeneric {
+                    deck: crate::DeckKind::Rack,
+                },
                 controls,
                 control_cursor,
                 chain_effects: Vec::new(),
@@ -914,6 +920,11 @@ impl App {
                 visual: RackLensVisualView::Missing,
             };
         };
+        let row = raw_controls.get(control_cursor).map(|c| &c.target);
+        let menu = RackItem::selected(self.project(), rack_ref, rack_ui, row)
+            .map_or(crate::RadialTarget::MixerRack { rack: rack_ref }, |item| {
+                crate::RadialTarget::in_sound_rack(self.project(), item)
+            });
 
         let role = rack_obj.role();
         let output_label = if rack_ref.is_master() {
@@ -1121,6 +1132,7 @@ impl App {
                 muted,
                 solo,
                 chain_focus,
+                menu,
                 controls,
                 control_cursor,
                 chain_effects,
@@ -1323,6 +1335,7 @@ impl App {
             muted,
             solo,
             chain_focus,
+            menu,
             controls,
             control_cursor,
             chain_effects,
@@ -1494,8 +1507,8 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
-        assert_eq!(app.workspace.rack_ui().panel_slot, 0);
+        assert_eq!(app.workspace().rack_ui().tab, RackTab::Panel);
+        assert_eq!(app.workspace().rack_ui().panel_slot, 0);
 
         let wave: Vec<f32> = (0..256)
             .map(|i| ((i as f32 / 256.0) * std::f32::consts::TAU * 3.0).sin() * 0.72)

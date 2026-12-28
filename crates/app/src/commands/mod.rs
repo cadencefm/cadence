@@ -166,7 +166,47 @@ pub(crate) enum NormalScope {
     Global,
 }
 
+/// What a lens shows, so what mute, solo and audition reach when its selection cannot answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LensSubject {
+    /// One rack's strip, chain or parts.
+    RackItem,
+    /// Lanes and what they play.
+    Lane,
+    /// A phrase, an insert or the whole song, heard through the rack that plays it.
+    Track,
+}
+
 impl NormalScope {
+    /// What the lens gives a verb to act on.
+    pub(crate) const fn subject(self) -> LensSubject {
+        match self {
+            Self::Mixer
+            | Self::DetailRackBus
+            | Self::DetailRackPanel
+            | Self::DetailRackPatchbay
+            | Self::DetailRackZones => LensSubject::RackItem,
+            Self::ArrangePlacements | Self::ArrangeEvaluated | Self::Bank | Self::Orbit => {
+                LensSubject::Lane
+            }
+            Self::PatternNotes
+            | Self::PatternValues
+            | Self::PatternRhythm
+            | Self::PatternDerived
+            | Self::PatternGenerator
+            | Self::Take
+            | Self::GraphSignal
+            | Self::GraphComposition
+            | Self::Sample
+            | Self::Macros
+            | Self::DevicesAudio
+            | Self::DevicesMidi
+            | Self::DetailEffect
+            | Self::DetailFilterEffect
+            | Self::Global => LensSubject::Track,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) const ALL: &'static [NormalScope] = &[
         Self::ArrangePlacements,

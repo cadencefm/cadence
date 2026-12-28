@@ -820,9 +820,9 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     assert!(!in_path("Lead motif") && !in_path("Spare"));
     assert!(view.edges.iter().any(|e| e.highlighted));
 
-    // `e` / `r` opens Draft::edit on the focused transform node to edit its Swing amount cleanly.
+    // `e` opens Draft::edit on the focused transform node to edit its Swing amount cleanly.
     select_composition_node(&mut app, "Lead motif swing");
-    app.press_keys(["r", "Enter", "Enter", "Ctrl+u", "2", "0", "%", "Enter"])
+    app.press_keys(["e", "Enter", "Enter", "Ctrl+u", "2", "0", "%", "Enter"])
         .unwrap();
     let swing = app
         .project()
@@ -944,4 +944,93 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
         );
     }
     assert!(!playing.iter().any(|n| n == "Spare"));
+}
+
+/// Muting, soloing and bypassing follow the card selected in either graph.
+#[test]
+fn graph_keys_act_on_the_selected_card() {
+    let mut app = demo_app();
+    let lane = app.project().lanes[0].clone();
+    let rack = RackRef::Rack(lane.rack);
+    app.apply(Action::AddEffect {
+        rack,
+        kind: "drive".into(),
+    })
+    .unwrap();
+    let insert = app.project().rack_ref(rack).unwrap().chain[0].id;
+    app.open_deck(DeckKind::Graph).unwrap();
+    for mode in [GraphMode::Composition, GraphMode::Signal] {
+        app.set_graph_mode(mode);
+        match mode {
+            GraphMode::Composition => select_composition_node(&mut app, &lane.name),
+            GraphMode::Signal => select_graph_target(&mut app, GraphTarget::Lane(lane.id)),
+        }
+        let before = app.flags().clone();
+        app.press_keys(["w", "s"]).unwrap();
+        assert!(app.flags().lane_muted(lane.id), "{mode:?}");
+        assert!(app.flags().lane_solo(lane.id), "{mode:?}");
+        assert!(!app.flags().rack_solo(rack), "{mode:?}");
+        app.press_keys(["w", "s"]).unwrap();
+        assert_eq!(app.flags(), &before);
+    }
+    let phrase = lane.placements[0].node;
+    app.set_graph_mode(GraphMode::Composition);
+    let name = app.project().node(phrase).unwrap().display_name();
+    select_composition_node(&mut app, &name);
+    app.press_keys(["a"]).unwrap();
+    assert_eq!(app.audition_node(), Some(phrase));
+    app.press_keys(["a"]).unwrap();
+    assert!(!app.is_any_auditioning());
+    app.set_graph_mode(GraphMode::Signal);
+    select_graph_target(&mut app, GraphTarget::Effect(insert));
+    app.press_keys(["w"]).unwrap();
+    assert!(app.project().device(insert).unwrap().1.bypassed);
+    assert!(!app.flags().rack_muted(rack));
+}
+
+/// A phrase card sounds on the instrument that plays it, whichever strip is selected, and a
+/// phrase no lane plays has nothing to mute.
+#[test]
+fn a_phrase_card_reaches_only_the_rack_that_plays_it() {
+    let mut app = demo_app();
+    let project = app.project();
+    let other = project.lanes[0].rack;
+    let (phrase, rack) = project
+        .lanes
+        .iter()
+        .find_map(|lane| {
+            let node = lane.placements.first()?.node;
+            let shared = project
+                .lanes
+                .iter()
+                .any(|l| l.id != lane.id && project.lane_nodes(l).any(|n| n == node));
+            (lane.rack != other && !shared).then_some((node, lane.rack))
+        })
+        .unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Spare riff".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: Vec::new(),
+        },
+    })
+    .unwrap();
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(other),
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Graph).unwrap();
+    app.set_graph_mode(GraphMode::Composition);
+    let name = app.project().node(phrase).unwrap().display_name();
+    select_composition_node(&mut app, &name);
+    app.press_keys(["a"]).unwrap();
+    let heard = app.audition().unwrap();
+    assert_eq!((heard.node, heard.rack), (phrase, rack));
+    app.press_keys(["a"]).unwrap();
+
+    select_composition_node(&mut app, "Spare riff");
+    let before = app.flags().clone();
+    app.press_keys(["w"]).unwrap();
+    assert_eq!(app.flags(), &before);
+    assert!(app.status().contains("Spare riff"), "{}", app.status());
 }

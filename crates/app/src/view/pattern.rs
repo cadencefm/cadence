@@ -695,19 +695,19 @@ impl App {
             .ok()
         });
         let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
-            self.session
+            self.session()
                 .follow()
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
         // Only active Follow may move an unfocused, unpinned tile. Keep its
         // independent scroll origin intact when pinning or suspending Follow.
-        let follow_active = self.session.follow().active();
+        let follow_active = self.session().follow().active();
         let local_viewport = if focused {
             !follow_active
                 && free_pan
                 && Some(node.id) == self.selected_node()
-                && scope == self.workspace.pattern_scope()
+                && scope == self.workspace().pattern_scope()
         } else {
             pinned || !follow_active
         };
@@ -764,20 +764,18 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, id)| {
-                let (name, kind, bypassed) =
-                    self.node(id)
-                        .map_or(("missing".into(), String::new(), false), |n| {
-                            let mut summary = n.body.summary();
-                            let byp = n.body.is_bypassed();
-                            if byp {
-                                summary.push_str(" (bypassed)");
-                            }
-                            (n.display_name(), summary, byp)
-                        });
+                let (kind_label, bypassed) = self.node(id).map_or_else(Default::default, |n| {
+                    let mut summary = n.body.summary();
+                    let bypassed = n.body.is_bypassed();
+                    if bypassed {
+                        summary.push_str(" (bypassed)");
+                    }
+                    (summary, bypassed)
+                });
                 PatternSourceChip {
                     id,
-                    name,
-                    kind_label: kind,
+                    name: self.project().node_name(id),
+                    kind_label,
                     bypassed,
                     selected: i == active_source,
                 }
@@ -1089,7 +1087,7 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
-                    let node_rack = self.workspace.material_rack_destination(
+                    let node_rack = self.workspace().material_rack_destination(
                         project,
                         node.id,
                         scope,
@@ -1292,24 +1290,26 @@ impl App {
         let Some(node_id) = self.selected_node() else {
             return;
         };
-        let scope = self.workspace.pattern_scope();
+        let scope = self.workspace().pattern_scope();
         if let Some(bounds) = self
-            .workspace
+            .workspace()
             .pattern_state()
             .position
             .locked_range(node_id, scope)
         {
-            self.workspace
+            self.workspace_mut()
                 .lock_pitch_range(node_id, scope, bounds, midi);
             return;
         }
         let project = self.project();
         let (key_root, key_scale) = self.editing_key();
         let length = self.length_of(Some(node_id), scope).max(1);
-        let visible_steps = self
-            .pattern_visible_steps_for_zoom(length, self.workspace.pattern_state().pattern_zoom());
-        let page_start = if self.workspace.pattern_state().pattern_free_pan {
-            self.workspace
+        let visible_steps = self.pattern_visible_steps_for_zoom(
+            length,
+            self.workspace().pattern_state().pattern_zoom(),
+        );
+        let page_start = if self.workspace().pattern_state().pattern_free_pan {
+            self.workspace()
                 .pattern_state()
                 .pattern_step_scroll
                 .min(length.saturating_sub(visible_steps))
@@ -1335,18 +1335,18 @@ impl App {
         }
         let node_rack = self.node_rack_id(node_id, scope);
         let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-        if kit_layout.is_none() && self.workspace.bloom().ghosts_visible() {
+        if kit_layout.is_none() && self.workspace().bloom().ghosts_visible() {
             let _ = self.collect_sibling_ghost_notes(
                 node_id,
                 scope,
-                self.workspace.material_state().occurrence,
+                self.workspace().material_state().occurrence,
                 page_start,
                 page_steps,
                 (&mut min_midi, &mut max_midi),
             );
         }
         let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
-        self.workspace
+        self.workspace_mut()
             .lock_pitch_range(node_id, scope, (lo, hi), midi);
     }
 
@@ -1378,7 +1378,7 @@ impl App {
             .or_else(|| self.section_at_cursor().map(|s| s.instance));
 
         let available_visit =
-            visit_inst_id.and_then(|id| self.visit_label(id).map(|label| (id, label)));
+            visit_inst_id.and_then(|id| self.song_form().visit_label(id).map(|label| (id, label)));
 
         let available_section = visit_inst_id
             .and_then(|iid| project.instance(iid))
@@ -1403,9 +1403,7 @@ impl App {
         let output_node_id = material
             .with_scope(edit_scope)
             .output_for(project, focused_id);
-        let output_name = self
-            .node(output_node_id)
-            .map_or_else(|| "Material".into(), |n| n.display_name());
+        let output_name = self.project().node_name(output_node_id);
 
         let (key_root, key_scale) = key_for_step(cursor);
         let query_step = material.occurrence.map_or_else(
@@ -1420,7 +1418,7 @@ impl App {
             context_mode: ContextMode::Follow,
             sheet_owner: None,
             override_scope,
-            live_values: self.session.performance().live_values(),
+            live_values: self.session().performance().live_values(),
         };
 
         // Follow every stage allowed by the material graph depth bound.
@@ -1455,11 +1453,11 @@ impl App {
                 .node_type_in(effective, override_scope)
                 .map(MaterialStreamKind::from_node_type)
                 .unwrap_or(MaterialStreamKind::Notes);
-            let (name, kind_tag, detail, bypassed, can_bypass) = self.node(effective).map_or_else(
-                || ("Missing".into(), "NODE", String::new(), false, false),
+            let name = project.node_name(effective);
+            let (kind_tag, detail, bypassed, can_bypass) = self.node(effective).map_or_else(
+                || ("NODE", String::new(), false, false),
                 |n| {
                     (
-                        n.display_name(),
                         stage_kind_tag(&n.body),
                         stage_detail(&n.body, period),
                         n.body.is_bypassed(),
@@ -1715,7 +1713,7 @@ impl App {
                             played.instance,
                             played.from,
                             step,
-                            self.session.performance().live_values(),
+                            self.session().performance().live_values(),
                             &mut notes,
                         )
                         .ok()?;
@@ -1879,7 +1877,7 @@ impl App {
             let Ok(trace) = project.trace_step(
                 at.lane,
                 at.song_step,
-                self.session.performance().live_values(),
+                self.session().performance().live_values(),
             ) else {
                 return (Some("Placement unavailable".into()), Vec::new());
             };
@@ -2295,7 +2293,7 @@ impl App {
                         if !self.flags().lane_enabled(lane.id) {
                             return "Lane muted".into();
                         }
-                        if self.session.performance().lane_state(lane.id).is_some() {
+                        if self.session().performance().lane_state(lane.id).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -2391,7 +2389,7 @@ impl App {
                             return "Lane muted".into();
                         }
                         if covering.iter().any(|&lane_id| {
-                            self.session.performance().lane_state(lane_id).is_some()
+                            self.session().performance().lane_state(lane_id).is_some()
                         }) {
                             return "Lane overridden".into();
                         }
@@ -2403,7 +2401,7 @@ impl App {
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.session.performance().active().iter().any(|ov| {
+                    if self.session().performance().active().iter().any(|ov| {
                         roots.contains(&ov.entry.node) && !self.flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();

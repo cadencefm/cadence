@@ -124,7 +124,10 @@ impl AssetCatalogs {
         self.presets = presets;
     }
 
-    fn install_grooves(&mut self, catalog: FilterGrooveCatalog) -> Arc<[CompiledFilterPattern]> {
+    pub(crate) fn install_grooves(
+        &mut self,
+        catalog: FilterGrooveCatalog,
+    ) -> Arc<[CompiledFilterPattern]> {
         self.filter_grooves = catalog;
         self.filter_grooves.compiled_bank()
     }
@@ -265,36 +268,31 @@ impl AssetCatalogs {
 
 impl App {
     pub fn presets(&self) -> &PresetCatalog {
-        self.assets.presets.catalog()
+        self.assets().presets.catalog()
     }
 
     pub fn filter_grooves(&self) -> &FilterGrooveCatalog {
-        self.assets.filter_grooves()
+        self.assets().filter_grooves()
     }
 
     /// Install the host's explicit instrument preset catalog.
     pub fn set_preset_catalog(&mut self, presets: PresetCatalog) {
-        self.assets.install_presets(Presets::Explicit(presets));
-    }
-
-    /// Publish one compiled bank to the document and the live mixer together.
-    pub fn set_filter_grooves(&mut self, catalog: FilterGrooveCatalog) {
-        let bank = self.assets.install_grooves(catalog);
-        self.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.session.set_filter_grooves(bank);
+        self.assets_mut()
+            .install_presets(Presets::Explicit(presets));
     }
 
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
-        self.assets.presets.groove_roots(self.doc.asset_base())
+        self.assets().presets.groove_roots(self.doc().asset_base())
     }
 
     pub(crate) fn refresh_catalogs(&mut self, reason: CatalogRefresh) {
-        if let Some(catalog) = self.assets.refresh(
+        let owners = self.owners();
+        if let Some(catalog) = owners.assets.refresh(
             reason,
-            self.io.as_ref(),
-            self.doc.save_path(),
-            self.doc.asset_base(),
-            self.preferences.get(),
+            owners.io,
+            owners.doc.save_path(),
+            owners.doc.asset_base(),
+            owners.preferences.get(),
         ) {
             self.set_filter_grooves(catalog);
         }

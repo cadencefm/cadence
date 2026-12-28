@@ -58,22 +58,22 @@ impl From<String> for MaterialQuery {
 
 impl App {
     pub(crate) fn cancel_material_search(&mut self) {
-        if let Some((_, origin)) = self.overlays.take_search() {
+        if let Some((_, origin)) = self.overlays_mut().take_search() {
             self.restore_navigation(origin);
         }
     }
 
     pub(super) fn handle_search_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self.overlays.edit_search(key) {
+        match self.overlays_mut().edit_search(key) {
             SearchInput::Accept => {
-                if let Some((accepted, origin)) = self.overlays.take_search() {
-                    self.workspace.accept_material_query(accepted);
-                    self.workspace.push_navigation(origin);
+                if let Some((accepted, origin)) = self.overlays_mut().take_search() {
+                    self.workspace_mut().accept_material_query(accepted);
+                    self.workspace_mut().push_navigation(origin);
                 }
             }
             SearchInput::Move(delta) => self.move_selection(delta),
             SearchInput::Filter => {
-                self.workspace.reset_bank_filter();
+                self.workspace_mut().reset_bank_filter();
                 let visible = self.visible_nodes();
                 if !visible
                     .iter()

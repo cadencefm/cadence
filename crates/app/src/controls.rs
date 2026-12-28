@@ -1,10 +1,11 @@
 //! Sound Rack, effect, lane, and placement control descriptors and edits.
 mod focus;
 use super::*;
+use crate::verbs::ObjectVerb;
 use cadence_core::params::{resolve_control_for_rack, ControlResolveError};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ControlTarget {
     Param(ParamRef),
     Mute(RackRef),
@@ -82,7 +83,7 @@ pub struct Control {
 
 impl App {
     pub fn rack_name(&self, rack: RackRef) -> &str {
-        self.doc.project().rack_name(rack).unwrap_or("Missing")
+        self.doc().project().rack_name(rack).unwrap_or("Missing")
     }
 
     pub fn all_racks(&self) -> Vec<RackRef> {
@@ -97,8 +98,32 @@ impl App {
         workspace::mixer::slots(self.project(), rack)
     }
 
-    pub(crate) fn clamp_mixer_slot(&mut self) {
-        self.workspace.repair_mixer_slot(self.doc.project());
+    /// The control selected on the Mixer's current strip.
+    pub(crate) fn mixer_control(&self) -> Option<ControlTarget> {
+        workspace::mixer::control(self.project(), self.selected_rack(), self.mixer_ui().slot())
+    }
+
+    /// The control selected in the focused lens. A Mixer strip and a rack's own channel
+    /// answer alike, so opening, resetting, linking and removing have one implementation.
+    pub(crate) fn focused_control(&self) -> Option<ControlTarget> {
+        if self.mixer_canvas_focused() {
+            return self.mixer_control();
+        }
+        self.deck_focused()
+            .then(|| self.selected_control())
+            .flatten()
+            .map(|control| control.target)
+    }
+
+    /// The effect the focused lens is on: an Effect deck's own, or a selected insert.
+    pub(crate) fn focused_effect(&self) -> Option<Id> {
+        if let (true, Detail::Effect(id)) = (self.deck_focused(), self.detail()) {
+            return Some(id);
+        }
+        match self.focused_rack_item()?.object() {
+            EntityRef::Effect(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// Human-readable status readout for the currently focused Mixer strip row.
@@ -153,7 +178,7 @@ impl App {
             }
             MixerSlot::Duck(idx) => {
                 if let Some(duck) = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()
@@ -174,7 +199,7 @@ impl App {
     }
 
     pub(crate) fn rack_chain(&self, rack: RackRef) -> &[EffectDevice] {
-        self.doc.project().rack_chain(rack).unwrap_or(&[])
+        self.doc().project().rack_chain(rack).unwrap_or(&[])
     }
 
     /// Return the Effect device ID at `slot` inside `rack`'s post-fader FX chain, if present.
@@ -182,32 +207,10 @@ impl App {
         self.rack_chain(rack).get(slot).map(|d| d.id)
     }
 
-    pub(crate) fn mixer_focused_insert(&self, idx: usize) -> Option<Id> {
-        self.rack_chain(self.selected_rack()).get(idx).map(|d| d.id)
-    }
-
-    pub(crate) fn mixer_focused_send(&self, idx: usize) -> Option<(Id, Id)> {
-        let RackRef::Rack(rack_id) = self.selected_rack() else {
-            return None;
-        };
-        let (target, _) = self.rack_send_targets(rack_id).get(idx).copied()?;
-        Some((rack_id, target))
-    }
-
-    pub(crate) fn mixer_focused_duck(&self, idx: usize) -> Option<Id> {
-        self.doc
-            .project()
-            .ducks
-            .iter()
-            .filter(|d| d.target == self.selected_rack())
-            .nth(idx)
-            .map(|d| d.id)
-    }
-
     /// All project nodes eligible as a Filter rhythmic envelope trigger source,
     /// matching `Project::validate()` and `Action::SetFilterEnvSource` (all non-Degree nodes).
     pub(crate) fn filter_env_node_candidates(&self) -> Vec<Id> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let counts = project.pointer_counts();
         project
             .nodes
@@ -231,11 +234,11 @@ impl App {
     }
 
     pub fn effect(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {
-        self.doc.project().device(id)
+        self.doc().project().device(id)
     }
 
     pub(super) fn out_strip(&self, rack: RackRef) -> Option<&cadence_core::mixer::OutStrip> {
-        self.doc.project().rack_out(rack)
+        self.doc().project().rack_out(rack)
     }
     pub(super) fn effect_edit(
         &self,
@@ -276,7 +279,7 @@ impl App {
         if let Some(pl) = lane.placements.first() {
             return Some((ChainSite::Placement(pl.id), pl.node));
         }
-        for item in self.doc.project().sheet_items() {
+        for item in self.doc().project().sheet_items() {
             if item.lane() == lane_id {
                 if let Some(pl) = item.as_play() {
                     return Some((ChainSite::Placement(pl.id), pl.node));
@@ -366,7 +369,7 @@ impl App {
     /// Collect all `TransformOp::Control` stages reachable from lanes naming `rack_id`,
     /// recording lane provenance so duplicate `Control · <target>` rows can be disambiguated.
     pub(crate) fn rack_control_stages(&self, rack_id: Id) -> Vec<RackControlStage> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut by_stage: std::collections::BTreeMap<Id, RackControlStage> =
             std::collections::BTreeMap::new();
         for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
@@ -430,10 +433,7 @@ impl App {
             );
             if is_filter && p.param == EffectParam::EnvPattern {
                 let src_display = match custom_node_id {
-                    Some(nid) => self.node(nid).map_or_else(
-                        || format!("Node #{nid}"),
-                        |node| format!("Node: {}", node.display_name()),
-                    ),
+                    Some(nid) => format!("Node: {}", self.project().node_name(nid)),
                     None => "Groove Bank".into(),
                 };
                 result.push(text(
@@ -482,7 +482,7 @@ impl App {
             ControlTarget::Bypass(id),
         ));
         for modulation in self
-            .doc
+            .doc()
             .project()
             .modulations
             .iter()
@@ -495,8 +495,7 @@ impl App {
             result.push(text(
                 "LINKS",
                 &format!("Mod · {} · {param_label}", modulation.name),
-                self.node(modulation.node)
-                    .map_or_else(|| "Missing".into(), Node::display_name),
+                self.project().node_name(modulation.node),
                 ControlTarget::ModulationLink {
                     id: modulation.id,
                     node: modulation.node,
@@ -504,7 +503,7 @@ impl App {
             ));
         }
         let mut fx_macros: Vec<&cadence_core::macros::MacroControl> =
-            self.doc.project().macros.iter().collect();
+            self.doc().project().macros.iter().collect();
         fx_macros.sort_by_key(|m| m.index);
         for mac in fx_macros {
             for (b_idx, binding) in mac.bindings.iter().enumerate() {
@@ -865,8 +864,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(stage.curve_id)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(stage.curve_id),
                                 ControlTarget::ControlStage {
                                     stage: stage.stage_id,
                                     curve: stage.curve_id,
@@ -908,7 +906,7 @@ impl App {
                     result.push(text(
                         "OUT",
                         "Mute",
-                        if self.doc.flags().rack_muted(rack_ref) {
+                        if self.doc().flags().rack_muted(rack_ref) {
                             "Muted"
                         } else {
                             "Off"
@@ -920,7 +918,7 @@ impl App {
                         result.push(text(
                             "OUT",
                             "Solo",
-                            if self.doc.flags().rack_solo(rack_ref) {
+                            if self.doc().flags().rack_solo(rack_ref) {
                                 "Solo"
                             } else {
                                 "Off"
@@ -968,7 +966,7 @@ impl App {
 
                     // Macro bindings & modulations targeting this Rack's voice, Out strip, or sends.
                     let mut sorted_macros: Vec<&cadence_core::macros::MacroControl> =
-                        self.doc.project().macros.iter().collect();
+                        self.doc().project().macros.iter().collect();
                     sorted_macros.sort_by_key(|m| m.index);
                     for mac in sorted_macros {
                         for (b_idx, binding) in mac.bindings.iter().enumerate() {
@@ -998,7 +996,7 @@ impl App {
                             }
                         }
                     }
-                    for m in &self.doc.project().modulations {
+                    for m in &self.doc().project().modulations {
                         let label = match m.target {
                             addr if rack_ref.id().is_some_and(|id| {
                                 addr.as_voice().is_some_and(|(r, _)| r == id)
@@ -1028,8 +1026,7 @@ impl App {
                             result.push(text(
                                 "LINKS",
                                 &label,
-                                self.node(m.node)
-                                    .map_or_else(|| "Missing".into(), Node::display_name),
+                                self.project().node_name(m.node),
                                 ControlTarget::ModulationLink {
                                     id: m.id,
                                     node: m.node,
@@ -1038,7 +1035,7 @@ impl App {
                         }
                     }
                     for d in self
-                        .doc
+                        .doc()
                         .project()
                         .ducks
                         .iter()
@@ -1087,7 +1084,7 @@ impl App {
             ContextMode::Follow => "Follow (by time)".into(),
             ContextMode::Own => "Own (section)".into(),
             ContextMode::Instance(inst_id) => {
-                let project = self.doc.project();
+                let project = self.doc().project();
                 match project
                     .instance(inst_id)
                     .and_then(|i| Some((i, project.section(i.section)?)))
@@ -1112,7 +1109,7 @@ impl App {
         if home != Home::Song {
             out.push(ContextMode::Own);
         }
-        let mut instances: Vec<&SectionInstance> = self.doc.project().instances.iter().collect();
+        let mut instances: Vec<&SectionInstance> = self.doc().project().instances.iter().collect();
         instances.sort_by_key(|i| i.start_step);
         for inst in instances {
             out.push(ContextMode::Instance(inst.id));
@@ -1121,7 +1118,7 @@ impl App {
     }
 
     pub(crate) fn format_placement_starts(&self, start_step: i32, home: Home) -> String {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let bar_map = project.bar_map();
         let song_pos = if start_step < 0 {
             let steps = -start_step;
@@ -1134,7 +1131,7 @@ impl App {
             let step_in_bar = (start_step as u64 - span.start_step) + 1;
             format!("bar {} · step {step_in_bar}", span.bar + 1)
         };
-        let Some(placed) = self.placed_section_of(home) else {
+        let Some(placed) = self.song_form().placed_in(home) else {
             return song_pos;
         };
         let local = i64::from(start_step) - i64::from(placed.start_step);
@@ -1191,7 +1188,7 @@ impl App {
     pub(crate) fn selected_control(&self) -> Option<Control> {
         self.control_descriptors()
             .into_iter()
-            .nth(self.workspace.control_cursor())
+            .nth(self.workspace().control_cursor())
     }
     pub(crate) fn nudge_control(
         &mut self,
@@ -1201,7 +1198,7 @@ impl App {
     ) -> Result<Outcome> {
         let Some(control) = self
             .control_descriptors()
-            .get(self.workspace.control_cursor())
+            .get(self.workspace().control_cursor())
             .cloned()
         else {
             return Ok(Outcome::default());
@@ -1222,28 +1219,26 @@ impl App {
                 self.nudge_node_parameter(node, direction, coarse, coalesce)
             }
             ControlTarget::ControlStage { stage, .. } => {
-                let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(stage, !bypassed)
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(stage)))
             }
             ControlTarget::Score(target) => {
                 self.nudge_score_control(target, direction, coarse, coalesce)
             }
             ControlTarget::Mute(rack) => {
-                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Rack(rack)))
             }
             ControlTarget::Solo(rack) => {
-                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Rack(rack)))
             }
             ControlTarget::LaneMute(lane) => {
-                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Lane(lane)))
             }
             ControlTarget::LaneSolo(lane) => {
-                self.set_lane_solo(lane, !self.effective_lane_solo(lane))
+                self.run_object_command(ObjectVerb::Solo.on(EntityRef::Lane(lane)))
             }
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
-                id,
-                !self.effect(id).context("Effect missing")?.1.bypassed,
-            ),
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Effect(id)))
+            }
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
@@ -1284,7 +1279,7 @@ impl App {
                     candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
                 let position = self.rack_chain(next_rack).len();
                 let out = self.apply_move_effect(id, next_rack, position)?;
-                self.workspace.select_rack(next_rack);
+                self.workspace_mut().select_rack(next_rack);
                 Ok(out)
             }
             ControlTarget::EffectSlot(id) => {
@@ -1293,7 +1288,7 @@ impl App {
             ControlTarget::DuckDepth(id) => self.nudge_duck_depth(id, direction, coarse, coalesce),
             ControlTarget::DuckRecovery(id) => {
                 let mut duck = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()
@@ -1327,10 +1322,10 @@ impl App {
         let max_idx = chain.len().saturating_sub(1) as isize;
         let next = (pos as isize + delta).clamp(0, max_idx) as usize;
         if next == pos {
-            self.feedback.show(if delta < 0 {
-                "Effect is already first in chain".into()
+            self.set_status(if delta < 0 {
+                "Effect is already first in chain"
             } else {
-                "Effect is already last in chain".into()
+                "Effect is already last in chain"
             });
             return Ok(Outcome::default());
         }
@@ -1355,7 +1350,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let current = r.out.output;
-        let targets = cadence_core::mixer::valid_output_targets(&self.doc.project().racks, id);
+        let targets = cadence_core::mixer::valid_output_targets(&self.doc().project().racks, id);
         if targets.len() <= 1 {
             return Ok(Outcome::default());
         }
@@ -1374,7 +1369,7 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         let mut duck = self
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -1395,14 +1390,14 @@ impl App {
 
     /// Reset the currently focused object-deck control to its default value (`0` or `Alt+Click`).
     pub(crate) fn reset_focused_control(&mut self) -> Result<Outcome> {
-        let Some(control) = self
-            .control_descriptors()
-            .get(self.workspace.control_cursor())
-            .cloned()
-        else {
-            return Ok(Outcome::default());
-        };
-        match control.target {
+        match self.focused_control() {
+            Some(target) => self.reset_control(target),
+            None => Ok(Outcome::default()),
+        }
+    }
+
+    fn reset_control(&mut self, target: ControlTarget) -> Result<Outcome> {
+        match target {
             ControlTarget::Param(address) => self.reset_param_default(address),
             ControlTarget::Chain { node, .. } => {
                 if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
@@ -1421,7 +1416,7 @@ impl App {
             }
             ControlTarget::DuckDepth(id) => {
                 let mut duck = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()
@@ -1434,7 +1429,7 @@ impl App {
             }
             ControlTarget::DuckRecovery(id) => {
                 let mut duck = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()

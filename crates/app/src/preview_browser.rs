@@ -271,13 +271,13 @@ pub(crate) struct ProjectPreview<T> {
 
 impl<T: Clone> ProjectPreview<T> {
     pub(crate) fn capture(app: &App, state: T) -> Self {
-        let doc = &app.doc;
+        let doc = app.doc();
         let base = PreviewSnapshot {
             document: PreviewDocument {
                 project: doc.project().clone(),
                 flags: doc.flags().clone(),
                 compiled: doc.compiled().clone(),
-                samples: app.assets.sample_paths(),
+                samples: app.assets().sample_paths(),
             },
             state,
         };
@@ -328,7 +328,7 @@ mod tests {
         let rack = app.project().lanes[0].rack;
         app.open_rack(crate::RackRef::Rack(rack)).unwrap();
         app.open_preset_browser_view().unwrap();
-        let browser = app.overlays.preset_browser_mut().unwrap();
+        let browser = app.overlays_mut().preset_browser_mut().unwrap();
         let original = &browser.session.original().state.patch;
         browser.list.cursor = browser
             .list
@@ -375,7 +375,7 @@ mod tests {
         assert!(app.has_preview_browser());
         let path = PathBuf::from("/virtual/snapshot.json");
         app.save_project(&path).unwrap();
-        let (saved, flags) = crate::load_document_with_io(app.io.as_ref(), &path).unwrap();
+        let (saved, flags) = crate::load_document_with_io(app.io().as_ref(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
         assert!(app.has_preview_browser());
@@ -419,8 +419,8 @@ mod tests {
         })
         .unwrap();
         let expected = app.project().clone();
-        assert!(preview.restore_into(&mut app.doc).is_err());
-        assert!(preview.consume_restore_into(&mut app.doc).is_err());
+        assert!(app.restore_preview(&preview).is_err());
+        assert!(app.end_preview(preview).is_err());
         assert_eq!(app.project(), &expected);
     }
 }

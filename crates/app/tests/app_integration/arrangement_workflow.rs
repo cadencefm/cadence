@@ -305,7 +305,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     );
     a.press_keys(["s"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.selected_node(), a.cursor(), a.scope()),
+        (a.active_canvas(), a.selected_node(), a.cursor(), a.scope()),
         (Workspace::Pattern, Some(1), 4, EditScope::Definition)
     );
     assert_eq!(a.arrange_ui().step, 43);
@@ -317,7 +317,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     assert_eq!((a.selected_node(), a.cursor()), (Some(2), 24));
     a.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.focus()),
+        (a.active_canvas(), a.focus()),
         (Workspace::Arrange, Focus::Canvas)
     );
     assert!(!a.is_arrangement_inspection());
@@ -3950,10 +3950,10 @@ fn edit_section_draft_edits_section_harmony_field() {
         None
     );
 
-    // Press `r` on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
+    // `Q` then Edit Section on Chorus in Arrange -> EDIT SECTION draft exposes Key, Harmony, Tempo, and Feel.
     app.open_deck(DeckKind::Arrange).unwrap();
     app.set_arrange_cursor(None, 0);
-    app.press_keys(["r"]).unwrap();
+    app.press_keys(["q", "e"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let wf_view = app.authoring_view().expect("EDIT SECTION workflow");
     assert_eq!(wf_view.title, "EDIT SECTION");
@@ -3987,8 +3987,9 @@ fn edit_section_draft_edits_section_harmony_field() {
         Some("follows Lift Chords")
     );
 
-    // Re-open EDIT SECTION (`r`) and clear harmony back to None (`n` shortcut) cleanly.
-    app.press_keys(["r", "Enter", "Enter", "Enter", "Enter", "n", "Ctrl+Enter"])
+    // Re-open EDIT SECTION and clear harmony back to None (`n` shortcut) cleanly.
+    app.press_keys(["q", "e"]).unwrap();
+    app.press_keys(["Enter", "Enter", "Enter", "Enter", "n", "Ctrl+Enter"])
         .unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(

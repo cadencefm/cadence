@@ -120,9 +120,7 @@ impl WorkflowDraft {
         }
         for lane in &project.lanes {
             for pl in &lane.placements {
-                let nname = project
-                    .node(pl.node)
-                    .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                let nname = project.node_name(pl.node);
                 out.item(
                     Some(pl.id),
                     format!("{} · {} #{}", lane.name, nname, pl.id),
@@ -136,9 +134,7 @@ impl WorkflowDraft {
                 let lname = project
                     .lane(item.lane())
                     .map_or("Lane", |l| l.name.as_str());
-                let nname = project
-                    .node(pl.node)
-                    .map_or_else(|| format!("Node #{}", pl.node), |n| n.display_name());
+                let nname = project.node_name(pl.node);
                 out.item(
                     Some(pl.id),
                     format!("{lname} · {nname} #{}", pl.id),

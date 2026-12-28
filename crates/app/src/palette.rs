@@ -1,5 +1,6 @@
 //! Fuzzy Action Palette (`` ` `` / `Cmd+K` -> `ActiveOverlay::Palette`).
 use super::*;
+use crate::verbs::{ObjectCommand, ObjectVerb};
 use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
 
 /// Semantic accent tone for an Action Palette category pill.
@@ -100,8 +101,7 @@ enum PaletteAction {
     BrowsePresets,
     SavePreset,
     BrowseFilterGrooves,
-    RenameEntity(EntityRef),
-    DeleteEntity(EntityRef),
+    Object(ObjectCommand),
     ToggleJam,
     ToggleStage,
     KeepLiveValue {
@@ -273,19 +273,19 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 impl App {
     /// Open the Fuzzy Action Palette (`` ` `` or `Cmd/Ctrl+K`), optionally pre-populated with `initial`.
     pub(crate) fn open_palette(&mut self, initial: String) {
-        self.feedback.clear();
+        self.feedback_mut().clear();
 
         let palette = PaletteState::new(self.build_palette_entries(), initial);
-        self.overlays.open_palette(Box::new(palette));
+        self.overlays_mut().open_palette(Box::new(palette));
     }
 
     fn focused_live_value_target(&self) -> Option<ParamRef> {
         if let Some(addr) = self.focused_param_address() {
-            if self.session.performance().live_value(addr).is_some() {
+            if self.session().performance().live_value(addr).is_some() {
                 return Some(addr);
             }
         }
-        self.session
+        self.session()
             .performance()
             .live_values()
             .last()
@@ -293,7 +293,7 @@ impl App {
     }
 
     fn build_palette_entries(&self) -> Vec<PaletteEntry> {
-        let p = self.doc.project();
+        let p = self.doc().project();
         let mut entries: Vec<PaletteEntry> =
             Vec::with_capacity(96 + p.sections.len() + p.nodes.len() + p.racks.len());
 
@@ -423,7 +423,7 @@ impl App {
             "Rename Sound Rack",
             format!("Rename {active_rack_label}"),
             "rename rack instrument channel sound bus strip",
-            PaletteAction::RenameEntity(EntityRef::Rack(active_rack_target)),
+            PaletteAction::Object(ObjectVerb::Rename.on(EntityRef::Rack(active_rack_target))),
         );
         push(
             &mut entries,
@@ -431,7 +431,7 @@ impl App {
             "Delete Sound Rack",
             format!("Delete {active_rack_label} (with dependency confirmation)"),
             "delete remove rack instrument channel bus sound",
-            PaletteAction::DeleteEntity(EntityRef::Rack(active_rack_target)),
+            PaletteAction::Object(ObjectVerb::Delete.on(EntityRef::Rack(active_rack_target))),
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
         let shortcuts = self.palette_shortcuts();
@@ -451,7 +451,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.session.performance().playing {
+            if self.session().performance().playing {
                 "Pause Playback"
             } else {
                 "Play Song"
@@ -463,7 +463,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.session.takes().armed {
+            if self.session().takes().armed {
                 "Disarm Take Recording"
             } else {
                 "Arm Take Recording"
@@ -553,7 +553,7 @@ impl App {
                         "Toggle silence on '{}' at bar {}",
                         lane.name,
                         bar_map
-                            .bar_at_step(u64::from(self.workspace.arrange().step))
+                            .bar_at_step(u64::from(self.workspace().arrange().step))
                             .bar
                             + 1
                     )
@@ -704,7 +704,7 @@ impl App {
         push(
             &mut entries,
             "LIVE",
-            if self.session.is_staging() {
+            if self.session().is_staging() {
                 "Fire / Finish Staged Changes"
             } else {
                 "Stage Live Changes"
@@ -713,7 +713,7 @@ impl App {
             "stage staging fire synchronized live launch",
             PaletteAction::ToggleStage,
         );
-        let live_val_count = self.session.performance().live_values().len();
+        let live_val_count = self.session().performance().live_values().len();
         let focused_live_desc = self.focused_live_value_target().map_or_else(
             || "Commit active live value as a curve breakpoint (or constant if undriven)".into(),
             |addr| {
@@ -900,7 +900,7 @@ impl App {
             );
             // What can be done with the section at the Arrange cursor's bar.
             let here = bar_map
-                .bar_at_step(u64::from(self.workspace.arrange().step))
+                .bar_at_step(u64::from(self.workspace().arrange().step))
                 .bar
                 + 1;
             let placed_here = self
@@ -1122,7 +1122,7 @@ impl App {
             );
         }
         for m in &p.modulations {
-            let node = self.node_name(m.node);
+            let node = self.project().node_name(m.node);
             let target = crate::links_ui::format_modulation_target(p, m.target);
             push(
                 &mut entries,
@@ -1154,7 +1154,7 @@ impl App {
     }
 
     pub fn palette_view(&self) -> Option<PaletteView> {
-        let state = self.overlays.palette()?;
+        let state = self.overlays().palette()?;
         let list = &state.list;
         let cursor = list.cursor;
         let items = state
@@ -1188,15 +1188,15 @@ impl App {
             return Ok(Outcome::default());
         }
         if key.code == crate::commands::dialog::CANCEL {
-            self.overlays.take_palette();
-            self.feedback.show("Action Palette closed".into());
+            self.overlays_mut().take_palette();
+            self.set_status("Action Palette closed");
             return Ok(Outcome::default());
         }
 
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 commands::CLEAR_TEXT => {
-                    if let Some(p) = self.overlays.palette_mut() {
+                    if let Some(p) = self.overlays_mut().palette_mut() {
                         p.list.query.clear();
                         p.rank();
                     }
@@ -1230,14 +1230,14 @@ impl App {
                 self.activate_palette_selection()
             }
             KeyCode::Backspace => {
-                if let Some(p) = self.overlays.palette_mut() {
+                if let Some(p) = self.overlays_mut().palette_mut() {
                     p.list.query.pop();
                     p.rank();
                 }
                 Ok(Outcome::default())
             }
             KeyCode::Char(c) if !c.is_control() => {
-                if let Some(p) = self.overlays.palette_mut() {
+                if let Some(p) = self.overlays_mut().palette_mut() {
                     if p.list.query.len() < 2048 {
                         p.list.query.push(c);
                         p.rank();
@@ -1250,13 +1250,13 @@ impl App {
     }
 
     pub(crate) fn activate_palette_selection(&mut self) -> Result<Outcome> {
-        let Some(state) = self.overlays.take_palette() else {
+        let Some(state) = self.overlays_mut().take_palette() else {
             return Ok(Outcome::default());
         };
         let Some(&index) = state.matches.get(state.list.cursor) else {
             let q = state.list.query.trim();
             if !q.is_empty() {
-                self.feedback.show(format!("No matching action for '{q}'"));
+                self.set_status(format!("No matching action for '{q}'"));
             }
             return Ok(Outcome::default());
         };
@@ -1265,7 +1265,7 @@ impl App {
     }
 
     pub(crate) fn move_palette_cursor(&mut self, delta: isize) {
-        if let Some(state) = self.overlays.palette_mut() {
+        if let Some(state) = self.overlays_mut().palette_mut() {
             if state.len() > 0 {
                 state.list.cursor =
                     (state.list.cursor as isize + delta).rem_euclid(state.len() as isize) as usize;
@@ -1290,26 +1290,19 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::RenameEffect => {
-                let id = match self.detail() {
-                    Detail::Effect(id) => Some(id),
-                    _ => self.focused_effect_for_reorder().or_else(|| {
-                        if let MixerSlot::Insert(idx) = self.mixer_ui().slot() {
-                            self.mixer_focused_insert(idx)
-                        } else {
-                            self.rack_chain(self.selected_rack()).first().map(|d| d.id)
-                        }
-                    }),
-                }
-                .context("Select or open an effect to rename")?;
-                self.begin_rename_entity(EntityRef::Effect(id))
+                let id = self
+                    .focused_effect()
+                    .or_else(|| self.rack_chain(self.selected_rack()).first().map(|d| d.id))
+                    .context("Select or open an effect to rename")?;
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Effect(id)))
             }
             Op::RenameNode => {
                 let id = self.selected_node().context("Select a node to rename")?;
-                self.begin_rename_entity(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Node(id)))
             }
             Op::RenameLane => {
                 let id = self.selected_lane().context("Select a lane to rename")?;
-                self.begin_rename_entity(EntityRef::Lane(id))
+                self.run_object_command(ObjectVerb::Rename.on(EntityRef::Lane(id)))
             }
             Op::ReloadSamples => Ok(self.apply_reload_samples()),
             Op::ReloadPresets => {
@@ -1427,14 +1420,7 @@ impl App {
             }
             Op::ForkNode => {
                 let id = self.selected_node().context("Select a node to fork")?;
-                let source = self.node(id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc.project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply_fork_node(id, name, None)
+                self.apply_fork_node(id, None, None)
             }
             Op::FreezeNode => {
                 let id = self.selected_node().context("Select a node to freeze")?;
@@ -1451,16 +1437,14 @@ impl App {
             }
             Op::DeleteNode => {
                 let id = self.selected_node().context("Select a node to delete")?;
-                self.request_delete_entity(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Delete.on(EntityRef::Node(id)))
             }
             Op::ToggleTransformBypass => {
-                if let Some(res) = self.detail_toggle_chain_bypass() {
-                    return res;
-                }
                 let id = self
-                    .selected_node()
+                    .selected_chain_stage()
+                    .or_else(|| self.selected_node())
                     .context("Select a transform stage to bypass")?;
-                self.toggle_entity_bypass(EntityRef::Node(id))
+                self.run_object_command(ObjectVerb::Switch.on(EntityRef::Node(id)))
             }
             Op::AddControlTransform => {
                 let site = self.active_chain_site().context(
@@ -1498,9 +1482,9 @@ impl App {
                 Ok(Outcome::default())
             }
             Op::SetTheme(theme) => {
-                self.preferences.theme(theme);
+                self.preferences_mut().theme(theme);
                 self.maybe_persist_config();
-                self.feedback.show(format!("Theme → {}", theme.label()));
+                self.set_status(format!("Theme → {}", theme.label()));
                 Ok(Outcome::default())
             }
             Op::OpenHelp => {
@@ -1530,8 +1514,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::BrowseFilterGrooves => self.open_groove_browser(),
-            PaletteAction::RenameEntity(entity) => self.begin_rename_entity(entity),
-            PaletteAction::DeleteEntity(entity) => self.request_delete_entity(entity),
+            PaletteAction::Object(command) => self.run_object_command(command),
             PaletteAction::ToggleJam => Ok(if self.is_jam() {
                 self.leave_jam()
             } else {
@@ -1546,7 +1529,7 @@ impl App {
             }
             PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
             PaletteAction::ReleaseLiveValues => self.release_live_values(),
-            PaletteAction::PlayPause => self.apply_play(!self.session.performance().playing),
+            PaletteAction::PlayPause => self.apply_play(!self.session().performance().playing),
             PaletteAction::SetSectionConductor(section, slot) => match section {
                 Some(section) => {
                     self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())
@@ -1580,7 +1563,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::JumpSection(id) => {
-                if self.doc.project().sections.iter().any(|s| s.id == id) {
+                if self.doc().project().sections.iter().any(|s| s.id == id) {
                     let key_hint = self.section_key_char(id);
                     return self.trigger_section_jump_by_id(id, key_hint);
                 }
@@ -1595,10 +1578,11 @@ impl App {
             }
             PaletteAction::PlaceSection(id) => self.apply_place_section(
                 id,
-                self.doc
+                self.doc()
                     .project()
                     .bar_map()
-                    .snap_bar_down(u64::from(self.workspace.arrange().step)) as u32,
+                    .snap_bar_down(u64::from(self.workspace().arrange().step))
+                    as u32,
             ),
             PaletteAction::UnplaceSection(instance) => self.apply_unplace_section(instance),
             PaletteAction::CaptureSection(id) => {
@@ -1606,16 +1590,16 @@ impl App {
                     .section_at_cursor()
                     .is_some_and(|placed| placed.section == id);
                 let at_step = (!under_cursor).then(|| {
-                    self.doc
+                    self.doc()
                         .project()
                         .bar_map()
-                        .snap_bar_down(u64::from(self.workspace.arrange().step))
+                        .snap_bar_down(u64::from(self.workspace().arrange().step))
                         as u32
                 });
                 self.capture_section(id, at_step)
             }
             PaletteAction::DetachSection(id) => {
-                self.detach_section(id, Some(self.workspace.arrange().step))
+                self.detach_section(id, Some(self.workspace().arrange().step))
             }
             PaletteAction::OwnSectionBlock => self.own_section_block(None),
             PaletteAction::RevertSectionBlock(placement) => self.revert_section_block(placement),
@@ -1653,7 +1637,7 @@ impl App {
             PaletteAction::OpenLane(id) => {
                 ensure!(self.lane(id).is_some(), "Lane missing");
                 self.push_back();
-                self.workspace.select_lane(Some(id));
+                self.workspace_mut().select_lane(Some(id));
                 self.go_to_deck(self.workspace_deck(Workspace::Arrange))?;
                 self.select_at_cursor();
                 Ok(Outcome::default())
@@ -1664,7 +1648,7 @@ impl App {
             }
             PaletteAction::OpenModulation(id) => {
                 ensure!(
-                    self.doc.project().modulations.iter().any(|m| m.id == id),
+                    self.doc().project().modulations.iter().any(|m| m.id == id),
                     "Modulation missing"
                 );
                 self.begin_workflow(WorkflowKind::EditModulation(id))

@@ -29,6 +29,7 @@ struct InputLoss {
 pub(crate) struct MidiRecordingStep {
     pub document: u64,
     pub node: Id,
+    pub pass: u64,
     pub transport: u64,
     pub song: u64,
 }

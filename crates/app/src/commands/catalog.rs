@@ -1194,6 +1194,7 @@ mod tests {
                 zone_id: 1,
                 cable_id,
             },
+            RadialTarget::VoiceRack { rack_id: kit_id },
             RadialTarget::RackZone {
                 rack_id: kit_id,
                 zone_id: 1,
