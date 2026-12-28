@@ -929,6 +929,21 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_messages_are_counted_and_take_no_room_in_the_ring() {
+        let (mut sender, mut receiver) = channel();
+        for _ in 0..MIDI_RING_CAP {
+            sender.skip();
+        }
+        let key = MidiMessage::NoteOff {
+            channel: 0,
+            note: 60,
+        };
+        assert!(sender.push(0, key));
+        assert_eq!(receiver.unsupported(), MIDI_RING_CAP as u64);
+        assert_eq!(receiver.drain(MIDI_RING_CAP), [received(key)]);
+    }
+
+    #[test]
     fn driver_time_measures_forward_and_refuses_a_clock_that_started_again() {
         let at = |micros| DriverTime { micros };
         let gap = at(812_345_600_500).checked_since(at(812_345_600_000));
