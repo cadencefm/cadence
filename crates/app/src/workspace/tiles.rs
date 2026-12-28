@@ -108,6 +108,15 @@ impl TileWorkspace {
             .voice_rack(project)
             .and_then(|rack| self.sampler_target_for_rack(project, rack));
         self.layout.retarget_unpinned(|tile| {
+            let rack = &tile.deck.state.material;
+            let shows_selection = tile.deck.kind == DeckKind::Pattern
+                && selection
+                    .node()
+                    .map(|id| Target::Node(rack.stage_in_scope(project, id)))
+                    == Some(tile.deck.target);
+            if shows_selection {
+                return None;
+            }
             tile.deck
                 .kind
                 .follow_target(selection, || visit, || sampler)

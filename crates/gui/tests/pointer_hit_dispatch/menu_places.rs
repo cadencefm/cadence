@@ -97,6 +97,16 @@ fn a_dial_turned_from_the_score_follows_the_racks_edit_scope() {
         let own = &app.project().instance(visit).unwrap().node_overrides;
         assert_eq!(own.len(), 1, "{}", app.status());
         assert_eq!(app.layout().focused().unwrap().kind, DeckKind::Arrange);
+        let rack_scope = |app: &App| {
+            let (frame, _) = render_frame(app);
+            let rack = find_pattern_view(&frame).material_rack.as_ref().unwrap();
+            rack.edit_scope
+        };
+        assert_eq!(rack_scope(&app), MaterialEditScope::ThisVisit(visit));
+        app.press_keys(["Esc", "Ctrl+z"]).unwrap();
+        let own = &app.project().instance(visit).unwrap().node_overrides;
+        assert!(own.is_empty());
+        assert_eq!(rack_scope(&app), MaterialEditScope::ThisVisit(visit));
     }
 
     let (mut app, placement, node) = stage_beside_the_score();
