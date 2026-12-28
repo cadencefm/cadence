@@ -1283,12 +1283,8 @@ impl App {
         } = address
         {
             if value <= 0.0 {
-                let label = if default_label.starts_with("Reset ") {
-                    default_label
-                } else {
-                    "Song feel is straight".into()
-                };
-                return Ok((vec![Edit::SetFeel { amount: None }], label));
+                let edit = Edit::SetFeel { amount: None };
+                return Ok((vec![edit], "Song feel is straight".into()));
             }
         }
 
