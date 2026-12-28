@@ -257,13 +257,13 @@ impl Workspace {
 
 impl App {
     pub fn macro_ui(&self) -> &MacroUiState {
-        self.workspace.macros()
+        self.workspace().macros()
     }
 
     /// Uniform semantic focus coordinate across the active Lens.
     pub fn focus_context(&self) -> FocusContext {
-        let tile_id = self.workspace.layout.focus();
-        let tile = self.workspace.layout.tile(tile_id);
+        let tile_id = self.workspace().layout.focus();
+        let tile = self.workspace().layout.tile(tile_id);
         let kind = tile.map(|t| t.deck.kind);
         let material = tile
             .filter(|t| t.deck.kind == DeckKind::Pattern)
@@ -303,7 +303,7 @@ impl App {
         };
         let step = match kind {
             Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
-            _ => Some(self.workspace.arrange().step),
+            _ => Some(self.workspace().arrange().step),
         };
         let musical_scope = material.map_or_else(MaterialEditScope::default, |m| m.edit_scope);
         let param = self.focused_automatable_control_param();
@@ -361,7 +361,7 @@ impl App {
             Some(HoveredEntity::ArrangeSection { instance_id }) => {
                 ctx.visit = Some(instance_id);
                 ctx.entity = self
-                    .doc
+                    .doc()
                     .project()
                     .instance(instance_id)
                     .map(|i| EntityRef::Section(i.section))
@@ -459,10 +459,10 @@ impl App {
             }
         }
         let pat_tile = self
-            .workspace
+            .workspace()
             .layout
             .active_tile_id_for_kind(DeckKind::Pattern)?;
-        match self.workspace.layout.deck(pat_tile)?.target {
+        match self.workspace().layout.deck(pat_tile)?.target {
             Target::Node(id) if self.node(id).is_some() => Some(id),
             _ => self.selected_node().filter(|&id| self.node(id).is_some()),
         }
@@ -586,7 +586,7 @@ mod tests {
 
         // Open a second sibling tile targeting the exact same Voice Rack.
         let second_tile = app
-            .workspace
+            .workspace_mut()
             .layout
             .split_tile(
                 first_tile,

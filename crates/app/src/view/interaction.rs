@@ -146,7 +146,7 @@ impl App {
             .collect();
         InteractionView {
             timeline: TimelineStamp {
-                document: self.doc.generation(),
+                document: self.doc().generation(),
                 revision: self.revision(),
             },
             drag: self.pointer_drag_session(),
@@ -225,9 +225,10 @@ mod tests {
         let mut app = App::new_in_memory(project, "afterglow.json".into()).unwrap();
         app.apply_workspace_preset(WorkspacePreset::Compose);
         for deck in targets {
+            let focus = app.layout().focus();
             let tile = app
-                .workspace
-                .split_deck(app.layout().focus(), SplitAxis::Horizontal, deck)
+                .workspace_mut()
+                .split_deck(focus, SplitAxis::Horizontal, deck)
                 .unwrap();
             app.toggle_tile_pin(tile).unwrap();
         }
@@ -374,7 +375,7 @@ mod tests {
         let mut app = App::new_in_memory(project, "shared-branches.json".into()).unwrap();
         let first = app.layout().find_kind(DeckKind::Pattern).unwrap();
         let second = app
-            .workspace
+            .workspace_mut()
             .split_deck(
                 first,
                 SplitAxis::Horizontal,

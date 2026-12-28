@@ -367,7 +367,7 @@ impl App {
 
         let heard_step = self.song_step_heard() as u32;
         let queued_section_start: Option<u64> = self
-            .session
+            .session()
             .performance()
             .pending()
             .iter()
@@ -468,7 +468,7 @@ impl App {
         form_return_arcs.truncate(4);
 
         let override_end = self
-            .session
+            .session()
             .performance()
             .heard_segment()
             .region
@@ -583,8 +583,8 @@ impl App {
                                     material_ranges: uses
                                         .as_mut()
                                         .map_or_else(Vec::new, |index| index.ranges(played)),
-                                    density_bins: self.workspace.cached_placement_density_bins(
-                                        &self.doc,
+                                    density_bins: self.workspace().cached_placement_density_bins(
+                                        self.doc(),
                                         p.node,
                                         played.until - played.from,
                                     ),
@@ -611,7 +611,7 @@ impl App {
                             placements.push(block);
                         }
                         let lane_ov = self.override_from(lane.id).and_then(|from| {
-                            let state = self.session.performance().lane_state(lane.id)?;
+                            let state = self.session().performance().lane_state(lane.id)?;
                             Some(ArrangeOverrideRow {
                                 node_id: state.entry.node,
                                 node_name: self
@@ -715,7 +715,7 @@ impl App {
             let lane_filter = (position.view == ArrangeView::Roll)
                 .then_some(position.lane())
                 .flatten();
-            let selected_event = position.selected_event(&self.doc).map(|n| n.key);
+            let selected_event = position.selected_event(self.doc()).map(|n| n.key);
             let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
             let (key_root, key_scale) = project.key_at(key_step);
             let prefers_flats = key_prefers_flats(key_root, key_scale);
@@ -778,7 +778,7 @@ impl App {
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
-            let live_values = self.session.performance().live_values();
+            let live_values = self.session().performance().live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
                     || !self.flags().lane_enabled(orig_lane.id)
@@ -788,7 +788,7 @@ impl App {
                 let Some(from_step) = self.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.session.performance().lane_state(orig_lane.id) else {
+                let Some(state) = self.session().performance().lane_state(orig_lane.id) else {
                     continue;
                 };
                 if project.rack(orig_lane.rack).is_none() {
@@ -1034,7 +1034,7 @@ impl App {
                 sheets,
                 lane_id,
                 song_step,
-                self.session.performance().live_values(),
+                self.session().performance().live_values(),
             ) else {
                 continue;
             };
@@ -1702,7 +1702,7 @@ mod tests {
             (ArrangeView::Roll, 0.25_f32),
             (ArrangeView::Roll, 0.5_f32),
         ] {
-            app.workspace.set_score_view(mode, None);
+            app.workspace_mut().set_score_view(mode, None);
             app.reset_deck_zoom(crate::DeckKind::Arrange);
             app.zoom_deck_horizontal(crate::DeckKind::Arrange, zoom);
             let view = app.build_arrange_view(app.score_viewport(), true, &snap);
@@ -1758,7 +1758,7 @@ mod tests {
         })
         .unwrap();
         app.observe_transport(4, 5, true, false);
-        app.workspace.set_score_view(ArrangeView::Roll, None);
+        app.workspace_mut().set_score_view(ArrangeView::Roll, None);
         let snap = AudioSnapshot {
             playing: true,
             absolute_step: 4,

@@ -6,15 +6,15 @@ use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, Pla
 
 impl App {
     pub fn follow_mode(&self) -> FollowMode {
-        self.session.follow().mode()
+        self.session().follow().mode()
     }
 
     pub fn live_projection(&self, observed_step: u64) -> LiveProjection<'_> {
-        self.session.projection(observed_step)
+        self.session().projection(observed_step)
     }
 
     pub(crate) fn playback_clock(&self, observed_step: u64) -> PlaybackClock {
-        if let Some(aud) = self.session.performance().audition.filter(|a| a.solo) {
+        if let Some(aud) = self.session().performance().audition.filter(|a| a.solo) {
             return PlaybackClock::Audition {
                 node: aud.node,
                 step: observed_step.saturating_sub(aud.anchor) as f64,
@@ -33,7 +33,7 @@ impl App {
     pub fn playback_request(&self, observed_step: u64) -> Option<PlaybackRequest> {
         self.playback_request_of(
             self.selected_node(),
-            self.workspace.pattern_scope(),
+            self.workspace().pattern_scope(),
             observed_step,
         )
     }
@@ -59,7 +59,7 @@ impl App {
     pub fn pattern_view_page(&self, observed_step: u64) -> Option<FollowPage> {
         self.pattern_page_of(
             self.selected_node(),
-            self.workspace.pattern_scope(),
+            self.workspace().pattern_scope(),
             self.cursor(),
             observed_step,
         )
@@ -75,14 +75,14 @@ impl App {
     ) -> Option<FollowPage> {
         let length = self.length_of(node, scope).max(1);
         let page_steps = self.pattern_visible_steps(length);
-        if !self.session.follow().active()
-            && self.workspace.pattern_state().pattern_free_pan
+        if !self.session().follow().active()
+            && self.workspace().pattern_state().pattern_free_pan
             && node == self.selected_node()
-            && scope == self.workspace.pattern_scope()
+            && scope == self.workspace().pattern_scope()
         {
             let max_start = length.saturating_sub(page_steps);
             let start = self
-                .workspace
+                .workspace()
                 .pattern_state()
                 .pattern_step_scroll
                 .min(max_start);
@@ -93,11 +93,11 @@ impl App {
                 origin: PageOrigin::Editing,
             });
         }
-        self.session
+        self.session()
             .follow()
             .pattern_page_live_sized(
-                self.doc.project(),
-                self.doc.flags(),
+                self.doc().project(),
+                self.doc().flags(),
                 self.live_projection(observed_step),
                 self.playback_request_of(node, scope, observed_step)?,
                 cursor,
@@ -107,7 +107,7 @@ impl App {
     }
 
     pub fn arrange_view_page(&self, observed_step: u64, visible_bars: usize) -> FollowPage {
-        self.score_page(self.workspace.score_state(), observed_step, visible_bars)
+        self.score_page(self.workspace().score_state(), observed_step, visible_bars)
     }
 
     pub(crate) fn score_page(
@@ -117,7 +117,7 @@ impl App {
         visible_bars: usize,
     ) -> FollowPage {
         score.page(
-            self.doc.project(),
+            self.doc().project(),
             self.follow_mode(),
             self.playback_clock(observed_step),
             visible_bars,
@@ -127,47 +127,47 @@ impl App {
     /// Commit the Arrange horizontal scrolloff anchor from current cursor/follow state (`&mut self`).
     pub(crate) fn sync_arrange_viewport(&mut self) {
         let visible_bars = self.arrange_visible_bars();
-        let page = self.arrange_view_page(self.session.transport().step, visible_bars);
-        self.workspace.align_score_page(page.start);
+        let page = self.arrange_view_page(self.session().transport().step, visible_bars);
+        self.workspace_mut().align_score_page(page.start);
     }
 
     pub(super) fn describe_follow(&mut self) {
-        self.feedback.show(
-            match self.session.follow().mode() {
-                FollowMode::Off => "Follow off · viewport uses editing position",
-                FollowMode::Active => "Follow on · viewport tracks playhead",
-                FollowMode::Suspended => "Follow suspended at playhead",
-            }
-            .into(),
-        );
+        self.set_status(match self.session().follow().mode() {
+            FollowMode::Off => "Follow off · viewport uses editing position",
+            FollowMode::Active => "Follow on · viewport tracks playhead",
+            FollowMode::Suspended => "Follow suspended at playhead",
+        });
     }
 
     /// Seed the target deck's editing cursor from the current playhead position
     /// before suspending Follow via manual scroll/pan/navigation, so the viewport hands off
     /// seamlessly at the playhead instead of snapping back to an old parked cursor.
     pub(crate) fn seed_cursor_from_playhead_for_deck(&mut self, deck: crate::layout::DeckKind) {
-        if !self.session.follow().active() || self.is_jam() {
+        if !self.session().follow().active() || self.is_jam() {
             return;
         }
         match deck {
             crate::layout::DeckKind::Arrange => {
                 if let PlaybackClock::Song { step } =
-                    self.playback_clock(self.session.transport().step)
+                    self.playback_clock(self.session().transport().step)
                 {
-                    let horizon = self.doc.project().arrangement_steps().max(1);
+                    let horizon = self.doc().project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
-                    let snapped = if self.workspace.arrange().view == crate::ArrangeView::Placements
-                    {
-                        self.doc.project().bar_map().snap_bar_down(u64::from(heard)) as u32
-                    } else {
-                        heard
-                    };
+                    let snapped =
+                        if self.workspace().arrange().view == crate::ArrangeView::Placements {
+                            self.doc()
+                                .project()
+                                .bar_map()
+                                .snap_bar_down(u64::from(heard)) as u32
+                        } else {
+                            heard
+                        };
                     self.move_score_cursor(None, snapped.min(horizon.saturating_sub(1) as u32));
                 }
             }
             crate::layout::DeckKind::Pattern => {
                 if let Some(step) = self
-                    .pattern_view_page(self.session.transport().step)
+                    .pattern_view_page(self.session().transport().step)
                     .and_then(|page| page.anchor)
                 {
                     self.set_cursor(step);
@@ -181,8 +181,8 @@ impl App {
     /// an instrument, so the view keeps following the performance, even through
     /// a typed Action.
     pub(super) fn suspend_follow(&mut self) {
-        if self.session.follow().active() && !self.is_jam() {
-            self.session.suspend_follow();
+        if self.session().follow().active() && !self.is_jam() {
+            self.session_mut().suspend_follow();
             self.describe_follow();
         }
     }
@@ -202,27 +202,28 @@ impl App {
 
     pub(crate) fn capture_cursor_follow_snapshot(&self) -> CursorFollowSnapshot {
         CursorFollowSnapshot {
-            workspace: self.workspace.viewport_anchors(),
-            take_bar: self.session.takes().cursor_bar,
-            audio_cursor: self.capture.devices().cursor,
+            workspace: self.workspace().viewport_anchors(),
+            take_bar: self.session().takes().cursor_bar,
+            audio_cursor: self.capture().devices().cursor,
         }
     }
 
     /// Re-engage cursor-following strictly for any deck whose explicit cursor/selection moved
     /// via a keyboard or pointer-click command (leaving wheel-panned decks stationary).
     pub(crate) fn sync_follow_after_cursor_change(&mut self, before: &CursorFollowSnapshot) {
-        self.workspace.follow_changed_cursors(&before.workspace);
-        if self.session.takes().cursor_bar != before.take_bar {
-            self.session.set_take_scroll(None);
+        self.workspace_mut()
+            .follow_changed_cursors(&before.workspace);
+        if self.session().takes().cursor_bar != before.take_bar {
+            self.session_mut().set_take_scroll(None);
         }
-        self.capture.follow_audio_row(before.audio_cursor);
+        self.capture_mut().follow_audio_row(before.audio_cursor);
     }
 
     pub(crate) fn reset_active_overlay_scroll_for_key(&mut self, key: KeyEvent) {
         if key.code != crate::commands::dialog::CANCEL {
-            self.overlays.follow_cursor();
+            self.overlays_mut().follow_cursor();
             if self.is_arrangement_inspection() {
-                self.workspace.scroll_inspection(None);
+                self.workspace_mut().scroll_inspection(None);
             }
         }
     }

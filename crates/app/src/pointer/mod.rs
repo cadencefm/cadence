@@ -203,23 +203,24 @@ mod tests;
 
 impl App {
     pub fn pointer_drag_session(&self) -> PointerDragSession {
-        self.input.drag()
+        self.input().drag()
     }
 
     /// Begin a new undo group, distinct from any previous drag on the same control.
     pub fn begin_pointer_drag(&mut self) {
-        self.input.begin_drag(self.revision());
-        self.doc.break_coalesce();
+        let revision = self.revision();
+        self.input_mut().begin_drag(revision);
+        self.break_coalesce();
     }
 
     pub fn end_pointer_drag(&mut self) {
-        self.input.end_drag();
-        self.doc.break_coalesce();
+        self.input_mut().end_drag();
+        self.break_coalesce();
     }
 
     /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or capsule radial
     /// is open and must absorb wheel/pinch gestures without leaking into background decks.
     pub fn has_blocking_overlay(&self) -> bool {
-        !self.overlays.is_empty()
+        !self.overlays().is_empty()
     }
 }

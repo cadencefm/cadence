@@ -279,13 +279,13 @@ impl App {
                         let z_idx = self.active_zone_index(rack_id, patch);
                         if let Some(zone) = patch.zones.get(z_idx) {
                             let zone_id = zone.id;
-                            match self.workspace.rack_ui().tab {
+                            match self.workspace().rack_ui().tab {
                                 RackTab::Zones => {
                                     return RadialTarget::RackZone { rack_id, zone_id };
                                 }
                                 RackTab::Patchbay => {
                                     if let Some(cable_id) = self
-                                        .workspace
+                                        .workspace()
                                         .rack_ui()
                                         .patchbay_cable_id
                                         .filter(|&cid| zone.cable(cid).is_some())
@@ -310,7 +310,7 @@ impl App {
                                 RackTab::Panel => {
                                     if let Some(ctrl) = self
                                         .control_descriptors()
-                                        .get(self.workspace.control_cursor())
+                                        .get(self.workspace().control_cursor())
                                     {
                                         if let ControlTarget::Effect(device_id) = ctrl.target {
                                             return RadialTarget::Effect {
@@ -405,7 +405,7 @@ impl App {
                 }
                 if let Some(&ControlTarget::Effect(device_id)) = self
                     .control_descriptors()
-                    .get(self.workspace.control_cursor())
+                    .get(self.workspace().control_cursor())
                     .map(|c| &c.target)
                 {
                     return RadialTarget::Effect { rack, device_id };
@@ -447,13 +447,13 @@ impl App {
             }
             NormalScope::GraphSignal => RadialTarget::GraphNode {
                 is_composition: false,
-                col: self.workspace.graph().signal().position().0,
-                row: self.workspace.graph().signal().position().1,
+                col: self.workspace().graph().signal().position().0,
+                row: self.workspace().graph().signal().position().1,
             },
             NormalScope::GraphComposition => RadialTarget::GraphNode {
                 is_composition: true,
-                col: self.workspace.graph().composition().position().0,
-                row: self.workspace.graph().composition().position().1,
+                col: self.workspace().graph().composition().position().0,
+                row: self.workspace().graph().composition().position().1,
             },
             NormalScope::Macros => RadialTarget::MacroSlot {
                 index: self.macro_ui().slot(),
@@ -505,7 +505,7 @@ impl App {
                         let slot = i as u8;
                         let tag = char::from_digit((i + 1) as u32, 10).unwrap_or('1');
                         let (label, badge) =
-                            if let Some(mac) = self.doc.project().macro_control(slot) {
+                            if let Some(mac) = self.doc().project().macro_control(slot) {
                                 let bound = mac.bindings.iter().any(|b| b.target == address);
                                 let b = if bound {
                                     Some("BOUND".into())
@@ -559,12 +559,12 @@ impl App {
                 false,
             ));
             for (idx, node) in self
-                .doc
+                .doc()
                 .project()
                 .nodes
                 .iter()
                 .filter(|n| {
-                    self.doc.project().node_type(n.id).ok()
+                    self.doc().project().node_type(n.id).ok()
                         == Some(NodeType::Values(
                             cadence_core::material::ValueUnit::Normalized,
                         ))
@@ -591,7 +591,7 @@ impl App {
 
             // 4. Unlink Modulations (when active modulations target `address`).
             let mod_count = self
-                .doc
+                .doc()
                 .project()
                 .modulations
                 .iter()
@@ -728,7 +728,7 @@ impl App {
         node_id: Id,
         curve_id: Option<Id>,
     ) -> RadialRing {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let stage_node = project.node(node_id);
         let open_id = curve_id.unwrap_or(node_id);
         let param_node = project.node(open_id);
@@ -812,7 +812,7 @@ impl App {
         placement_id: Id,
         start_step: u32,
     ) -> RadialRing {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let clicked_instance = project
             .instance_at(u64::from(start_step))
             .map(|(inst, _)| inst.id);
@@ -1332,7 +1332,7 @@ impl App {
     }
 
     fn build_arrange_section_ring(&self, instance_id: Id) -> RadialRing {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let inst = project.instance(instance_id);
         let section_id = inst.map(|i| i.section).unwrap_or(0);
         let sec = project.section(section_id);
@@ -1426,7 +1426,7 @@ impl App {
         let node = self.node(node_id);
         let name = node.map_or_else(|| "Pattern".to_string(), Node::display_name);
         let subtitle = Some(format!("Step {}", step + 1));
-        let node_ty = self.doc.project().node_type(node_id).ok();
+        let node_ty = self.doc().project().node_type(node_id).ok();
         let is_literal = node.is_some_and(|n| {
             matches!(
                 n.body,
@@ -1434,13 +1434,13 @@ impl App {
             )
         });
         let is_editable_notes = node_ty == Some(NodeType::Notes)
-            && (matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
+            && (matches!(self.workspace().pattern_scope(), EditScope::Placement(_))
                 || node.is_some_and(|n| {
                     matches!(n.body, NodeBody::Notes { .. } | NodeBody::Variation { .. })
                 }));
 
         let clear_pattern = || {
-            if self.workspace.pattern_scope() != EditScope::Definition {
+            if self.workspace().pattern_scope() != EditScope::Definition {
                 return None;
             }
             crate::editing::cleared_pattern_body(&node?.body)?;
@@ -1577,7 +1577,7 @@ impl App {
             use cadence_core::music::NeoRiemannianOp;
 
             let has_step_note = matches!(
-                self.value_of(Some(node_id), self.workspace.pattern_scope(), step),
+                self.value_of(Some(node_id), self.workspace().pattern_scope(), step),
                 Ok(NodeValue::Notes(ref evs)) if !evs.is_empty()
             );
 
@@ -1776,7 +1776,7 @@ impl App {
                     "Ghost Notes",
                     RadialCommand::TogglePatternGhosts,
                     Some(
-                        if self.workspace.bloom().ghosts_visible() {
+                        if self.workspace().bloom().ghosts_visible() {
                             "ON"
                         } else {
                             "OFF"
@@ -1800,9 +1800,9 @@ impl App {
                     false,
                 ),
             ];
-            if matches!(self.workspace.pattern_scope(), EditScope::Definition) && is_literal {
+            if matches!(self.workspace().pattern_scope(), EditScope::Definition) && is_literal {
                 if let Ok(cadence_core::material::NodeValue::Notes(ref evs)) =
-                    self.value_of(Some(node_id), self.workspace.pattern_scope(), step)
+                    self.value_of(Some(node_id), self.workspace().pattern_scope(), step)
                 {
                     let (root_midi, scale) = self.editing_key();
                     let voices = crate::editing::step_voices_sorted_in_key(root_midi, scale, evs);
@@ -1824,7 +1824,7 @@ impl App {
                 }
             }
             tools_sub.extend(clear_pattern());
-            if matches!(self.workspace.pattern_scope(), EditScope::Definition) {
+            if matches!(self.workspace().pattern_scope(), EditScope::Definition) {
                 tools_sub.push(RadialPetal::action(
                     'x',
                     "Delete Pattern",
@@ -1930,7 +1930,7 @@ impl App {
                 "Ghost Notes",
                 RadialCommand::TogglePatternGhosts,
                 Some(
-                    if self.workspace.bloom().ghosts_visible() {
+                    if self.workspace().bloom().ghosts_visible() {
                         "ON"
                     } else {
                         "OFF"
@@ -2112,7 +2112,7 @@ impl App {
         let node = self.node(node_id);
         let name = node.map_or_else(|| "Material".to_string(), Node::display_name);
         let subtitle = node.map(|n| n.body.summary());
-        let node_ty = self.doc.project().node_type(node_id).ok();
+        let node_ty = self.doc().project().node_type(node_id).ok();
         let mut petals = Vec::new();
 
         petals.push(RadialPetal::action(
@@ -2130,7 +2130,7 @@ impl App {
                 None,
                 false,
             ));
-            if self.selected_lane().is_some() || !self.doc.project().lanes.is_empty() {
+            if self.selected_lane().is_some() || !self.doc().project().lanes.is_empty() {
                 petals.push(RadialPetal::action(
                     'd',
                     "Place Lane",
@@ -2932,8 +2932,8 @@ impl App {
 
     fn build_mixer_rack_ring(&self, rack: RackRef) -> RadialRing {
         let rack_name = self.rack_name(rack).to_string();
-        let muted = self.doc.flags().rack_muted(rack);
-        let solo = self.doc.flags().rack_solo(rack);
+        let muted = self.doc().flags().rack_muted(rack);
+        let solo = self.doc().flags().rack_solo(rack);
         let is_master = rack == RackRef::Master;
         let can_send = matches!(
             rack,
@@ -3321,7 +3321,7 @@ impl App {
                         zone_id,
                         module_id,
                     },
-                    Some(format!("{}×", self.workspace.sample().grid_divisions())),
+                    Some(format!("{}×", self.workspace().sample().grid_divisions())),
                     false,
                 ),
                 RadialPetal::subring('e', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
@@ -3333,7 +3333,7 @@ impl App {
     }
 
     fn build_bank_ring(&self, lane_idx: usize, slot_idx: Option<usize>) -> RadialRing {
-        let project_lanes = &self.doc.project().lanes;
+        let project_lanes = &self.doc().project().lanes;
         let lane = project_lanes.get(lane_idx).or_else(|| project_lanes.last());
         let lane_name = lane.map_or_else(|| "Bank".to_string(), |l| l.name.clone());
         let muted = lane.is_some_and(|l| self.effective_lane_muted(l.id));
@@ -3426,7 +3426,7 @@ impl App {
                         .rack(id)
                         .map_or_else(|| format!("Rack {id}"), |r| r.name.clone());
                     let rack = RackRef::Rack(id);
-                    let muted = self.doc.flags().rack_muted(rack);
+                    let muted = self.doc().flags().rack_muted(rack);
                     toggle_petal = Some(RadialPetal::action(
                         'w',
                         "Toggle Mute",
@@ -3459,7 +3459,7 @@ impl App {
                             ));
                         }
                         GraphTarget::Rack(rack) => {
-                            let muted = self.doc.flags().rack_muted(rack);
+                            let muted = self.doc().flags().rack_muted(rack);
                             toggle_petal = Some(RadialPetal::action(
                                 'w',
                                 "Toggle Mute",
@@ -3529,7 +3529,7 @@ impl App {
 
     fn build_macro_ring(&self, index: u8) -> RadialRing {
         let slot_num = usize::from(index) + 1;
-        let mac_name = self.doc.project().macro_control(index).map_or_else(
+        let mac_name = self.doc().project().macro_control(index).map_or_else(
             || format!("M{slot_num}"),
             |m| format!("M{slot_num} {}", m.name),
         );
@@ -3568,7 +3568,7 @@ impl App {
         ];
         if let Some(binding) = self.macro_ui().binding() {
             let has_binding = self
-                .doc
+                .doc()
                 .project()
                 .macro_control(index)
                 .is_some_and(|m| binding < m.bindings.len());
@@ -3640,14 +3640,14 @@ impl App {
         if deck == DeckKind::Take {
             let mut petals = vec![RadialPetal::action(
                 't',
-                if self.session.takes().armed {
+                if self.session().takes().armed {
                     "Disarm Take"
                 } else {
                     "Arm Take"
                 },
                 RadialCommand::Transport(crate::TransportCommand::ToggleTakeArmed),
                 Some(
-                    if self.session.takes().armed {
+                    if self.session().takes().armed {
                         "ARMED"
                     } else {
                         "OFF"
@@ -3656,7 +3656,7 @@ impl App {
                 ),
                 false,
             )];
-            if self.session.takes().has_material() {
+            if self.session().takes().has_material() {
                 petals.extend([
                     RadialPetal::action(
                         'e',
@@ -3680,7 +3680,7 @@ impl App {
                     "Record Audio",
                     RadialCommand::Transport(crate::TransportCommand::ToggleAudioRecord),
                     Some(
-                        if self.capture.recording().is_active() {
+                        if self.capture().recording().is_active() {
                             "REC"
                         } else {
                             "OFF"
@@ -3709,7 +3709,7 @@ impl App {
         }
 
         if deck == DeckKind::Midi {
-            let cur = self.capture.devices().tab;
+            let cur = self.capture().devices().tab;
             let petals = vec![
                 RadialPetal::action(
                     '1',
@@ -3800,7 +3800,7 @@ impl App {
         if matches!(
             deck,
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
-        ) || (deck == DeckKind::Rack && self.workspace.rack_ui().tab == RackTab::Patchbay)
+        ) || (deck == DeckKind::Rack && self.workspace().rack_ui().tab == RackTab::Patchbay)
         {
             petals.push(RadialPetal::action(
                 'z',

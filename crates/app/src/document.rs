@@ -45,7 +45,7 @@ pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<Pa
     Ok(crate::host_io::canonical_location(io, &path))
 }
 
-use crate::live_session::{PreparedPlayback, Ride};
+use crate::live_session::Ride;
 use crate::workspace::Selection;
 
 /// A suggested filename locates project assets without granting Quick Save
@@ -190,10 +190,17 @@ impl PreparedFlags {
     }
 }
 
-struct PreparedEdit {
+/// An edit that has been checked against the document it came from, ready to install.
+pub(crate) struct PreparedEdit {
     retired: Vec<Retirement>,
     project: Project,
     compiled: ScoreWindow,
+}
+
+impl PreparedEdit {
+    pub(crate) fn project(&self) -> &Project {
+        &self.project
+    }
 }
 
 impl Document {
@@ -383,7 +390,7 @@ impl Document {
         self.score_from(&self.project, &self.flags, &self.compiled, next, flags)
     }
 
-    fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
+    pub(crate) fn prepare(&self, edits: &[Edit]) -> Result<PreparedEdit> {
         let next = self.project.edited(edits)?;
         let compiled = self.score_for(&next, &self.flags)?;
         Ok(PreparedEdit {
@@ -409,7 +416,7 @@ impl Document {
 
     /// A kept performance spans navigation gestures but ends at the next
     /// authored revision. Only the live passage owner can issue an extension.
-    fn prepare_extension(
+    pub(crate) fn prepare_extension(
         &self,
         extension: crate::overrides::KeepExtension,
     ) -> Result<(PreparedEdit, Vec<Edit>, crate::overrides::GrowingKeeps)> {
@@ -423,13 +430,13 @@ impl Document {
 
     /// A batch may remove a destination and put an identical one back.
     /// End the lifetime without creating an empty undo step.
-    fn accept_unchanged(&mut self, prepared: PreparedEdit) {
+    pub(crate) fn accept_unchanged(&mut self, prepared: PreparedEdit) {
         if !prepared.retired.is_empty() {
             self.identities.observe(&self.project, &prepared.retired);
         }
     }
 
-    fn install(&mut self, prepared: PreparedEdit) {
+    pub(crate) fn install(&mut self, prepared: PreparedEdit) {
         self.revision += 1;
         self.high_water = self.high_water.max(prepared.project.max_id());
         self.identities
@@ -440,7 +447,7 @@ impl Document {
         self.compiled = prepared.compiled;
     }
 
-    fn record_edit(
+    pub(crate) fn record_edit(
         &mut self,
         prepared: PreparedEdit,
         selection: Selection,
@@ -530,14 +537,14 @@ impl Document {
         self.history.peek(step)
     }
 
-    fn prepare_history(&self, project: &Project) -> Result<PreparedFlags> {
+    pub(crate) fn prepare_history(&self, project: &Project) -> Result<PreparedFlags> {
         let mut flags = self.flags.clone();
         project.prune_flags(&mut flags);
         let compiled = self.score_for(project, &flags)?;
         Ok(PreparedFlags { flags, compiled })
     }
 
-    fn apply_step(
+    pub(crate) fn apply_step(
         &mut self,
         step: HistoryStep,
         current_selection: Selection,
@@ -554,14 +561,18 @@ impl Document {
         Ok(selection)
     }
 
-    fn prepare_snapshot(&self, project: &Project, mut flags: LiveFlags) -> Result<PreparedFlags> {
+    pub(crate) fn prepare_snapshot(
+        &self,
+        project: &Project,
+        mut flags: LiveFlags,
+    ) -> Result<PreparedFlags> {
         project.validate()?;
         project.prune_flags(&mut flags);
         let compiled = project.compile_with_grooves(&flags, &[], self.filter_grooves_bank())?;
         Ok(PreparedFlags { flags, compiled })
     }
 
-    fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
+    pub(crate) fn install_recovery(&mut self, project: Project, prepared: PreparedFlags) {
         self.history.record(&self.project, None, None);
         self.flags = prepared.flags;
         self.install(PreparedEdit {
@@ -572,7 +583,7 @@ impl Document {
     }
 
     /// Only monotonic session counters carry over to a different document.
-    fn replacement(
+    pub(crate) fn replacement(
         &self,
         project: Project,
         flags: LiveFlags,
@@ -741,7 +752,7 @@ impl App {
         mut gesture: Option<(CoalesceKey, bool)>,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
-        let scope = self.workspace.material_state().edit_scope;
+        let scope = self.workspace().material_state().edit_scope;
         let in_material_rack = self.focused_deck_kind() == Some(DeckKind::Pattern);
         // Coalesced gestures also carry sound controls. Only stage edits are
         // restricted here. Step edits are already typed as SetException.
@@ -761,7 +772,7 @@ impl App {
         {
             scope.ensure_stage_editable()?;
         }
-        if self.session.is_from_here_armed() {
+        if self.session().is_from_here_armed() {
             return self.commit_with_rides(edits, label, rides);
         }
         let Some(owner) = scope.override_scope().filter(|_| in_material_rack) else {
@@ -770,7 +781,7 @@ impl App {
         // An authoring sheet may already have allocated IDs for new side inputs.
         let high_water = edits
             .iter()
-            .fold(self.doc.high_water, |high, edit| match edit {
+            .fold(self.doc().high_water, |high, edit| match edit {
                 Edit::PutNode { node } => high.max(node.id),
                 Edit::ForkNode { id, .. } => high.max(*id),
                 _ => high,
@@ -820,10 +831,10 @@ impl App {
             .and_then(|id| targets.get(&scope.authored_stage_id(self.project(), id)))
             .copied();
         prefix.append(&mut edits);
-        self.doc.inherit_material_drivers(&mut prefix)?;
+        self.doc().inherit_material_drivers(&mut prefix)?;
         let out = self.commit_inner(prefix, label, gesture, None, rides)?;
         if let Some(id) = next {
-            self.workspace.focus_material_replacement(id);
+            self.workspace_mut().focus_material_replacement(id);
         }
         Ok(out)
     }
@@ -838,7 +849,7 @@ impl App {
         label: String,
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
-        if !self.session.is_from_here_armed() {
+        if !self.session().is_from_here_armed() {
             return self.commit_inner(edits, label, None, None, rides);
         }
         let (edits, label, fork) = match self.rewrite_edits_from_here(&edits)? {
@@ -850,9 +861,9 @@ impl App {
             None => (edits, label, None),
         };
         let out = self.commit_inner(edits, label, None, None, rides)?;
-        self.session.set_from_here(false);
+        self.session_mut().set_from_here(false);
         if let Some(id) = fork {
-            self.workspace.select_node(Some(id));
+            self.workspace_mut().select_node(Some(id));
         }
         Ok(out)
     }
@@ -870,24 +881,24 @@ impl App {
         let Some(destination) = node_edit_target(&mut redirected) else {
             return Ok(None);
         };
-        let project = self.doc.project();
+        let project = self.doc().project();
         let target_node = *destination.id;
         let Some(orig_node) = project.node(target_node) else {
             return Ok(None);
         };
         let bar_map = project.bar_map();
-        let from_step = if self.session.performance().playing {
+        let from_step = if self.session().performance().playing {
             let at = self
-                .session
+                .session()
                 .performance()
                 .boundary(project, project.timing.launch)?;
             bar_map.snap_bar_down(self.song_position(at)) as u32
         } else {
-            bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32
+            bar_map.snap_bar_down(u64::from(self.workspace().arrange().step)) as u32
         };
         let from_i = from_step as i32;
         let bar_num = bar_map.bar_at_step(u64::from(from_step)).bar as u32 + 1;
-        let mut ids = self.doc.transaction_ids();
+        let mut ids = self.doc().transaction_ids();
         let mut node_map: HashMap<Id, Id> = HashMap::new();
         let mut new_edits: Vec<Edit> = Vec::new();
         let mut existing_node_names: Vec<String> = project
@@ -1298,7 +1309,7 @@ impl App {
             && matches!(self.detail(), Detail::Rack(_))
             && self
                 .control_descriptors()
-                .get(self.workspace.control_cursor())
+                .get(self.workspace().control_cursor())
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
         let (edits, label) = self.build_param_edits(address, value, label)?;
@@ -1345,8 +1356,9 @@ impl App {
         rides: Vec<Ride>,
     ) -> Result<Outcome> {
         if edits.is_empty() {
-            let changed = self.session.apply_rides(&self.doc, rides)?;
-            self.feedback.show(label);
+            let owners = self.owners();
+            let changed = owners.session.apply_rides(owners.doc, rides)?;
+            self.set_status(label);
             return Ok(Outcome {
                 changed,
                 ..Outcome::default()
@@ -1380,233 +1392,23 @@ impl App {
         )
     }
 
-    fn commit_inner(
-        &mut self,
-        edits: Vec<Edit>,
-        label: String,
-        coalesce_key: Option<(CoalesceKey, bool)>,
-        live_boundary: Option<cadence_core::material::Boundary>,
-        rides: Vec<Ride>,
-    ) -> Result<Outcome> {
-        // A concurrent editor command must branch from the last authored
-        // document, never carry a transient patch into history or persistence.
-        let preview = self.cancel_active_preview_browser()?;
-        let prepared = self.doc.prepare(&edits)?;
-        let next = &prepared.project;
-        let suspend =
-            follow::material_changed(self.doc.project(), next) || follow::points_edited(&edits);
-        if next == self.doc.project() {
-            let mut out = preview;
-            if !rides.is_empty() {
-                out.changed |= self.session.apply_rides(&self.doc, rides)?;
-            }
-            self.doc.accept_unchanged(prepared);
-            if suspend {
-                self.suspend_follow();
-            }
-            self.feedback.show(label);
-            return Ok(out);
-        }
-        let live =
-            self.session
-                .prepare_song(&self.doc, next, edits, live_boundary, &label, rides)?;
-        if suspend {
-            self.suspend_follow();
-        }
-        let previous = self.doc.project().clone();
-        let samples_changed = sample_bindings_changed(&previous, next);
-        self.doc
-            .record_edit(prepared, self.workspace.selection(), coalesce_key);
-        self.session.publish(live);
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
-        if samples_changed {
-            self.sync_loaded_samples();
-        }
-        self.normalize_focus();
-        self.feedback.show(label);
-        let mut out = Outcome {
-            changed: true,
-            samples_changed,
-            ..Outcome::default()
-        };
-        out.merge(preview);
-        self.validate_active_audition(&mut out)?;
-        Ok(out)
-    }
-    pub(super) fn grow_active_keeps(&mut self) -> Result<bool> {
-        let Some(extension) = self.session.plan_growth(&self.doc)? else {
-            return Ok(false);
-        };
-        let (edit, edits, next) = self.doc.prepare_extension(extension)?;
-        let live = self
-            .session
-            .prepare_growth(&self.doc, &edit.project, edits)?;
-        self.doc.break_coalesce();
-        self.doc.install(edit);
-        self.session.publish(live);
-        self.session.begin_growth(next);
-        Ok(true)
-    }
-
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
     pub(super) fn finish_active_take(&mut self) -> Result<()> {
-        self.session.finish_take(self.io.as_ref())
+        let owners = self.owners();
+        owners.session.finish_take(owners.io)
     }
 
     /// One shutdown path run on every clean exit: seals an active take,
     /// releases held keyboard and MIDI notes, and stops transport/audition.
     pub fn shutdown(&mut self) -> Outcome {
         if let Err(error) = self.finish_take_for_exit() {
-            self.feedback
-                .show(format!("Take save error on exit: {error:#}"));
+            self.set_status(format!("Take save error on exit: {error:#}"));
         }
         let mut out = self.release_all_notes();
-        self.session.set_playing(false);
+        self.session_mut().set_playing(false);
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         out
-    }
-
-    fn reset_session_for_document(&mut self, live: PreparedPlayback) -> Outcome {
-        self.session.reset_document_context(live);
-        self.workspace.reset_for_document(self.doc.project());
-        self.end_pointer_drag();
-        self.refresh_catalogs(state::CatalogRefresh::Project);
-        self.assets.invalidate_samples();
-        self.sync_loaded_samples();
-        self.dismiss_transient_modals();
-        self.input.reset_document_context();
-        self.normalize_focus();
-        self.select_at_cursor();
-        let mut out = self.release_all_notes();
-        out.changed = true;
-        out.samples_changed = true;
-        out.project_boundary = true;
-        out.merge(self.stop_preview_audition_silent());
-        out.transport.push(TransportIntent::Reset { step: 0 });
-        out
-    }
-
-    /// Undo or redo one transaction.
-    pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
-        let mut preview = self.cancel_active_preview_browser()?;
-        let Some(target) = self.doc.peek_step(step) else {
-            self.feedback.show(
-                match step {
-                    HistoryStep::Undo => "Nothing to undo",
-                    HistoryStep::Redo => "Nothing to redo",
-                }
-                .into(),
-            );
-            return Ok(preview);
-        };
-        let score = self.doc.prepare_history(target)?;
-        let selection = self.workspace.selection();
-        let previous = self.doc.project().clone();
-        let edits = cadence_core::take::diff_project_edits(&previous, target);
-        let live =
-            self.session
-                .prepare_song(&self.doc, target, edits, None, "Undo/redo", Vec::new())?;
-        let restored = self.doc.apply_step(step, selection, score)?;
-        self.session.publish(live);
-        self.session.end_growth();
-        if follow::material_changed(&previous, self.doc.project()) {
-            self.suspend_follow();
-        }
-        let samples_changed = sample_bindings_changed(&previous, self.doc.project());
-        if samples_changed {
-            self.sync_loaded_samples();
-        }
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
-        self.sync_selection_from_focused_tile();
-        let restored_focus = restored.is_some_and(|saved| {
-            self.workspace
-                .restore_history_selection(saved, self.doc.project(), &previous, step)
-        });
-        self.normalize_focus();
-        if !restored_focus && self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        let mut out = self.release_held();
-        out.changed = true;
-        out.samples_changed = samples_changed;
-        self.feedback.show(
-            match step {
-                HistoryStep::Undo => "Undid one musical transaction",
-                HistoryStep::Redo => "Redid one musical transaction",
-            }
-            .into(),
-        );
-        self.validate_active_audition(&mut out)?;
-        preview.merge(out);
-        Ok(preview)
-    }
-
-    /// Recovery is an edit within the open document and can be undone.
-    pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
-        let prepared = self.doc.prepare_snapshot(&project, flags)?;
-        let live = self
-            .session
-            .prepare_recovery(&self.doc, &project, prepared.flags())?;
-        self.workspace
-            .rebind_materials(self.doc.project(), &project);
-        self.doc.install_recovery(project, prepared);
-        self.session.publish(live);
-        self.session.end_growth();
-        self.session.clear_staging();
-        self.sync_loaded_samples();
-        self.normalize_focus();
-        if self.arrange_canvas_focused() && self.selected_lane().is_some() {
-            self.select_at_cursor();
-        }
-        self.feedback
-            .show("Recovered unsaved changes · Save to keep or undo to revert".into());
-        Ok(())
-    }
-
-    fn finish_document_capture(&mut self) -> Result<Outcome> {
-        self.finish_active_take()?;
-        if self.capture.recording().is_active() {
-            self.cancel_audio_recording()
-        } else {
-            Ok(Outcome::default())
-        }
-    }
-
-    pub(super) fn replace_document(
-        &mut self,
-        project: Project,
-        flags: LiveFlags,
-        base: PathBuf,
-        path: DocumentPath,
-    ) -> Result<Outcome> {
-        let next = self.doc.replacement(project, flags, base, path)?;
-        let live = self.session.prepare_new_document(&next)?;
-        let take_paths = if self.doc.asset_base() != next.asset_base() {
-            Some(self.session.retained_take_paths(|locator| {
-                self.saved_locator(locator, None, next.asset_base())
-            })?)
-        } else {
-            None
-        };
-        let cancel = self.finish_document_capture()?;
-        if let Some(paths) = take_paths {
-            self.session.relocate_retained_take(paths);
-        }
-        self.doc = next;
-        let mut out = self.reset_session_for_document(live);
-        out.merge(cancel);
-        self.feedback.show(
-            if self.doc.is_untitled() {
-                "New material workspace"
-            } else {
-                "Opened retained definitions and relationships"
-            }
-            .into(),
-        );
-        Ok(out)
     }
 }
 

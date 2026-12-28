@@ -227,10 +227,11 @@ impl App {
     }
 
     pub(crate) fn step_zone_cursor_for(&mut self, id: Id, delta: isize) {
-        if self
+        let owners = self.owners();
+        if owners
             .workspace
             .select_zone(
-                self.doc.project(),
+                owners.doc.project(),
                 id,
                 crate::workspace::ZoneChoice::Step(delta),
                 None,
@@ -243,8 +244,9 @@ impl App {
     }
 
     pub(crate) fn select_zone_index(&mut self, id: Id, index: usize, tab: Option<RackTab>) {
-        self.workspace.select_zone(
-            self.doc.project(),
+        let owners = self.owners();
+        owners.workspace.select_zone(
+            owners.doc.project(),
             id,
             crate::workspace::ZoneChoice::Index(index),
             tab,

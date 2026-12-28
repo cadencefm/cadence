@@ -53,8 +53,9 @@ impl SoundOp {
                 Ok(Outcome::default())
             }
             Self::InspectZone(index) => {
-                app.workspace.select_zone(
-                    app.doc.project(),
+                let owners = app.owners();
+                owners.workspace.select_zone(
+                    owners.doc.project(),
                     rack,
                     crate::workspace::ZoneChoice::Inspect(index),
                     None,
@@ -76,7 +77,7 @@ impl SoundOp {
                 };
                 if !module.kind.tag().is_bypassable() {
                     let rack = RackRef::Rack(rack);
-                    return app.set_rack_muted(rack, !app.doc.flags().rack_muted(rack));
+                    return app.set_rack_muted(rack, !app.doc().flags().rack_muted(rack));
                 }
                 app.apply_rack_set_module_bypass(rack, zone, module_id, !module.bypassed)
             }
@@ -94,11 +95,12 @@ impl SoundOp {
                 }
             }
             Self::ToggleRackKitGrid => {
-                if let Some(show) = app.workspace.toggle_kit_grid(app.doc.project()) {
-                    app.feedback.show(if show {
-                        "Kit Zone Grid · click any voice to inspect its circuit".into()
+                let owners = app.owners();
+                if let Some(show) = owners.workspace.toggle_kit_grid(owners.doc.project()) {
+                    app.set_status(if show {
+                        "Kit Zone Grid · click any voice to inspect its circuit"
                     } else {
-                        "Rack Macro Circuit".into()
+                        "Rack Macro Circuit"
                     });
                 }
                 Ok(Outcome::default())
@@ -107,22 +109,28 @@ impl SoundOp {
                 app.open_sample_deck_for(rack, zone, module_id)
             }
             Self::SetRackStripScroll(first) => {
-                app.workspace.set_rack_strip(app.doc.project(), first);
+                let owners = app.owners();
+                owners.workspace.set_rack_strip(owners.doc.project(), first);
                 Ok(Outcome::default())
             }
             Self::SelectRackCable(cable_id) => {
-                if app
-                    .workspace
-                    .select_patchbay_cable(app.doc.project(), rack, zone, cable_id)
-                {
+                let owners = app.owners();
+                if owners.workspace.select_patchbay_cable(
+                    owners.doc.project(),
+                    rack,
+                    zone,
+                    cable_id,
+                ) {
                     app.update_patchbay_status(rack);
                 }
                 Ok(Outcome::default())
             }
             Self::SelectPatchbayNode { col, row, open } => {
+                let owners = app.owners();
                 if let Some(module) =
-                    app.workspace
-                        .select_patchbay_node(app.doc.project(), rack, col, row)
+                    owners
+                        .workspace
+                        .select_patchbay_node(owners.doc.project(), rack, col, row)
                 {
                     if open {
                         app.focus_rack_module_panel(rack, module);
@@ -224,7 +232,7 @@ impl ChainOp {
                     return Ok(Outcome::default());
                 }
                 app.set_selected_rack(rack);
-                app.feedback.show(match focus {
+                app.set_status(match focus {
                     RackChainFocus::Overview => {
                         format!("{} · Chain Overview", app.rack_name(rack))
                     }
@@ -254,7 +262,7 @@ impl ChainOp {
                 else {
                     return Ok(Outcome::default());
                 };
-                let lane_ids: Vec<Id> = app.doc.project().lanes.iter().map(|l| l.id).collect();
+                let lane_ids: Vec<Id> = app.doc().project().lanes.iter().map(|l| l.id).collect();
                 let next_lane = match cur_lane {
                     None => lane_ids.first().copied(),
                     Some(lid) => lane_ids

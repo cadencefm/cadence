@@ -69,7 +69,7 @@ pub(super) fn block_at(project: &Project, lane: Option<Id>, step: u32, id: Id) -
 
 impl crate::App {
     pub(crate) fn active_orbit_instance_id(&self) -> Option<Id> {
-        self.workspace.score_state().orbit_visit(self.project())
+        self.workspace().score_state().orbit_visit(self.project())
     }
 }
 

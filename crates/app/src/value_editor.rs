@@ -313,7 +313,7 @@ pub(crate) struct ValueInput {
 
 impl App {
     pub(crate) fn value_input_matches_control(&self, target: &crate::ControlTarget) -> bool {
-        let Some(vi) = self.overlays.value_input() else {
+        let Some(vi) = self.overlays().value_input() else {
             return false;
         };
         match (&vi.target, target) {
@@ -365,7 +365,7 @@ impl App {
     }
 
     pub(crate) fn is_editing_audio_latency_trim(&self) -> bool {
-        self.overlays
+        self.overlays()
             .value_input()
             .is_some_and(|vi| matches!(vi.target, ValueInputTarget::AudioLatencyTrim))
     }
@@ -375,7 +375,7 @@ impl App {
     }
 
     pub(crate) fn value_cursor_at(&self, id: Id, step: usize) -> Option<ValueCursorView> {
-        if self.workspace.pattern_scope() != EditScope::Definition {
+        if self.workspace().pattern_scope() != EditScope::Definition {
             return None;
         }
         let node = self.node(id)?;
@@ -416,7 +416,7 @@ impl App {
     }
 
     pub fn value_input_view(&self) -> Option<ValueInputView> {
-        let input = self.overlays.value_input()?;
+        let input = self.overlays().value_input()?;
         let title = if let ValueInputTarget::NodeValue { node, .. } = &input.target {
             self.node(*node)
                 .map_or_else(|| "Missing source".into(), |n| n.display_name())
@@ -467,8 +467,8 @@ impl App {
         };
         self.refresh_value_input_validation(&mut state);
 
-        self.overlays.open_value_input(Box::new(state));
-        self.feedback.show(status);
+        self.overlays_mut().open_value_input(Box::new(state));
+        self.set_status(status);
         Ok(self.release_held())
     }
 
@@ -610,7 +610,7 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let d = self
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -638,7 +638,7 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let d = self
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -753,8 +753,8 @@ impl App {
     }
 
     pub(crate) fn begin_pin_value_input(&mut self, pin: ScorePin) -> Result<Outcome> {
-        let owner = pin.scope.label(self.doc.project())?;
-        let source = if pin.value(self.doc.project())?.is_some() {
+        let owner = pin.scope.label(self.doc().project())?;
+        let source = if pin.value(self.doc().project())?.is_some() {
             "pinned"
         } else {
             match pin.scope {
@@ -780,7 +780,7 @@ impl App {
     }
 
     pub(crate) fn begin_cue_bar_value_input(&mut self) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let max_bars = project.bars.get();
         let current_bar =
             (project.bar_map().bar_at_step(self.song_step_heard()).bar + 1).min(max_bars);
@@ -853,7 +853,7 @@ impl App {
         );
         let Some((_, _, current_display)) = self.read_note_sculpt_field(node_id, step, field)
         else {
-            self.feedback.show("Empty step · add a note first".into());
+            self.set_status("Empty step · add a note first");
             return Ok(Outcome::default());
         };
         let units_hint = match field {
@@ -889,7 +889,7 @@ impl App {
         &mut self,
         initial: String,
     ) -> Result<Outcome> {
-        let current = self.doc.project().time_signature;
+        let current = self.doc().project().time_signature;
         self.open_value_input_state(
             ValueInputTarget::SongTimeSignature,
             ValueInputPrompt {
@@ -913,14 +913,14 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let sec = self
-            .doc
+            .doc()
             .project()
             .section(section)
             .context("Section missing")?;
         let section_name = sec.name.clone();
         let current_display = match sec.conductor.time_signature {
             Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
-            None => format!("Inherit ({})", self.doc.project().time_signature.label()),
+            None => format!("Inherit ({})", self.doc().project().time_signature.label()),
         };
         self.open_value_input_state(
             ValueInputTarget::SectionTimeSignature { section },
@@ -937,7 +937,7 @@ impl App {
     }
 
     pub(crate) fn begin_song_key_root_value_input(&mut self, initial: String) -> Result<Outcome> {
-        let current_root = self.doc.project().root_midi;
+        let current_root = self.doc().project().root_midi;
         self.open_value_input_state(
             ValueInputTarget::SongKeyRoot,
             ValueInputPrompt {
@@ -952,7 +952,7 @@ impl App {
     }
 
     pub(crate) fn begin_song_bars_value_input(&mut self, initial: String) -> Result<Outcome> {
-        let current_bars = self.doc.project().bars.get();
+        let current_bars = self.doc().project().bars.get();
         self.open_value_input_state(
             ValueInputTarget::SongBars,
             ValueInputPrompt {
@@ -1003,7 +1003,7 @@ impl App {
     }
 
     pub(crate) fn begin_late_tolerance_value_input(&mut self, initial: String) -> Result<Outcome> {
-        let current_steps = self.doc.project().timing.late_tolerance_steps;
+        let current_steps = self.doc().project().timing.late_tolerance_steps;
         self.open_value_input_state(
             ValueInputTarget::SettingsLateTolerance,
             ValueInputPrompt {
@@ -1133,7 +1133,7 @@ impl App {
     }
 
     pub(crate) fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
             EntityRef::Rack(RackRef::Rack(id)) => {
                 let rack = project.rack(id).context("Rack missing")?;
@@ -1168,9 +1168,13 @@ impl App {
                 )
             }
             EntityRef::Macro(index) => {
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), None);
-                let cur = project
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
+                let cur = owners
+                    .doc
+                    .project()
                     .macro_control(index)
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
@@ -1192,7 +1196,7 @@ impl App {
             }
             EntityRef::Node(id) => {
                 if self.focused_deck_kind() == Some(DeckKind::Pattern) {
-                    self.workspace
+                    self.workspace()
                         .material_state()
                         .edit_scope
                         .ensure_stage_editable()?;
@@ -1257,7 +1261,7 @@ impl App {
     }
 
     fn block_time_signature(&self, block: &Block) -> TimeSignature {
-        let project = self.doc.project();
+        let project = self.doc().project();
         if let Some(at) = block.home.instance() {
             if let Some(ts) = project
                 .section(at.section)
@@ -1272,7 +1276,7 @@ impl App {
     fn resolve_placement_start_input(&self, placement: Id, trimmed: &str) -> Result<i32> {
         let block = self.block(placement).context("Placement missing")?;
         let placed = self.song_form().placed_in(block.home);
-        let project = self.doc.project();
+        let project = self.doc().project();
         let bar_map = project.bar_map();
         let meter = self.block_time_signature(&block);
         let start = match drafts::form::parse_placement_position_in(trimmed, &bar_map, meter)? {
@@ -1470,7 +1474,7 @@ impl App {
                 }
                 let end_step = i64::from(block.start_step()) + i64::from(length);
                 ensure!(end_step > 0, "Placement must end after bar 1");
-                let bar_map = self.doc.project().bar_map();
+                let bar_map = self.doc().project().bar_map();
                 let end_bar = bar_map.bars_covering(end_step as u64);
                 ensure!(
                     end_bar <= MAX_BARS,
@@ -1576,7 +1580,7 @@ impl App {
                 }
                 let (time_signature, preview) =
                     if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
-                        let song = self.doc.project().time_signature;
+                        let song = self.doc().project().time_signature;
                         (None, format!("Inherit ({})", song.label()))
                     } else {
                         let ts = TimeSignature::parse(trimmed)?;
@@ -1618,7 +1622,7 @@ impl App {
                     (1..=MAX_BARS).contains(&bars),
                     "Song length must be 1..{MAX_BARS} bars"
                 );
-                let steps = self.doc.project().bar_map().bar_start(bars);
+                let steps = self.doc().project().bar_map().bar_start(bars);
                 Ok(ParsedValueInput {
                     preview: Some(format!("{bars} bars ({steps} steps)")),
                     op: ParsedValueOp::SongBars(bars),
@@ -1818,7 +1822,7 @@ impl App {
                 if trimmed.is_empty() {
                     anyhow::bail!("Name cannot be empty");
                 }
-                let project = self.doc.project();
+                let project = self.doc().project();
                 let clean = match entity {
                     EntityRef::Rack(RackRef::Rack(id)) => {
                         drafts::form::validate_new_name(
@@ -1904,8 +1908,8 @@ impl App {
         if key.code == crate::commands::dialog::CANCEL
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
-            self.overlays.take_value_input();
-            self.feedback.show("Value entry cancelled".into());
+            self.overlays_mut().take_value_input();
+            self.set_status("Value entry cancelled");
             return Ok(Outcome::default());
         }
         if key.modifiers.contains(KeyModifiers::ALT)
@@ -1919,28 +1923,28 @@ impl App {
                 return Ok(Outcome::default());
             }
             let input = self
-                .overlays
+                .overlays()
                 .value_input()
                 .context("Value entry missing")?
                 .clone();
             let result = self.commit_value_input(&input);
             return match result {
                 Ok(outcome) => {
-                    self.overlays.take_value_input();
+                    self.overlays_mut().take_value_input();
                     Ok(outcome)
                 }
                 Err(error) => {
                     let message = format!("{error:#}");
-                    if let Some(v) = self.overlays.value_input_mut() {
+                    if let Some(v) = self.overlays_mut().value_input_mut() {
                         v.error = Some(message.clone());
                         v.live_preview = None;
                     }
-                    self.feedback.show(message);
+                    self.set_status(message);
                     Ok(Outcome::default())
                 }
             };
         }
-        let Some(mut state) = self.overlays.take_value_input() else {
+        let Some(mut state) = self.overlays_mut().take_value_input() else {
             return Ok(Outcome::default());
         };
         let max_len = if matches!(state.target, ValueInputTarget::RenameEntity(_)) {
@@ -1984,7 +1988,7 @@ impl App {
         if mutated {
             self.refresh_value_input_validation(&mut state);
         }
-        self.overlays.open_value_input(state);
+        self.overlays_mut().open_value_input(state);
         Ok(Outcome::default())
     }
 
@@ -1997,7 +2001,7 @@ impl App {
         match op {
             ParsedValueOp::KeepCurrent(status) => {
                 if let Some(msg) = status {
-                    self.feedback.show(msg);
+                    self.set_status(msg);
                 }
                 Ok(Outcome::default())
             }
@@ -2019,7 +2023,7 @@ impl App {
                     value: Some(value),
                 };
                 let outcome = self.commit_material_edit(edit)?;
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Value committed at step {} / offset {step}",
                     step + 1
                 ));
@@ -2052,7 +2056,7 @@ impl App {
             }
             ParsedValueOp::DuckDepth { duck, depth } => {
                 let mut updated = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()
@@ -2065,7 +2069,7 @@ impl App {
             }
             ParsedValueOp::DuckRecovery { duck, ms } => {
                 let mut updated = self
-                    .doc
+                    .doc()
                     .project()
                     .ducks
                     .iter()
@@ -2082,7 +2086,7 @@ impl App {
             } => {
                 let block = self.block(placement).context("Placement missing")?;
                 if start_step == block.start_step() {
-                    self.feedback.show("Kept current placement start".into());
+                    self.set_status("Kept current placement start");
                     return Ok(Outcome::default());
                 }
                 let length = i64::from(block.length_steps());
@@ -2090,7 +2094,7 @@ impl App {
             }
             ParsedValueOp::PlacementLength { placement, resize } => {
                 if resize == 0 {
-                    self.feedback.show("Kept current placement length".into());
+                    self.set_status("Kept current placement length");
                     return Ok(Outcome::default());
                 }
                 self.reshape_placement(placement, 0, resize, false)
@@ -2111,7 +2115,7 @@ impl App {
                 time_signature,
             } => self.apply_set_section_time_signature(section, time_signature),
             ParsedValueOp::SongKeyRoot(root_midi) => {
-                let scale = self.doc.project().scale.clone();
+                let scale = self.doc().project().scale.clone();
                 let label = format!(
                     "Key → {} {}",
                     note_name(root_midi),
@@ -2124,15 +2128,17 @@ impl App {
                 format!("Arrangement length → {bars} bars"),
             ),
             ParsedValueOp::SettingsDefaultBpm(bpm) => {
-                self.feedback.show(self.preferences.default_bpm(bpm)?);
+                let message = self.preferences_mut().default_bpm(bpm)?;
+                self.set_status(message);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SettingsDefaultRoot(midi) => {
-                self.feedback.show(self.preferences.default_root(midi)?);
+                let message = self.preferences_mut().default_root(midi)?;
+                self.set_status(message);
                 Ok(Outcome::default())
             }
             ParsedValueOp::SettingsLateTolerance(steps) => {
-                let mut timing = self.doc.project().timing;
+                let mut timing = self.doc().project().timing;
                 timing.late_tolerance_steps = steps;
                 self.commit(
                     vec![Edit::SetLiveTiming { timing }],
@@ -2197,8 +2203,8 @@ impl App {
                 Ok(Outcome::default())
             }
             ParsedValueOp::SampleToolbar(value) => {
-                self.feedback
-                    .show(self.workspace.apply_sample_setting(value));
+                let message = self.workspace_mut().apply_sample_setting(value);
+                self.set_status(message);
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
@@ -2275,17 +2281,17 @@ impl App {
         let (edit, current_display, units_hint) = match field {
             SampleToolbarField::Sensitivity => (
                 SampleInput::Sensitivity,
-                format!("{:.0}%", self.workspace.sample().sensitivity() * 100.0),
+                format!("{:.0}%", self.workspace().sample().sensitivity() * 100.0),
                 "0–100% (e.g. 60, 60%, or 0.6)".to_owned(),
             ),
             SampleToolbarField::MinGap => (
                 SampleInput::MinGap,
-                format!("{:.0}ms", self.workspace.sample().min_gap_ms()),
+                format!("{:.0}ms", self.workspace().sample().min_gap_ms()),
                 format!("{MIN_TRANSIENT_GAP_MS}–{MAX_TRANSIENT_GAP_MS} ms (refractory gap)"),
             ),
             SampleToolbarField::GridDivisions => (
                 SampleInput::GridDivisions,
-                format!("{}", self.workspace.sample().grid_divisions()),
+                format!("{}", self.workspace().sample().grid_divisions()),
                 format!(
                     "{}..{} equal divisions",
                     crate::workspace::GRID_DIVISIONS.start(),
@@ -2332,8 +2338,7 @@ impl App {
     pub(super) fn delete_value_point(&mut self) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
         if !point.authored {
-            self.feedback
-                .show("This is a held/interpolated value, not an authored point".into());
+            self.set_status("This is a held/interpolated value, not an authored point");
             return Ok(Outcome::default());
         }
         ensure!(
@@ -2445,8 +2450,8 @@ mod tests {
     fn percent_value_input_targets_accept_bare_percent_and_prompt_uniformly() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pct-vi.json"))
             .expect("init app");
-        let rack_id = app.doc.project().racks[0].id;
-        let lane_id = app.doc.project().lanes[0].id;
+        let rack_id = app.doc().project().racks[0].id;
+        let lane_id = app.doc().project().lanes[0].id;
         app.apply(Action::CreateRack {
             name: "Verb".into(),
             role: cadence_core::mixer::RackRole::Return,
@@ -2454,7 +2459,7 @@ mod tests {
         })
         .unwrap();
         let ret_id = app
-            .doc
+            .doc()
             .project()
             .racks
             .iter()
@@ -2469,7 +2474,7 @@ mod tests {
             recovery_ms: 120.0,
         })
         .unwrap();
-        let duck_id = app.doc.project().ducks.last().unwrap().id;
+        let duck_id = app.doc().project().ducks.last().unwrap().id;
 
         // 1. Macro dial (`Exact M1 · ... (0–100%)`): bare "60" -> 0.60.
         app.begin_macro_value_input(0, String::new()).unwrap();
@@ -2480,7 +2485,7 @@ mod tests {
         );
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
-        let mac_val = app.doc.project().macro_control(0).unwrap().value;
+        let mac_val = app.doc().project().macro_control(0).unwrap().value;
         assert!((mac_val - 0.60).abs() < 1e-6);
 
         // 2. Send (`ParamRef::Send`): bare "60" -> 0.60.
@@ -2510,7 +2515,7 @@ mod tests {
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
         let depth = app
-            .doc
+            .doc()
             .project()
             .ducks
             .iter()
@@ -2520,7 +2525,7 @@ mod tests {
         assert!((depth - 0.60).abs() < 1e-6);
 
         // 4. Placement Dynamics via ParamRef::Placement: "60%" -> 0.60, "clear" -> None.
-        let pl_id = app.doc.project().lanes[0].placements[0].id;
+        let pl_id = app.doc().project().lanes[0].placements[0].id;
         let pl_dyn = ParamRef::Placement {
             placement: pl_id,
             slot: VoiceSlotParam::Dynamics,
@@ -2568,7 +2573,7 @@ mod tests {
             .unwrap();
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert!((app.workspace.sample().sensitivity() - 0.60).abs() < 1e-6);
+        assert!((app.workspace().sample().sensitivity() - 0.60).abs() < 1e-6);
     }
 
     #[test]
@@ -2617,7 +2622,7 @@ mod tests {
         let mut song_app =
             App::new_in_memory(Project::demo(), PathBuf::from("/tmp/song-start.json"))
                 .expect("init app");
-        let song_pl_id = song_app.doc.project().lanes[0].placements[0].id;
+        let song_pl_id = song_app.doc().project().lanes[0].placements[0].id;
         let orig_start = song_app.block(song_pl_id).unwrap().start_step();
         song_app
             .begin_placement_start_value_input(song_pl_id, String::new())
@@ -2682,7 +2687,7 @@ mod tests {
         app.press_keys(["Enter"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
         assert_eq!(
-            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            app.doc().project().section(chorus_sec_id).unwrap().items[0].start_step(),
             -4
         );
         assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 124);
@@ -2693,7 +2698,7 @@ mod tests {
         app.press_keys([KeyStep::text("-2"), KeyStep::stroke("Enter")])
             .unwrap();
         assert_eq!(
-            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            app.doc().project().section(chorus_sec_id).unwrap().items[0].start_step(),
             -2
         );
         assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 126);
@@ -2704,7 +2709,7 @@ mod tests {
         app.press_keys([KeyStep::text("-1b"), KeyStep::stroke("Enter")])
             .unwrap();
         assert_eq!(
-            app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
+            app.doc().project().section(chorus_sec_id).unwrap().items[0].start_step(),
             -16
         );
         assert_eq!(app.block(chorus_item_id).unwrap().start_step(), 112);
@@ -2721,7 +2726,7 @@ mod tests {
         app.press_keys(["Enter"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
         assert_eq!(
-            app.doc.project().section(intro_sec_id).unwrap().items[0].start_step(),
+            app.doc().project().section(intro_sec_id).unwrap().items[0].start_step(),
             -4
         );
         assert_eq!(app.block(intro_item_id).unwrap().start_step(), -4);
@@ -2749,7 +2754,7 @@ mod tests {
         })
         .unwrap();
         let own_id = app
-            .doc
+            .doc()
             .project()
             .instances
             .iter()
@@ -2774,8 +2779,8 @@ mod tests {
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys(["1", "3", "0", "Enter"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
-        assert!(app.overlays.song_props().is_none());
-        assert!((app.doc.project().bpm.as_f64() - 130.0).abs() < 1e-6);
+        assert!(app.overlays().song_props().is_none());
+        assert!((app.doc().project().bpm.as_f64() - 130.0).abs() < 1e-6);
 
         app.begin_song_bars_value_input(String::new()).unwrap();
         app.press_keys(["Esc"]).unwrap();
@@ -2784,7 +2789,7 @@ mod tests {
         // A from-here edit belongs to the new branch and is undone as a unit.
         let before = app.project().clone();
         let val_node_id = app
-            .doc
+            .doc()
             .project()
             .nodes
             .iter()
@@ -2795,10 +2800,10 @@ mod tests {
                         unit: ValueUnit::Degrees,
                         ..
                     }
-                ) && app.doc.project().lanes.iter().any(|l| {
+                ) && app.doc().project().lanes.iter().any(|l| {
                     l.placements
                         .iter()
-                        .any(|p| app.doc.project().derives_from(p.node, n.id))
+                        .any(|p| app.doc().project().derives_from(p.node, n.id))
                 })
             })
             .expect("demo placed Values(Degrees) node")
@@ -2862,7 +2867,7 @@ mod tests {
     #[test]
     fn unified_entity_rename_value_input_renames_module_and_rejects_master() {
         let mut app = App::new_in_memory(Project::demo(), "entity-rename.json".into()).unwrap();
-        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let rack_id = app.doc().project().voice_racks().next().unwrap().id;
         let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
         let mod_id = app.voice_patch(rack_id).unwrap().zones[0].modules[0].id;
 

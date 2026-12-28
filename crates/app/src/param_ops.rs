@@ -47,14 +47,14 @@ impl App {
     /// Whether any active `TransformOp::Control` transform reachable from a lane naming
     /// `address`'s Voice Rack resolves to `address`.
     pub(crate) fn param_has_note_control(&self, address: ParamRef) -> bool {
-        self.doc.project().param_has_note_control(address)
+        self.doc().project().param_has_note_control(address)
     }
 
     /// Check whether `address` is driven by a Modulation, Section/Instance value, Macro binding,
     /// active live value, or per-note `TransformOp::Control` lock.
     pub(crate) fn param_is_controlled(&self, address: ParamRef) -> bool {
-        self.doc.project().is_driven(address)
-            || self.session.performance().live_value(address).is_some()
+        self.doc().project().is_driven(address)
+            || self.session().performance().live_value(address).is_some()
             || self.param_has_note_control(address)
     }
 
@@ -62,7 +62,7 @@ impl App {
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) return `None`
     /// when unset.
     pub fn read_param_native(&self, address: ParamRef) -> Option<f32> {
-        self.doc.project().read_param_native(address)
+        self.doc().project().read_param_native(address)
     }
 
     /// Effective native starting value for nudging `address`, falling back to inherited song
@@ -72,7 +72,7 @@ impl App {
         if let Some(value) = self.read_param_native(address) {
             return Some(value);
         }
-        let project = self.doc.project();
+        let project = self.doc().project();
         match address {
             ParamRef::Lane {
                 lane,
@@ -113,7 +113,7 @@ impl App {
             return self.effect(device)?.1.read_normalized(param);
         }
         let native = self.read_param_native(address)?;
-        self.doc.project().normalize_param_native(address, native)
+        self.doc().project().normalize_param_native(address, native)
     }
 
     /// Format an effect parameter's native value using this session's loaded `FilterGrooveCatalog`.
@@ -124,7 +124,7 @@ impl App {
     /// Format a native-unit value for any [`ParamRef`].
     pub(crate) fn format_param(&self, address: ParamRef, native: f32) -> String {
         let frames = self.total_frames_for_param(address);
-        self.doc.project().param_spec_or_fallback(address).format(
+        self.doc().project().param_spec_or_fallback(address).format(
             native,
             frames,
             self.filter_grooves(),
@@ -134,7 +134,7 @@ impl App {
     /// Format a normalized `0.0..=1.0` value in native display units for any [`ParamRef`].
     pub(crate) fn format_param_normalized_value(&self, address: ParamRef, norm: f32) -> String {
         let frames = self.total_frames_for_param(address);
-        self.doc
+        self.doc()
             .project()
             .param_spec_or_fallback(address)
             .format_normalized(norm, frames, self.filter_grooves())
@@ -143,7 +143,7 @@ impl App {
     /// Format a compact centered dial readout directly from native units for any [`ParamRef`].
     pub(crate) fn format_param_compact_dial(&self, address: ParamRef, native: f32) -> String {
         let frames = self.total_frames_for_param(address);
-        self.doc
+        self.doc()
             .project()
             .param_spec_or_fallback(address)
             .format_compact_dial(native, frames, self.filter_grooves())
@@ -176,9 +176,9 @@ impl App {
                 index,
                 cadence_core::material::MAX_PROJECT_MACROS
             );
-            return Ok(self.doc.project().param_spec_or_fallback(address));
+            return Ok(self.doc().project().param_spec_or_fallback(address));
         }
-        self.doc
+        self.doc()
             .project()
             .param_spec(address)
             .context("Parameter target missing")
@@ -191,7 +191,7 @@ impl App {
 
     /// Human-readable target label for any [`ParamRef`].
     pub fn param_label(&self, address: ParamRef) -> String {
-        self.doc.project().param_label(address)
+        self.doc().project().param_label(address)
     }
 
     /// Resolve `(target_kind, human_readable_label)` for any [`ParamRef`].
@@ -220,7 +220,7 @@ impl App {
 
     /// Human-readable accepted units hint for unified `ValueInput` exact entry.
     pub(crate) fn param_units_hint(&self, address: ParamRef) -> &'static str {
-        self.doc
+        self.doc()
             .project()
             .param_spec_or_fallback(address)
             .units_hint
@@ -236,7 +236,7 @@ impl App {
         coarse: bool,
     ) -> f32 {
         let frames = self.total_frames_for_param(address);
-        self.doc
+        self.doc()
             .project()
             .param_spec_or_fallback(address)
             .nudge_normalized(current_norm, dir, coarse, frames, self.filter_grooves())
@@ -246,7 +246,7 @@ impl App {
     pub(crate) fn param_value_input_meta(&self, address: ParamRef) -> (String, String, String) {
         let full_label = self.param_label(address);
         let badge = Self::param_badge(address).to_string();
-        let current = if let Some(live) = self.session.performance().live_value(address) {
+        let current = if let Some(live) = self.session().performance().live_value(address) {
             self.format_param_normalized_value(address, live)
         } else if let Some((rack_id, ip)) = address.as_voice() {
             let frames = self.total_frames_for_voice_param(rack_id, ip);
@@ -274,18 +274,18 @@ impl App {
         if labels.is_empty() {
             return None;
         }
-        let query_step = if self.session.performance().playing {
+        let query_step = if self.session().performance().playing {
             self.song_step_heard()
         } else {
-            u64::from(self.workspace.arrange().step)
+            u64::from(self.workspace().arrange().step)
         };
         let live = self
-            .doc
+            .doc()
             .project()
             .resolve_param_at(
                 address,
                 Some(query_step),
-                self.session.performance().live_values(),
+                self.session().performance().live_values(),
             )
             .map(|norm| self.format_param_normalized_value(address, norm));
         let drivers = labels.join(", ");
@@ -299,7 +299,7 @@ impl App {
     /// currently held by one or more Project Macros.
     pub(crate) fn append_macro_override_status(&mut self, address: ParamRef) {
         if let Some(suffix) = self.macro_override_status_suffix(address) {
-            self.feedback.append(&suffix);
+            self.feedback_mut().append(&suffix);
         }
     }
 
@@ -321,8 +321,7 @@ impl App {
         }
         ensure!(norm.is_finite(), "Parameter value must be finite");
         if self.param_is_disabled_in_ui(address) {
-            self.feedback
-                .show("No sample loaded · assign a WAV first".into());
+            self.set_status("No sample loaded · assign a WAV first");
             return Ok(Outcome::default());
         }
         let clamped = norm.clamp(0.0, 1.0);
@@ -402,11 +401,11 @@ impl App {
             .then(|| self.macro_override_status_suffix(addr_b))
             .flatten();
         if let Some(ref suffix) = suffix_a {
-            self.feedback.append(suffix);
+            self.feedback_mut().append(suffix);
         }
         if let Some(ref suffix) = suffix_b {
             if suffix_a.as_ref() != Some(suffix) {
-                self.feedback.append(suffix);
+                self.feedback_mut().append(suffix);
             }
         }
         Ok(out)
@@ -421,8 +420,7 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         if self.param_is_disabled_in_ui(address) {
-            self.feedback
-                .show("No sample loaded · assign a WAV first".into());
+            self.set_status("No sample loaded · assign a WAV first");
             return Ok(Outcome::default());
         }
         // A parameter that a direct curve writes is ridden by hand: its written value is not heard.
@@ -469,7 +467,7 @@ impl App {
     /// (honoring frame-based Sampler modules).
     pub(crate) fn normalized_for_native(&self, address: ParamRef, native: f32) -> Option<f32> {
         let frames = self.total_frames_for_param(address);
-        self.doc
+        self.doc()
             .project()
             .normalize_param_native_with_frames(address, native, frames)
     }
@@ -477,8 +475,8 @@ impl App {
     /// Hand edits follow active rides and direct curves. Macro gestures also follow
     /// section and instance pins. Gain curves leave the fader trim editable.
     pub(crate) fn driven_target(&self, address: ParamRef) -> Option<ParamRef> {
-        let riding = self.session.performance().live_value(address).is_some();
-        let project = self.doc.project();
+        let riding = self.session().performance().live_value(address).is_some();
+        let project = self.doc().project();
         let replaced = match address {
             ParamRef::Macro { .. } => project.is_driven(address),
             _ => !address.is_out_gain() && project.driver(address).is_some(),
@@ -490,7 +488,7 @@ impl App {
     /// An address holding a live value is released back to its written/driven value instead.
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
     pub(crate) fn reset_param_default(&mut self, address: ParamRef) -> Result<Outcome> {
-        if self.session.performance().live_value(address).is_some() {
+        if self.session().performance().live_value(address).is_some() {
             let name = self.param_label(address);
             if let Some(released) = self.release_live_value(address, &name)? {
                 return Ok(released);
@@ -521,7 +519,7 @@ impl App {
             }
             ParamRef::Section { section, slot } => {
                 let mut updated = self
-                    .doc
+                    .doc()
                     .project()
                     .section(section)
                     .context("Section missing")?
@@ -574,7 +572,7 @@ mod tests {
 
     fn install_tone(app: &mut App, zone: u16, frames: usize) {
         use cadence_core::sampler::{SampleData, SampleMetadata};
-        app.assets.install_decoded(
+        app.assets_mut().install_decoded(
             module_sample_key(1, zone, 1),
             Arc::new(SampleData {
                 name: "tone.wav".into(),
@@ -756,7 +754,7 @@ mod tests {
     #[test]
     fn parse_param_native_delegates_pan_uniformly_across_rack_zone_module_and_out() {
         let app = App::new_in_memory(Project::demo(), "pan-ops.json".into()).unwrap();
-        let rack = app.doc.project().voice_racks().next().unwrap();
+        let rack = app.doc().project().voice_racks().next().unwrap();
         let rack_id = rack.id;
         let zone0 = &rack.voice_patch().unwrap().zones[0];
         let out_id = zone0.out_module().unwrap().id;
@@ -805,7 +803,7 @@ mod tests {
             kind: "delay".into(),
         })
         .unwrap();
-        let delay_id = app.doc.project().master.chain.last().unwrap().id;
+        let delay_id = app.doc().project().master.chain.last().unwrap().id;
         let delay_time = ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Time,
@@ -834,14 +832,14 @@ mod tests {
         })
         .unwrap();
         let ret_id = app
-            .doc
+            .doc()
             .project()
             .racks
             .iter()
             .find(|r| r.name == "FreshVerb")
             .unwrap()
             .id;
-        let voice_id = app.doc.project().voice_racks().next().unwrap().id;
+        let voice_id = app.doc().project().voice_racks().next().unwrap().id;
         assert_eq!(
             app.read_param_normalized(ParamRef::Send {
                 rack: RackRef::Rack(voice_id),
@@ -893,9 +891,9 @@ mod tests {
     #[test]
     fn send_exact_entry_accepts_bare_percent_and_reports_percent_hint() {
         let app = App::new_in_memory(Project::demo(), "send-ops.json".into()).unwrap();
-        let voice_id = app.doc.project().voice_racks().next().unwrap().id;
+        let voice_id = app.doc().project().voice_racks().next().unwrap().id;
         let ret_id = app
-            .doc
+            .doc()
             .project()
             .racks
             .iter()
@@ -916,9 +914,9 @@ mod tests {
     #[test]
     fn score_and_macro_param_ops_roundtrip_and_nudge_natively() {
         let mut app = App::new_in_memory(Project::demo(), "score-param-ops.json".into()).unwrap();
-        let lane_id = app.doc.project().lanes[0].id;
-        let sec_id = app.doc.project().sections[1].id;
-        let node_id = app.doc.project().nodes[4].id; // Bass notes (`NotesFromValues`)
+        let lane_id = app.doc().project().lanes[0].id;
+        let sec_id = app.doc().project().sections[1].id;
+        let node_id = app.doc().project().nodes[4].id; // Bass notes (`NotesFromValues`)
 
         let lane_tr = ParamRef::Lane {
             lane: lane_id,
@@ -982,7 +980,7 @@ mod tests {
         app.nudge_control_target(ControlTarget::Param(target), 1, false, false)
             .unwrap();
         assert_eq!(
-            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            slot.denormalize(app.session().performance().live_value(target).unwrap()),
             13.0
         );
         app.begin_param_value_input(target, String::new()).unwrap();
@@ -990,13 +988,13 @@ mod tests {
         app.press_keys([KeyStep::text("-5 st"), KeyStep::stroke("Enter")])
             .unwrap();
         assert_eq!(
-            slot.denormalize(app.session.performance().live_value(target).unwrap()),
+            slot.denormalize(app.session().performance().live_value(target).unwrap()),
             -5.0
         );
         assert_eq!(app.read_param_native(target), written);
         assert_eq!(app.revision(), revision);
         app.reset_param_default(target).unwrap();
-        assert_eq!(app.session.performance().live_value(target), None);
+        assert_eq!(app.session().performance().live_value(target), None);
         assert_eq!(app.read_param_native(target), written);
     }
 
@@ -1042,7 +1040,7 @@ mod tests {
     #[test]
     fn nudging_macro_bound_param_appends_driver_and_live_value_to_status() {
         let mut app = App::new_in_memory(Project::demo(), "macro-nudge.json".into()).unwrap();
-        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let rack_id = app.doc().project().voice_racks().next().unwrap().id;
         let cutoff_addr = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Cutoff,
@@ -1081,12 +1079,12 @@ mod tests {
 
         let expected_live = app.format_param_normalized_value(
             cutoff_addr,
-            app.doc
+            app.doc()
                 .project()
                 .resolve_param_at(
                     cutoff_addr,
                     Some(0),
-                    app.session.performance().live_values(),
+                    app.session().performance().live_values(),
                 )
                 .expect("macro live value"),
         );
@@ -1104,7 +1102,7 @@ mod tests {
     #[test]
     fn set_param_normalized_with_key_validates_coalesces_rides_and_reports_macro_override() {
         let mut app = App::new_in_memory(Project::demo(), "norm-write-spot.json".into()).unwrap();
-        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let rack_id = app.doc().project().voice_racks().next().unwrap().id;
         let rack_ref = RackRef::Rack(rack_id);
         let gain_addr = ParamRef::Out {
             rack: rack_ref,
@@ -1171,7 +1169,7 @@ mod tests {
             rack: rack_ref,
             param: OutParam::Pan,
         };
-        let curve_id = app.doc.project().max_id() + 1;
+        let curve_id = app.doc().project().max_id() + 1;
         app.apply(Action::Edit {
             edit: Edit::PutNode {
                 node: Node::named(
@@ -1199,7 +1197,7 @@ mod tests {
         app.apply(Action::Edit {
             edit: Edit::PutModulation {
                 modulation: cadence_core::material::Modulation {
-                    id: app.doc.project().max_id() + 1,
+                    id: app.doc().project().max_id() + 1,
                     name: "PanMod".into(),
                     node: curve_id,
                     target: pan_addr,
@@ -1212,7 +1210,7 @@ mod tests {
             .unwrap();
         assert!((app.read_param_native(pan_addr).unwrap() - base_pan_before).abs() < 1e-6);
         assert!(
-            (app.session
+            (app.session()
                 .performance()
                 .live_value(pan_addr)
                 .expect("live ride installed")

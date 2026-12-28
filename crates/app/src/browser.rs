@@ -79,7 +79,7 @@ impl BrowserState {
 }
 impl App {
     pub(crate) fn activate_browser_action(&mut self, action: BrowserAction) -> Result<Outcome> {
-        match (self.overlays.top(), action) {
+        match (self.overlays().top(), action) {
             (Some(ActiveOverlay::Browser(_)), BrowserAction::Load) => {
                 self.accept_browser_selection()
             }
@@ -116,21 +116,22 @@ impl App {
 
     fn audition_browser_selection(&mut self) -> Result<Outcome> {
         let sample_and_info = {
-            let Some(state) = self.overlays.browser_mut() else {
+            let owners = self.owners();
+            let Some(state) = owners.overlays.browser_mut() else {
                 return Ok(Outcome::default());
             };
-            if let Some(sample) = self.assets.prepared_sample() {
-                let path = self
+            if let Some(sample) = owners.assets.prepared_sample() {
+                let path = owners
                     .assets
                     .sample_preview_path()
                     .unwrap_or(&sample.resolved_path)
                     .to_owned();
-                let label = self
+                let label = owners
                     .assets
                     .selected_sample_entry()
                     .map_or_else(|| sample.name.clone(), |e| e.name.clone());
                 Some((Arc::clone(sample), path, label))
-            } else if self.assets.defer_sample_action(SampleIntent::Audition) {
+            } else if owners.assets.defer_sample_action(SampleIntent::Audition) {
                 None
             } else {
                 state.error = Some("Choose a decodable sample to audition".into());
@@ -148,24 +149,24 @@ impl App {
     }
 
     pub fn is_sample_browser(&self) -> bool {
-        self.overlays.browser().is_some()
+        self.overlays().browser().is_some()
     }
     pub fn browser_busy(&self) -> bool {
-        self.assets.pending_preset().is_some()
-            || (self.is_sample_browser() && self.assets.sample_loading())
+        self.assets().pending_preset().is_some()
+            || (self.is_sample_browser() && self.assets().sample_loading())
     }
     pub fn browser_accept_pending(&self) -> bool {
         self.is_sample_browser()
-            && self.assets.pending_sample_action() == Some(SampleIntent::Accept)
+            && self.assets().pending_sample_action() == Some(SampleIntent::Accept)
     }
     pub fn browser_view(&self) -> Option<BrowserView> {
-        let state = self.overlays.browser()?;
-        let selected = self.assets.sample_cursor();
+        let state = self.overlays().browser()?;
+        let selected = self.assets().sample_cursor();
         let anchor = state.scroll_offset.unwrap_or(selected);
         let first = anchor.saturating_sub(30);
         let local_scroll = state.scroll_offset.map(|off| off.saturating_sub(first));
         let entries = self
-            .assets
+            .assets()
             .visible_samples()
             .skip(first)
             .take(61)
@@ -202,14 +203,14 @@ impl App {
             }
             BrowserTarget::Workflow => format!(
                 "Choose for {}",
-                self.overlays
+                self.overlays()
                     .browser_return_workflow()
                     .map_or("rack draft".into(), |d| d
-                        .sample_target_label(self.doc.project()))
+                        .sample_target_label(self.doc().project()))
             ),
             BrowserTarget::NewSampler => "Choose to create a Sampler Rack".into(),
         };
-        let sample_meta_line = self.assets.prepared_sample().map(|sample| {
+        let sample_meta_line = self.assets().prepared_sample().map(|sample| {
             format!(
                 "{:.2}s  ·  {} Hz  ·  {}ch  ·  root {}",
                 sample.duration_seconds(),
@@ -222,30 +223,30 @@ impl App {
             actions: vec![BrowserAction::Audition, BrowserAction::Load],
             title: "SAMPLE BROWSER".into(),
             destination,
-            query: self.assets.sample_query().to_owned(),
+            query: self.assets().sample_query().to_owned(),
             searching: state.input.searching(),
-            total: self.assets.sample_count(),
-            filtered: self.assets.filtered_sample_count(),
+            total: self.assets().sample_count(),
+            filtered: self.assets().filtered_sample_count(),
             first,
             selected,
             scroll_offset: local_scroll,
             entries,
-            loading: self.assets.sample_loading(),
+            loading: self.assets().sample_loading(),
             error: state
                 .error
                 .clone()
-                .or_else(|| self.assets.sample_decode_error().map(str::to_owned)),
-            sample: self.assets.prepared_sample().cloned(),
+                .or_else(|| self.assets().sample_decode_error().map(str::to_owned)),
+            sample: self.assets().prepared_sample().cloned(),
             sample_meta_line,
             status: if self.browser_accept_pending() {
                 "Preparing the chosen sample before acceptance…".into()
-            } else if self.assets.pending_sample_action() == Some(SampleIntent::Audition) {
+            } else if self.assets().pending_sample_action() == Some(SampleIntent::Audition) {
                 "Preparing audition…".into()
-            } else if self.assets.sample_loading() {
+            } else if self.assets().sample_loading() {
                 "Loading waveform and metadata…".into()
             } else if state.input.searching() {
                 "Filtering samples".into()
-            } else if !self.assets.sample_query().is_empty() {
+            } else if !self.assets().sample_query().is_empty() {
                 "Filtered samples".into()
             } else {
                 "Ready".into()
@@ -313,17 +314,19 @@ impl App {
                 })
                 .and_then(|p| self.resolve_library_sample_path(p)),
             BrowserTarget::Workflow => self
-                .overlays
+                .overlays()
                 .workflow()
                 .and_then(|d| d.selected_sample())
                 .and_then(|(p, _)| self.resolve_library_sample_path(p)),
             BrowserTarget::AddZone { .. } | BrowserTarget::NewSampler => None,
         };
-        self.assets
-            .request_sample(&self.io, SampleRequest::Open(preferred))?;
-        let session = PreviewSession::capture(&self.doc, self.navigation());
-        self.feedback.show("Sample Browser".into());
-        self.overlays.open_browser(Box::new(BrowserState {
+        let owners = self.owners();
+        owners
+            .assets
+            .request_sample(owners.io, SampleRequest::Open(preferred))?;
+        let session = PreviewSession::capture(self.doc(), self.navigation());
+        self.set_status("Sample Browser");
+        self.overlays_mut().open_browser(Box::new(BrowserState {
             target,
             session,
             input: FilterInput::default(),
@@ -335,11 +338,12 @@ impl App {
         Ok(out)
     }
     fn change_sample_selection(&mut self, request: SampleRequest) -> Result<bool> {
-        self.overlays.browser().context("Browser missing")?;
-        if !self.assets.request_sample(&self.io, request)? {
+        self.overlays().browser().context("Browser missing")?;
+        let owners = self.owners();
+        if !owners.assets.request_sample(owners.io, request)? {
             return Ok(false);
         }
-        self.overlays.sample_selection_changed();
+        self.overlays_mut().sample_selection_changed();
         Ok(true)
     }
 
@@ -356,18 +360,19 @@ impl App {
 
     /// Drain only completions belonging to the same document and browser.
     pub fn poll_browser_updates(&mut self) -> Result<Outcome> {
-        if self.assets.pending_preset().is_some() {
+        if self.assets().pending_preset().is_some() {
             return self.poll_rack_preview();
         }
-        let Some(browser) = self.overlays.browser() else {
-            self.assets.cancel_sample_selection();
+        let Some(browser) = self.overlays().browser() else {
+            self.assets_mut().cancel_sample_selection();
             return Ok(Outcome::default());
         };
-        if !browser.session.is_current(&self.doc) {
-            self.assets.cancel_sample_selection();
+        if !browser.session.is_current(self.doc()) {
+            self.assets_mut().cancel_sample_selection();
             return Ok(Outcome::default());
         }
-        match self.assets.poll_sample(&self.io) {
+        let owners = self.owners();
+        match owners.assets.poll_sample(owners.io) {
             Some(SampleIntent::Accept) => self.accept_browser_selection(),
             Some(SampleIntent::Audition) => self.audition_browser_selection(),
             None => Ok(Outcome::default()),
@@ -375,46 +380,44 @@ impl App {
     }
 
     pub(crate) fn close_browser(&mut self) -> Outcome {
-        self.assets.cancel_sample_selection();
-        if let Some(taken) = self.overlays.take_browser() {
-            if taken.session.is_current(&self.doc)
+        self.assets_mut().cancel_sample_selection();
+        if let Some(taken) = self.overlays_mut().take_browser() {
+            if taken.session.is_current(self.doc())
                 && (!matches!(taken.target, BrowserTarget::Workflow)
-                    || self.overlays.workflow().is_none())
+                    || self.overlays().workflow().is_none())
             {
                 self.restore_navigation(taken.session.original);
             }
         }
-        self.feedback
-            .show("Sample browsing cancelled · rack unchanged".into());
+        self.set_status("Sample browsing cancelled · rack unchanged");
         self.stop_preview_audition_silent()
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
         if self
-            .overlays
+            .overlays()
             .browser()
-            .is_some_and(|state| !state.session.is_current(&self.doc))
+            .is_some_and(|state| !state.session.is_current(self.doc()))
         {
             let out = self.close_browser();
-            self.feedback.show(
-                "Project changed during sample selection. Reopen the browser to load.".into(),
-            );
+            self.set_status("Project changed during sample selection. Reopen the browser to load.");
             return Ok(out);
         }
-        let Some(state) = self.overlays.browser_mut() else {
+        let owners = self.owners();
+        let Some(state) = owners.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
-        if self.assets.defer_sample_action(SampleIntent::Accept) {
+        if owners.assets.defer_sample_action(SampleIntent::Accept) {
             return Ok(Outcome::default());
         }
-        let Some(sample) = self.assets.prepared_sample().cloned() else {
+        let Some(sample) = owners.assets.prepared_sample().cloned() else {
             state.error = Some("Choose a decodable sample first".into());
             return Ok(Outcome::default());
         };
-        let Some(entry) = self.assets.selected_sample_entry().cloned() else {
+        let Some(entry) = owners.assets.selected_sample_entry().cloned() else {
             return Ok(Outcome::default());
         };
-        let exact = match self.io.canonicalize(&entry.path) {
-            Ok(path) if self.io.is_file(&path) => path,
+        let exact = match owners.io.canonicalize(&entry.path) {
+            Ok(path) if owners.io.is_file(&path) => path,
             _ => {
                 state.error = Some(
                     "The chosen sample is no longer available; reload or choose another file"
@@ -423,7 +426,7 @@ impl App {
                 return Ok(Outcome::default());
             }
         };
-        if self.assets.sample_preview_path() != Some(exact.as_path()) {
+        if owners.assets.sample_preview_path() != Some(exact.as_path()) {
             state.error = Some("Sample selection changed; reload or choose again".into());
             return Ok(Outcome::default());
         }
@@ -468,18 +471,17 @@ impl App {
                         out.samples_changed = true;
                     }
                     let taken = self
-                        .overlays
+                        .overlays_mut()
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.session.original);
-                    self.assets.cancel_sample_selection();
+                    self.assets_mut().cancel_sample_selection();
                     out.merge(self.stop_preview_audition_silent());
-                    self.feedback
-                        .show(format!("Loaded {} into {assigned_label}", entry.name));
+                    self.set_status(format!("Loaded {} into {assigned_label}", entry.name));
                     return Ok(out);
                 }
                 Err(error) => {
-                    if let Some(b) = self.overlays.browser_mut() {
+                    if let Some(b) = self.overlays_mut().browser_mut() {
                         b.error = Some(format!("{error:#}"));
                     }
                     return Ok(Outcome::default());
@@ -502,7 +504,7 @@ impl App {
                     cadence_core::rack::MAX_ZONES
                 );
                 let rack_name = rack_obj.name.clone();
-                let next_id = self.doc.zone_ids(id)?.allocate()?;
+                let next_id = self.doc().zone_ids(id)?.allocate()?;
                 let free_midi = crate::zones::next_free_midi(voice);
                 let zname = crate::unique_name(
                     &entry.name,
@@ -552,19 +554,18 @@ impl App {
             match result {
                 Ok(mut out) => {
                     let taken = self
-                        .overlays
+                        .overlays_mut()
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.session.original);
                     self.select_zone_index(id, created_idx, None);
-                    self.assets.cancel_sample_selection();
+                    self.assets_mut().cancel_sample_selection();
                     out.merge(self.stop_preview_audition_silent());
-                    self.feedback
-                        .show(format!("Added zone {} ({created_label})", entry.name));
+                    self.set_status(format!("Added zone {} ({created_label})", entry.name));
                     return Ok(out);
                 }
                 Err(error) => {
-                    if let Some(b) = self.overlays.browser_mut() {
+                    if let Some(b) = self.overlays_mut().browser_mut() {
                         b.error = Some(format!("{error:#}"));
                     }
                     return Ok(Outcome::default());
@@ -572,18 +573,22 @@ impl App {
             }
         }
         let taken = self
-            .overlays
+            .overlays_mut()
             .take_browser()
             .context("Browser state missing")?;
-        self.assets.cancel_sample_selection();
+        self.assets_mut().cancel_sample_selection();
         let mut out = if matches!(target, BrowserTarget::Workflow) {
-            let draft = self.overlays.workflow_mut().context("Rack draft missing")?;
-            let next = draft.set_sample(self.doc.project(), path, entry.name);
-            self.feedback.show(draft.kind().title().to_owned());
+            let owners = self.owners();
+            let draft = owners
+                .overlays
+                .workflow_mut()
+                .context("Rack draft missing")?;
+            let next = draft.set_sample(owners.doc.project(), path, entry.name);
+            owners.feedback.show(draft.kind().title().to_owned());
             self.apply_workflow_outcome(next)?
         } else {
             let draft = WorkflowDraft::rack_with_sample(
-                self.doc.project(),
+                self.doc().project(),
                 self.workflow_context(),
                 path,
                 entry.name,
@@ -596,15 +601,16 @@ impl App {
         Ok(out)
     }
     pub(super) fn handle_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(browser) = self.overlays.browser_mut() else {
+        let owners = self.owners();
+        let Some(browser) = owners.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
         browser.scroll_offset = None;
         match browser.input.command(
             key,
-            self.assets.sample_query(),
-            self.assets.sample_cursor(),
-            || self.assets.filtered_sample_count(),
+            owners.assets.sample_query(),
+            owners.assets.sample_cursor(),
+            || owners.assets.filtered_sample_count(),
             16,
             256,
         ) {
@@ -639,10 +645,10 @@ impl App {
         Ok(Outcome::default())
     }
     pub(super) fn clear_browser(&mut self) {
-        self.assets.cancel_sample_selection();
-        self.overlays.take_browser();
+        self.assets_mut().cancel_sample_selection();
+        self.overlays_mut().take_browser();
     }
     pub(super) fn stop_pending_browser_audition(&mut self) {
-        self.assets.cancel_sample_audition();
+        self.assets_mut().cancel_sample_audition();
     }
 }

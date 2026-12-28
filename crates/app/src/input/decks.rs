@@ -5,31 +5,31 @@ use crate::workspace::{BankSlot, BankTarget};
 impl App {
     pub(crate) fn keep_take_selection(&mut self) -> Result<Outcome> {
         let (a, b) = match (
-            self.session.takes().mark_start,
-            self.session.takes().mark_end,
+            self.session().takes().mark_start,
+            self.session().takes().mark_end,
         ) {
             (Some(s), Some(e)) => (s.min(e) + 1, s.max(e) + 1),
             (Some(s), None) => (
-                s.min(self.session.takes().cursor_bar) + 1,
-                s.max(self.session.takes().cursor_bar) + 1,
+                s.min(self.session().takes().cursor_bar) + 1,
+                s.max(self.session().takes().cursor_bar) + 1,
             ),
             (None, Some(e)) => (
-                e.min(self.session.takes().cursor_bar) + 1,
-                e.max(self.session.takes().cursor_bar) + 1,
+                e.min(self.session().takes().cursor_bar) + 1,
+                e.max(self.session().takes().cursor_bar) + 1,
             ),
             (None, None) => (
-                self.session.takes().cursor_bar + 1,
-                self.session.takes().cursor_bar + 1,
+                self.session().takes().cursor_bar + 1,
+                self.session().takes().cursor_bar + 1,
             ),
         };
         let out = self.keep_take_range(a, b)?;
-        self.session.finish_take_selection();
+        self.session_mut().finish_take_selection();
         Ok(out)
     }
 
     pub(super) fn take_clear_marks(&mut self) {
-        self.session.clear_take_marks();
-        self.feedback.show("Cleared take range marks".into());
+        self.session_mut().clear_take_marks();
+        self.set_status("Cleared take range marks");
     }
 
     /// Add a transform above the focused Composition Graph node (`d` in Normal/Edit).
@@ -41,13 +41,12 @@ impl App {
             CompositionTarget::Node(id) => match self.sole_reader_site(id) {
                 Ok(site) => self.begin_wrap(site),
                 Err(why) => {
-                    self.feedback.show(why);
+                    self.set_status(why);
                     Ok(Outcome::default())
                 }
             },
             _ => {
-                self.feedback
-                    .show("Add a transform on a lane or a node".into());
+                self.set_status("Add a transform on a lane or a node");
                 Ok(Outcome::default())
             }
         })
@@ -61,13 +60,12 @@ impl App {
             CompositionTarget::Node(id) => match self.sole_reader_site(id) {
                 Ok(site) => self.apply_unwrap(site, id),
                 Err(why) => {
-                    self.feedback.show(why);
+                    self.set_status(why);
                     Ok(Outcome::default())
                 }
             },
             _ => {
-                self.feedback
-                    .show("Select a transform node to unwrap".into());
+                self.set_status("Select a transform node to unwrap");
                 Ok(Outcome::default())
             }
         })
@@ -79,7 +77,7 @@ impl App {
         let target = self.selected_composition_target()?;
         Some(match target {
             CompositionTarget::Node(id) => {
-                Draft::edit(self.doc.project(), id).and_then(|draft| self.begin_authoring(draft))
+                Draft::edit(self.doc().project(), id).and_then(|draft| self.begin_authoring(draft))
             }
             CompositionTarget::Lane(id) => self.begin_rename_entity(EntityRef::Lane(id)),
             _ => return None,
@@ -96,8 +94,10 @@ impl App {
             GraphTarget::Node(id) => self.select_node(id)?,
             GraphTarget::Lane(id) => self.open_lane(id)?,
             GraphTarget::Macro(index) => {
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), None);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
             }
             GraphTarget::Rack(rack) => self.open_rack(rack)?,
@@ -116,18 +116,16 @@ impl App {
             crate::view::GraphTarget::Effect(dev_id) => match self.effect(dev_id) {
                 Some((RackRef::Rack(rack_id), _)) => self.open_graph_route_rack_picker(rack_id),
                 _ => {
-                    self.feedback
-                        .show("Master chain effects route directly to Master output".into());
+                    self.set_status("Master chain effects route directly to Master output");
                     Ok(Outcome::default())
                 }
             },
             crate::view::GraphTarget::Rack(RackRef::Master) => {
-                self.feedback.show("Master is the final output Rack".into());
+                self.set_status("Master is the final output Rack");
                 Ok(Outcome::default())
             }
             _ => {
-                self.feedback
-                    .show("Select a rack or effect to route its output".into());
+                self.set_status("Select a rack or effect to route its output");
                 Ok(Outcome::default())
             }
         };
@@ -139,8 +137,7 @@ impl App {
         let target = self.selected_graph_target()?;
         let removable = self.graph_removable_cables(target);
         let res = if removable.is_empty() {
-            self.feedback
-                .show("No removable cables attached to selected node".into());
+            self.set_status("No removable cables attached to selected node");
             Ok(Outcome::default())
         } else if removable.len() == 1 {
             self.unlink_graph_cable(removable[0].0)
@@ -163,8 +160,7 @@ impl App {
         };
         let editable = self.graph_editable_cables(target);
         if editable.is_empty() {
-            self.feedback
-                .show("No editable cables on this node · add a connection first".into());
+            self.set_status("No editable cables on this node · add a connection first");
             Ok(Outcome::default())
         } else if editable.len() == 1 {
             self.edit_graph_cable(editable[0].0)
@@ -179,7 +175,10 @@ impl App {
 
     pub(crate) fn focus_bank_part(&mut self, target: BankTarget) -> Option<BankSlot> {
         let previous = self.selected_node();
-        let selected = self.workspace.focus_bank_slot(self.doc.project(), target)?;
+        let owners = self.owners();
+        let selected = owners
+            .workspace
+            .focus_bank_slot(owners.doc.project(), target)?;
         self.sync_mixer_scroll();
         if selected.entry.is_some() {
             self.sync_pattern_pitch_for_switched_node(previous, EditScope::Definition);
@@ -190,7 +189,7 @@ impl App {
 
     fn bank_parts_active_lane(&mut self) -> Option<BankSlot> {
         self.bank_slot().or_else(|| {
-            self.feedback.show("Create a lane first".into());
+            self.set_status("Create a lane first");
             None
         })
     }
@@ -208,7 +207,7 @@ impl App {
             let at = immediate.then_some(cadence_core::material::Boundary::Now);
             self.launch(lane_id, entry, at)
         } else {
-            self.feedback.show("No launch slots on this lane".into());
+            self.set_status("No launch slots on this lane");
             Ok(Outcome::default())
         }
     }
@@ -235,7 +234,7 @@ impl App {
                 node: entry.node,
             })
         } else {
-            self.feedback.show("No launch slot on this lane".into());
+            self.set_status("No launch slot on this lane");
             Ok(Outcome::default())
         }
     }
@@ -256,8 +255,7 @@ impl App {
             }
             res
         } else {
-            self.feedback
-                .show("No launch slot selected on this lane to drop".into());
+            self.set_status("No launch slot selected on this lane to drop");
             Ok(Outcome::default())
         }
     }

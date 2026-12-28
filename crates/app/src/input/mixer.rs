@@ -33,7 +33,9 @@ impl App {
             return None;
         }
         let tile = hover.tile.filter(|&id| {
-            self.workspace.lens_at(DeckKind::Mixer, Some(id)).is_some()
+            self.workspace()
+                .lens_at(DeckKind::Mixer, Some(id))
+                .is_some()
                 && (!self.layout().zoomed() || self.layout().focus() == id)
         });
         let hit = match (tile, hover.entity) {
@@ -57,8 +59,7 @@ impl App {
             Target::Strip(rack) => self.set_rack_muted(rack, !self.flags().rack_muted(rack)),
             Target::Insert(device) => self.toggle_effect_bypass(device),
             Target::Surface => {
-                self.feedback
-                    .show("Point at a strip to mute or an insert to bypass".into());
+                self.set_status("Point at a strip to mute or an insert to bypass");
                 Ok(Outcome::default())
             }
         }
@@ -66,8 +67,7 @@ impl App {
 
     pub(super) fn solo_at_mixer(&mut self, point: MixerPoint) -> Result<Outcome> {
         let Some(id) = point.solo_rack() else {
-            self.feedback
-                .show("Point at a voice, bus or return strip to solo".into());
+            self.set_status("Point at a voice, bus or return strip to solo");
             return Ok(Outcome::default());
         };
         let rack = RackRef::Rack(id);
@@ -76,7 +76,8 @@ impl App {
 
     pub(crate) fn mixer_shortcut_hint(&self, tile: TileId) -> Option<String> {
         let point = self.mixer_point()?;
-        if point.tile != Some(tile) || self.session.is_staging() || self.is_compose_halo_active() {
+        if point.tile != Some(tile) || self.session().is_staging() || self.is_compose_halo_active()
+        {
             return None;
         }
         let keys = self.binding_hints();

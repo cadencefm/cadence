@@ -15,7 +15,7 @@ pub(super) enum BrowserScope {
 
 impl BrowserScope {
     pub(super) fn active(app: &App) -> Option<Self> {
-        match app.overlays.top()? {
+        match app.overlays().top()? {
             ActiveOverlay::Browser(browser) if !browser.input.searching() => Some(Self::Samples),
             ActiveOverlay::PresetBrowser(browser) if !browser.list.searching() => {
                 Some(Self::Presets)

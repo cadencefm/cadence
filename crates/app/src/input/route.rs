@@ -5,13 +5,13 @@ use crate::state::{ActiveOverlay, WorkspaceMode};
 impl App {
     pub(crate) fn clear_entry_state(&mut self) {
         self.clear_browser();
-        self.overlays.clear_sheets();
-        self.input.enter_studio();
-        self.workspace.set_bloom_active(false);
+        self.overlays_mut().clear_sheets();
+        self.input_mut().enter_studio();
+        self.workspace_mut().set_bloom_active(false);
     }
 
     pub fn release_held(&mut self) -> Outcome {
-        self.capture.release_jam_notes()
+        self.capture_mut().release_jam_notes()
     }
 
     /// Handle an interactive keyboard event where `KeyEventKind::Release` follows `Press`,
@@ -33,21 +33,21 @@ impl App {
     fn dispatch_key(&mut self, raw: KeyEvent, sustain_notes: bool) -> Result<Outcome> {
         let key = normalize_shifted_key(raw);
         if key.kind == KeyEventKind::Press {
-            self.doc.break_coalesce();
+            self.break_coalesce();
             self.clear_midi_cc_rec_gesture();
         }
         if key.kind == KeyEventKind::Release {
             if let KeyCode::Char(c) = key.code {
-                return Ok(self.capture.release_jam_key(c));
+                return Ok(self.capture_mut().release_jam_key(c));
             }
             return Ok(Outcome::default());
         }
         let before = self.capture_cursor_follow_snapshot();
         self.reset_active_overlay_scroll_for_key(key);
-        let workspace_key = self.overlays.is_empty();
+        let workspace_key = self.overlays().is_empty();
         let res = self.evaluate_responder_stack(key, sustain_notes);
-        if workspace_key && !self.overlays.is_empty() {
-            self.overlays.begin_keyboard_session();
+        if workspace_key && !self.overlays().is_empty() {
+            self.overlays_mut().begin_keyboard_session();
         }
         self.sync_follow_after_cursor_change(&before);
         res
@@ -55,7 +55,7 @@ impl App {
 
     pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
         use crate::commands::ChordContext;
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Card {
                 kind: OverlayCard::Help,
                 ..
@@ -68,7 +68,7 @@ impl App {
                 ChordContext::SongProperties
             }
             Some(_) => ChordContext::Other,
-            None => match self.input.mode() {
+            None => match self.input().mode() {
                 WorkspaceMode::Normal => ChordContext::Workspace,
                 WorkspaceMode::Jam => ChordContext::Jam,
             },
@@ -87,7 +87,7 @@ impl App {
                 if self.has_preview_browser() {
                     pre_out = self.cancel_active_preview_browser()?;
                 }
-                self.overlays.clear();
+                self.overlays_mut().clear();
                 let mut out = if self.is_jam() {
                     self.leave_jam()
                 } else {
@@ -114,20 +114,20 @@ impl App {
             }
             ChordVerb::ToggleHelp => {
                 if matches!(
-                    self.overlays.top(),
+                    self.overlays().top(),
                     Some(ActiveOverlay::Card {
                         kind: OverlayCard::Help,
                         ..
                     })
                 ) {
-                    self.overlays.close_help();
+                    self.overlays_mut().close_help();
                 } else {
                     self.open_help_overlay();
                 }
                 Ok(Outcome::default())
             }
             ChordVerb::Undo => {
-                if self.session.staging().is_some_and(|s| !s.is_empty()) {
+                if self.session().staging().is_some_and(|s| !s.is_empty()) {
                     return self.pop_staged();
                 }
                 self.undo()
@@ -145,7 +145,8 @@ impl App {
             ChordVerb::OpenSaveAs => {
                 if self.take_focused() {
                     self.open_file_hub_for_take_save();
-                } else if self.devices_focused() && self.capture.devices().tab == DevicesTab::Midi {
+                } else if self.devices_focused() && self.capture().devices().tab == DevicesTab::Midi
+                {
                     self.open_file_hub_for_midi_profile_save();
                 } else {
                     self.open_file_hub(FileHubTab::Save);
@@ -179,17 +180,17 @@ impl App {
                 if self.take_focused() {
                     return self.save_take_action(None);
                 }
-                if self.doc.is_untitled() {
+                if self.doc().is_untitled() {
                     self.open_file_hub(FileHubTab::Save);
                     return Ok(Outcome::default());
                 }
-                self.apply_save(self.doc.save_path().clone())
+                self.apply_save(self.doc().save_path().clone())
             }
         }
     }
 
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {
-        match self.overlays.top() {
+        match self.overlays().top() {
             Some(ActiveOverlay::Search { .. }) => {
                 self.cancel_material_search();
                 return Ok(Outcome::default());
@@ -198,20 +199,20 @@ impl App {
                 kind: OverlayCard::Help,
                 ..
             }) => {
-                self.overlays.escape_help();
+                self.overlays_mut().escape_help();
                 return Ok(Outcome::default());
             }
             Some(ActiveOverlay::Settings) => {
-                if self.overlays.finish_directory() {
-                    self.feedback.show("Directory entry cancelled".into());
+                if self.overlays_mut().finish_directory() {
+                    self.set_status("Directory entry cancelled");
                 } else {
                     return self.dismiss_active_overlay();
                 }
                 return Ok(Outcome::default());
             }
             Some(ActiveOverlay::Confirm(_)) => {
-                self.overlays.take_confirm();
-                self.feedback.show("Cancelled".into());
+                self.overlays_mut().take_confirm();
+                self.set_status("Cancelled");
                 return Ok(self.release_held());
             }
             Some(ActiveOverlay::Radial(_)) => {
@@ -222,51 +223,51 @@ impl App {
             None => {}
         }
 
-        if self.input.mode() == WorkspaceMode::Normal && self.midi().learn_target().is_some() {
+        if self.input().mode() == WorkspaceMode::Normal && self.midi().learn_target().is_some() {
             return Ok(self.toggle_midi_learn());
         }
-        if self.input.mode() == WorkspaceMode::Normal && self.session.is_staging() {
+        if self.input().mode() == WorkspaceMode::Normal && self.session().is_staging() {
             return self.finish_staging(StageChoice::Discard);
         }
-        if self.input.mode() == WorkspaceMode::Normal
+        if self.input().mode() == WorkspaceMode::Normal
             && self.take_focused()
-            && (self.session.takes().visual_anchor.is_some()
-                || self.session.takes().mark_start.is_some()
-                || self.session.takes().mark_end.is_some())
+            && (self.session().takes().visual_anchor.is_some()
+                || self.session().takes().mark_start.is_some()
+                || self.session().takes().mark_end.is_some())
         {
-            self.session.clear_take_marks();
-            self.feedback.show("Cleared take range marks".into());
+            self.session_mut().clear_take_marks();
+            self.set_status("Cleared take range marks");
             return Ok(Outcome::default());
         }
 
-        if self.input.mode() == WorkspaceMode::Normal
+        if self.input().mode() == WorkspaceMode::Normal
             && self.pattern_canvas_focused()
             && self.has_pattern_multi_selection()
         {
             self.clear_pattern_multi_selection();
-            self.feedback.show("Cleared pattern selection".into());
+            self.set_status("Cleared pattern selection");
             return Ok(Outcome::default());
         }
-        if self.input.mode() == WorkspaceMode::Normal
+        if self.input().mode() == WorkspaceMode::Normal
             && self.arrange_canvas_focused()
             && self.has_arrange_multi_selection()
         {
             self.clear_arrange_multi_selection();
-            self.feedback.show("Cleared arrangement selection".into());
+            self.set_status("Cleared arrangement selection");
             return Ok(Outcome::default());
         }
 
-        if self.workspace.bloom().choosing_tuplet() {
-            self.workspace.cancel_tuplet();
-            self.feedback.show("Cancelled tuplet split".into());
+        if self.workspace().bloom().choosing_tuplet() {
+            self.workspace_mut().cancel_tuplet();
+            self.set_status("Cancelled tuplet split");
             return Ok(Outcome::default());
         }
 
-        match self.input.mode() {
+        match self.input().mode() {
             WorkspaceMode::Normal => {
-                if self.workspace.bloom().active() {
-                    self.workspace.set_bloom_active(false);
-                    self.feedback.show("Phrase Bloom halo closed".into());
+                if self.workspace().bloom().active() {
+                    self.workspace_mut().set_bloom_active(false);
+                    self.set_status("Phrase Bloom halo closed");
                     return Ok(Outcome::default());
                 }
                 let mut out = Outcome::default();

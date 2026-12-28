@@ -22,8 +22,8 @@ fn unique_label<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> Stri
 impl App {
     /// Break the active MIDI CC recording undo-coalescing gesture (called on key press or record toggle).
     pub(crate) fn clear_midi_cc_rec_gesture(&mut self) {
-        self.capture.end_midi_gesture();
-        self.doc.break_coalesce();
+        self.capture_mut().end_midi_gesture();
+        self.break_coalesce();
     }
 
     /// Most recently recorded live MIDI CC automation target label (while recording is armed).
@@ -34,10 +34,10 @@ impl App {
     /// Toggle live MIDI note + CC automation recording: step-entry when stopped,
     /// quantized note overdub & CC automation recording when playing.
     pub fn toggle_midi_record(&mut self) -> Outcome {
-        let recording = self.capture.toggle_midi_record();
-        self.doc.break_coalesce();
-        self.feedback.show(if recording {
-            if self.session.performance().playing {
+        let recording = self.capture_mut().toggle_midi_record();
+        self.break_coalesce();
+        self.set_status(if recording {
+            if self.session().performance().playing {
                 "● REC · NOTE+CC ON · play notes or move MIDI CCs to record automation".into()
             } else {
                 "● MIDI STEP REC ON · play notes for step entry · start playback to record automation".into()
@@ -56,7 +56,7 @@ impl App {
                 "MIDI REC OFF"
             }
             .into(),
-            line2: if self.session.performance().playing {
+            line2: if self.session().performance().playing {
                 "Live Notes + CC"
             } else {
                 "Step Entry"
@@ -77,9 +77,9 @@ impl App {
         direct_edit: Option<Edit>,
     ) -> Result<(Id, u32, Vec<Edit>)> {
         let max_steps = cadence_core::material::MAX_SONG_STEPS as u32;
-        let default_len = (self.doc.project().arrangement_steps() as u32).clamp(16, max_steps);
+        let default_len = (self.doc().project().arrangement_steps() as u32).clamp(16, max_steps);
         let song_step = self.song_step_heard();
-        let existing_mod = self.doc.project().driver(mod_target).cloned();
+        let existing_mod = self.doc().project().driver(mod_target).cloned();
 
         let existing_values_node = existing_mod.as_ref().and_then(|m| {
             self.node(m.node).and_then(|n| match &n.body {
@@ -105,13 +105,13 @@ impl App {
         } else {
             let step = (song_step % u64::from(default_len)) as u32;
             let fresh = self
-                .doc
+                .doc()
                 .fresh_ids(if existing_mod.is_some() { 1 } else { 2 })?;
             let node_id = fresh[0];
             let base = trim_name(base_label, 108);
             let node_name = unique_label(
                 &base,
-                self.doc
+                self.doc()
                     .project()
                     .nodes
                     .iter()
@@ -134,7 +134,7 @@ impl App {
                 let mod_id = fresh[1];
                 let mod_name = unique_label(
                     &base,
-                    self.doc
+                    self.doc()
                         .project()
                         .modulations
                         .iter()
@@ -177,7 +177,8 @@ impl App {
         let now = Instant::now();
         let coalesce = self.midi().should_coalesce(now);
         let out = self.commit_midi_point(edits, label, target, node, coalesce)?;
-        self.capture.accept_midi_gesture(now, Some(target_label));
+        self.capture_mut()
+            .accept_midi_gesture(now, Some(target_label));
         Ok(out)
     }
 
@@ -190,7 +191,7 @@ impl App {
         address: ParamRef,
         norm: f32,
     ) -> Result<Option<(Outcome, String, String)>> {
-        if !address.is_automatable() || self.doc.project().validate_address(address).is_err() {
+        if !address.is_automatable() || self.doc().project().validate_address(address).is_err() {
             return Ok(None);
         }
         let norm = norm.clamp(0.0, 1.0);
@@ -220,7 +221,7 @@ impl App {
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
         let value = norm.clamp(0.0, 1.0);
-        let name = self.doc.project().macro_control(index).map_or_else(
+        let name = self.doc().project().macro_control(index).map_or_else(
             || cadence_core::macros::MacroControl::default_name(index),
             |m| m.name.clone(),
         );
@@ -228,7 +229,7 @@ impl App {
         let now = Instant::now();
         let coalesce = self.midi().should_coalesce(now);
         let out = self.set_macro_by_hand(index, value, coalesce)?;
-        self.capture.accept_midi_gesture(now, None);
+        self.capture_mut().accept_midi_gesture(now, None);
         Ok((out, name, val_str))
     }
 
@@ -241,7 +242,7 @@ impl App {
     ) -> Result<(Outcome, String, String)> {
         let norm = norm.clamp(0.0, 1.0);
         let mod_target = ParamRef::Macro { index };
-        let short_name = self.doc.project().macro_control(index).map_or_else(
+        let short_name = self.doc().project().macro_control(index).map_or_else(
             || cadence_core::macros::MacroControl::default_name(index),
             |m| m.name.clone(),
         );
@@ -313,7 +314,8 @@ impl App {
         };
         let node_len = self.node_period(node_id).max(1);
 
-        let (step_idx, step_events, label, recorded_step) = if !self.session.performance().playing {
+        let (step_idx, step_events, label, recorded_step) = if !self.session().performance().playing
+        {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
             let idx = self.cursor() % node_len;
@@ -333,7 +335,7 @@ impl App {
             let idx = ((song_step as usize) % node_len) as u32;
             let mut step_events = self.material_context().authored_notes_at(node_id, idx)?;
             let step = MidiRecordingStep {
-                document: self.doc.identity(),
+                document: self.doc().identity(),
                 node: node_id,
                 transport: self.transport_step(),
                 song: song_step,
@@ -383,8 +385,8 @@ impl App {
             }
         };
         let mut out = self.commit_edit(edit)?;
-        self.capture.record_midi_step(recorded_step);
-        self.feedback.show(label.clone());
+        self.capture_mut().record_midi_step(recorded_step);
+        self.set_status(label.clone());
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),
             line2: label.clone(),

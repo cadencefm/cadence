@@ -41,7 +41,7 @@ impl App {
         ensure!(value.is_finite(), "Macro value must be finite");
         let target = ParamRef::Macro { index };
         let name = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
@@ -87,11 +87,11 @@ impl App {
     /// otherwise its written value.
     pub(crate) fn macro_position(&self, index: u8) -> f32 {
         let target = ParamRef::Macro { index };
-        self.session
+        self.session()
             .performance()
             .live_value(target)
             .or_else(|| self.driven_now(target).map(|driven| driven.value))
-            .or_else(|| self.doc.project().macro_control(index).map(|m| m.value))
+            .or_else(|| self.doc().project().macro_control(index).map(|m| m.value))
             .unwrap_or(0.0)
     }
 
@@ -102,7 +102,7 @@ impl App {
         );
         let trimmed = name.trim().to_string();
         let mut macro_control = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .cloned()
@@ -126,10 +126,10 @@ impl App {
         );
         let binding = MacroBinding::new(target, min, max);
         binding.validate()?;
-        self.doc.project().validate_address(target)?;
+        self.doc().project().validate_address(target)?;
 
         let mut macro_control = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .cloned()
@@ -171,7 +171,7 @@ impl App {
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
         );
         let mut macro_control = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .cloned()
@@ -190,8 +190,7 @@ impl App {
             }
             None => {
                 if macro_control.bindings.is_empty() {
-                    self.feedback
-                        .show(format!("M{} has no bindings", usize::from(index) + 1));
+                    self.set_status(format!("M{} has no bindings", usize::from(index) + 1));
                     return Ok(Outcome::default());
                 }
                 macro_control.bindings.clear();
@@ -210,12 +209,11 @@ impl App {
             usize::from(index) < MAX_PROJECT_MACROS,
             "Macro slot must be 1..={MAX_PROJECT_MACROS}"
         );
-        if self.doc.project().macro_control(index).is_none() {
-            self.feedback
-                .show(format!("Macro {} is already empty", usize::from(index) + 1));
+        if self.doc().project().macro_control(index).is_none() {
+            self.set_status(format!("Macro {} is already empty", usize::from(index) + 1));
             return Ok(Outcome::default());
         }
-        let project = self.doc.project();
+        let project = self.doc().project();
         let target = ParamRef::Macro { index };
         let mut edits: Vec<Edit> = project
             .modulations
@@ -257,7 +255,7 @@ impl App {
 
     /// Whether any Project Macro currently binds `address`.
     pub fn param_is_macro_bound(&self, address: ParamRef) -> bool {
-        self.doc
+        self.doc()
             .project()
             .macros
             .iter()
@@ -265,7 +263,8 @@ impl App {
     }
 
     pub(crate) fn clamp_macro_binding_cursor(&mut self) {
-        self.workspace.repair_macro_focus(self.doc.project());
+        let owners = self.owners();
+        owners.workspace.repair_macro_focus(owners.doc.project());
     }
 
     pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {
@@ -294,15 +293,14 @@ impl App {
             self.clamp_macro_binding_cursor();
             return res;
         }
-        if let Some(mac) = self.doc.project().macro_control(slot) {
+        if let Some(mac) = self.doc().project().macro_control(slot) {
             if !mac.bindings.is_empty() {
                 self.apply_unbind_macro(slot, None)
             } else {
                 self.apply_clear_macro(slot)
             }
         } else {
-            self.feedback
-                .show(format!("M{} is already empty", usize::from(slot) + 1));
+            self.set_status(format!("M{} is already empty", usize::from(slot) + 1));
             Ok(Outcome::default())
         }
     }
@@ -313,7 +311,7 @@ impl App {
         binding_idx: usize,
     ) -> Result<Outcome> {
         let Some(target) = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .and_then(|m| m.bindings.get(binding_idx))
@@ -331,7 +329,7 @@ impl App {
         binding_idx: usize,
     ) -> Result<Outcome> {
         let mut mac = self
-            .doc
+            .doc()
             .project()
             .macro_control(index)
             .cloned()
@@ -363,15 +361,15 @@ impl App {
                 {
                     return Ok(released);
                 }
-                if self.doc.project().macro_control(slot).is_none() {
-                    self.feedback.show(format!("{name} is already at 0%"));
+                if self.doc().project().macro_control(slot).is_none() {
+                    self.set_status(format!("{name} is already at 0%"));
                     return Ok(Outcome::default());
                 }
                 self.apply_macro_nudge(slot, 0.0, false)
             }
             Some(b_idx) => {
                 let mut mac = self
-                    .doc
+                    .doc()
                     .project()
                     .macro_control(slot)
                     .cloned()
@@ -395,7 +393,7 @@ impl App {
     }
 
     pub(crate) fn macro_slot_status(&self, index: u8) -> String {
-        if let Some(mac) = self.doc.project().macro_control(index) {
+        if let Some(mac) = self.doc().project().macro_control(index) {
             if let Some(b_idx) = self.macro_ui().binding() {
                 if let Some(b) = mac.bindings.get(b_idx) {
                     let (_, tname) = self.format_macro_target(b.target);
@@ -422,7 +420,7 @@ impl App {
                 Some(driven) => {
                     format!("{:.0}% from {}", driven.value * 100.0, driven.driver_label)
                 }
-                None => match self.session.performance().live_value(target) {
+                None => match self.session().performance().live_value(target) {
                     Some(v) => format!("live {:.0}%", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),
                 },
@@ -470,7 +468,7 @@ mod tests {
             value: 0.7,
         })
         .unwrap();
-        assert_eq!(app.session.performance().live_value(target), Some(0.7));
+        assert_eq!(app.session().performance().live_value(target), Some(0.7));
         app.apply(Action::LiveValue {
             target,
             value: None,
@@ -478,7 +476,7 @@ mod tests {
         .unwrap();
         app.set_param_normalized_with_key(target, 0.6, None)
             .unwrap();
-        assert_eq!(app.session.performance().live_value(target), Some(0.6));
+        assert_eq!(app.session().performance().live_value(target), Some(0.6));
         app.apply(Action::LiveValue {
             target,
             value: None,
@@ -487,7 +485,7 @@ mod tests {
         app.begin_macro_value_input(0, String::new()).unwrap();
         app.press_keys([KeyStep::text("85%"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert_eq!(app.session.performance().live_value(target), Some(0.85));
+        assert_eq!(app.session().performance().live_value(target), Some(0.85));
         assert_eq!(app.revision(), revision);
         assert_eq!(app.read_param_native(target), Some(0.15));
 
@@ -497,7 +495,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(app.read_param_native(target), Some(0.25));
-        assert_eq!(app.session.performance().live_value(target), Some(0.85));
+        assert_eq!(app.session().performance().live_value(target), Some(0.85));
     }
 
     #[test]

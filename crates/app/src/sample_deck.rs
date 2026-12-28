@@ -170,7 +170,7 @@ impl App {
     }
 
     pub(crate) fn sampler_target_for_rack(&self, rack_id: Id) -> Option<(Id, u16, u16)> {
-        self.workspace
+        self.workspace()
             .sampler_target_for_rack(self.project(), rack_id)
     }
 
@@ -183,7 +183,7 @@ impl App {
         &self,
         tile: Option<crate::layout::TileId>,
     ) -> Option<(Id, u16, u16)> {
-        match self.workspace.lens_at(DeckKind::Sample, tile)?.target {
+        match self.workspace().lens_at(DeckKind::Sample, tile)?.target {
             Target::Sample { rack, zone, module } => self
                 .sampler_module_at(rack, zone, module)
                 .map(|_| (rack, zone, module)),
@@ -204,7 +204,7 @@ impl App {
                 return Some(t);
             }
         }
-        for r in self.doc.project().voice_racks() {
+        for r in self.doc().project().voice_racks() {
             if let Some(t) = self.sampler_target_for_rack(r.id) {
                 return Some(t);
             }
@@ -245,8 +245,8 @@ impl App {
         }
         self.go_to_deck(Deck::song(DeckKind::Sample))?;
         self.normalize_focus();
-        self.feedback.show(
-            if self.capture.recording().phase == cadence_core::runtime::CapturePhase::Idle {
+        self.set_status(
+            if self.capture().recording().phase == cadence_core::runtime::CapturePhase::Idle {
                 self.sample_required()
             } else {
                 "Sample deck · live recording monitor".into()
@@ -278,14 +278,15 @@ impl App {
             Target::Sample { rack, zone, module },
         ))?;
         self.set_selected_rack(RackRef::Rack(rack));
-        self.workspace.select_zone(
-            self.doc.project(),
+        let owners = self.owners();
+        owners.workspace.select_zone(
+            owners.doc.project(),
             rack,
             crate::workspace::ZoneChoice::Id(zone),
             None,
         );
         self.sync_view();
-        self.workspace.open_sample(target, frames, start);
+        self.workspace_mut().open_sample(target, frames, start);
         self.update_sample_deck_status(rack, zone, module);
         Ok(Outcome::default())
     }
@@ -295,12 +296,12 @@ impl App {
             return;
         };
         let Some(sample) = self.loaded_sample_for(instrument, zone, module) else {
-            self.feedback.show(self.sample_required());
+            self.set_status(self.sample_required());
             return;
         };
         let frames = sample.frames;
         let cursor = self
-            .workspace
+            .workspace()
             .sample()
             .cursor_frame()
             .min(frames.saturating_sub(1));
@@ -312,12 +313,12 @@ impl App {
                 format!(" · Slice {}/{}{}", idx + 1, markers.count(), label)
             })
             .unwrap_or_default();
-        let snap = if self.workspace.sample().snap_zero() {
+        let snap = if self.workspace().sample().snap_zero() {
             "ZC"
         } else {
             "FREE"
         };
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Sample · {time_str} (f{cursor}){slice_hint} · {snap}"
         ));
     }
@@ -331,7 +332,7 @@ impl App {
         max_frame: usize,
     ) -> usize {
         let clamped = frame.clamp(min_frame, max_frame);
-        if !self.workspace.sample().snap_zero() || sample.frames == 0 {
+        if !self.workspace().sample().snap_zero() || sample.frames == 0 {
             return clamped;
         }
         let radius = default_zero_snap_radius(sample.sample_rate);
@@ -357,14 +358,14 @@ impl App {
         if frames == 0 {
             return;
         }
-        self.workspace
+        self.workspace_mut()
             .seek_sample(if end { frames - 1 } else { 0 }, frames);
         self.update_sample_deck_status(inst, zone, module);
     }
 
     pub(crate) fn seek_sample_frame(&mut self, (rack, zone, module): (Id, u16, u16), frame: usize) {
         let sample = self.loaded_sample_for(rack, zone, module);
-        self.workspace
+        self.workspace_mut()
             .seek_sample(frame, sample.as_ref().map_or(0, |s| s.frames));
         if sample.is_some() {
             self.update_sample_deck_status(rack, zone, module);
@@ -381,9 +382,11 @@ impl App {
     }
 
     pub(crate) fn toggle_sample_snap(&mut self) -> Outcome {
-        self.feedback.show(self.workspace.apply_sample_setting(
-            crate::workspace::SampleSetting::SnapZero(!self.workspace.sample().snap_zero()),
-        ));
+        let snap = !self.workspace().sample().snap_zero();
+        let message = self
+            .workspace_mut()
+            .apply_sample_setting(crate::workspace::SampleSetting::SnapZero(snap));
+        self.set_status(message);
         Outcome::default()
     }
 
@@ -417,7 +420,7 @@ impl App {
             end,
             |frame, lo, hi| {
                 let frame = frame.clamp(lo, hi);
-                if !self.input.drag().is_active() && lo < hi {
+                if !self.input().drag().is_active() && lo < hi {
                     if let Some(buffer) = sample.as_deref() {
                         return self.maybe_snap_frame(buffer, frame, lo, hi);
                     }
@@ -476,7 +479,7 @@ impl App {
         let (start, end) = smp.crop_bounds(frames);
         let snapped = self.maybe_snap_frame(
             &sample,
-            self.workspace.sample().cursor_frame(),
+            self.workspace().sample().cursor_frame(),
             start,
             end.saturating_sub(1),
         );
@@ -485,8 +488,7 @@ impl App {
             slices.push(SampleSlice::new(start, None));
         }
         if slices.iter().any(|s| s.frame.abs_diff(snapped) <= 8) {
-            self.feedback
-                .show("A slice marker already sits at the cursor".into());
+            self.set_status("A slice marker already sits at the cursor");
             return Ok(Outcome::default());
         }
         ensure!(
@@ -495,7 +497,7 @@ impl App {
         );
         slices.push(SampleSlice::new(snapped, None));
         let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
-        self.workspace.seek_sample(snapped, frames);
+        self.workspace_mut().seek_sample(snapped, frames);
         Ok(out)
     }
 
@@ -506,8 +508,7 @@ impl App {
         module: u16,
     ) -> Result<Outcome> {
         let Some(idx) = self.active_sample_marker(inst, zone, module) else {
-            self.feedback
-                .show("No slice markers in the crop to delete".into());
+            self.set_status("No slice markers in the crop to delete");
             return Ok(Outcome::default());
         };
         let smp = self
@@ -516,7 +517,7 @@ impl App {
         let mut slices = smp.slices.clone();
         let removed = slices.remove(idx);
         let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Deleted slice {} (frame {}) · {} remaining",
             idx + 1,
             removed.frame,
@@ -536,7 +537,7 @@ impl App {
             .sampler_module_at(inst, zone, module)
             .context("Sampler module missing")?;
         if smp.slices.is_empty() {
-            self.feedback.show("No slice markers to clear".into());
+            self.set_status("No slice markers to clear");
             return Ok(Outcome::default());
         }
         self.apply_set_sampler_slices(inst, zone, module, Vec::new())
@@ -562,8 +563,8 @@ impl App {
             sample.sample_rate,
             start,
             end,
-            self.workspace.sample().sensitivity(),
-            self.workspace.sample().min_gap_ms(),
+            self.workspace().sample().sensitivity(),
+            self.workspace().sample().min_gap_ms(),
             MAX_SAMPLE_SLICES,
         );
         let slices: Vec<SampleSlice> = frames
@@ -572,11 +573,11 @@ impl App {
             .collect();
         let count = slices.len();
         let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · ready to convert to a Rack Kit",
             if count == 1 { "" } else { "s" },
-            self.workspace.sample().sensitivity() * 100.0,
-            self.workspace.sample().min_gap_ms()
+            self.workspace().sample().sensitivity() * 100.0,
+            self.workspace().sample().min_gap_ms()
         ));
         Ok(out)
     }
@@ -590,7 +591,7 @@ impl App {
             .loaded_sample_for(inst, zone, module)
             .with_context(|| self.sample_required())?;
         let (start, end) = smp.crop_bounds(sample.frames);
-        let divs = self.workspace.sample().grid_divisions();
+        let divs = self.workspace().sample().grid_divisions();
         let frames = detect_grid_slices(
             start,
             end,
@@ -598,7 +599,7 @@ impl App {
             &sample.left,
             sample.right.as_deref(),
             sample.sample_rate,
-            self.workspace.sample().snap_zero(),
+            self.workspace().sample().snap_zero(),
         );
         let slices: Vec<SampleSlice> = frames
             .into_iter()
@@ -606,7 +607,7 @@ impl App {
             .collect();
         let count = slices.len();
         let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Grid-sliced into {count} equal region{} · ready to convert to a Rack Kit",
             if count == 1 { "" } else { "s" }
         ));
@@ -618,7 +619,7 @@ impl App {
         let frames = self.module_sample_frames(rack, zone, module);
         let (_, marker) = active_slice_at_cursor(
             smp.visible_markers(frames),
-            self.workspace.sample().cursor_frame(),
+            self.workspace().sample().cursor_frame(),
         )?;
         Some(marker.index)
     }
@@ -649,7 +650,7 @@ impl App {
             .with_context(|| self.sample_required())?;
         let (a_start, a_end, label) = if let Some((idx, marker)) = active_slice_at_cursor(
             smp.visible_markers(sample.frames),
-            self.workspace.sample().cursor_frame(),
+            self.workspace().sample().cursor_frame(),
         ) {
             let name = marker
                 .label
@@ -685,7 +686,7 @@ impl App {
         if self.loaded_sample_for(inst, zone, module).is_none() {
             return self.sample_deck_browse_assign((inst, zone, module));
         }
-        match self.workspace.sample().toolbar_field() {
+        match self.workspace().sample().toolbar_field() {
             SampleToolbarField::SnapZero => Ok(self.toggle_sample_snap()),
             SampleToolbarField::Cursor => match self.active_sample_marker(inst, zone, module) {
                 Some(index) => self.begin_rename_sample_slice(inst, zone, module, index),
@@ -706,15 +707,15 @@ impl App {
         coarse: bool,
         repeat: bool,
     ) -> Result<Outcome> {
-        match self.workspace.sample().toolbar_field() {
+        match self.workspace().sample().toolbar_field() {
             SampleToolbarField::SnapZero if repeat => Ok(Outcome::default()),
             SampleToolbarField::Sensitivity
             | SampleToolbarField::MinGap
             | SampleToolbarField::GridDivisions
             | SampleToolbarField::SnapZero => {
-                if let Some(value) = self.workspace.sample().nudged_setting(dir, coarse) {
-                    self.feedback
-                        .show(self.workspace.apply_sample_setting(value));
+                if let Some(value) = self.workspace().sample().nudged_setting(dir, coarse) {
+                    let message = self.workspace_mut().apply_sample_setting(value);
+                    self.set_status(message);
                 }
                 Ok(Outcome::default())
             }
@@ -755,16 +756,15 @@ impl App {
         repeat: bool,
     ) -> Result<Outcome> {
         let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            self.feedback.show(self.sample_required());
+            self.set_status(self.sample_required());
             return Ok(Outcome::default());
         };
         let Some(idx) = self.active_sample_marker(inst, zone, module) else {
-            self.feedback
-                .show("Add a slice marker to the crop before moving it".into());
+            self.set_status("Add a slice marker to the crop before moving it");
             return Ok(Outcome::default());
         };
         let frames = sample.frames;
-        let (vs, ve) = self.workspace.sample().window(frames);
+        let (vs, ve) = self.workspace().sample().window(frames);
         let vis = ve.saturating_sub(vs).max(1);
         let step = if coarse {
             (vis / 25).max(MIN_REGION_FRAMES)
@@ -786,7 +786,7 @@ impl App {
             module,
             idx,
             target_frame,
-            self.workspace.sample().snap_zero() && !repeat,
+            self.workspace().sample().snap_zero() && !repeat,
             true,
             Some((
                 CoalesceKey::SampleSliceMove {
@@ -872,7 +872,7 @@ impl App {
             format!("Moved slice {} → {time_str} (f{next_frame})", index + 1),
             coalesce,
         )?;
-        self.workspace.seek_sample(next_frame, frames);
+        self.workspace_mut().seek_sample(next_frame, frames);
         Ok(out)
     }
 
@@ -881,14 +881,14 @@ impl App {
         &mut self,
         (inst, zone, module): (Id, u16, u16),
     ) -> Result<Outcome> {
-        match self.workspace.sample().toolbar_field() {
+        match self.workspace().sample().toolbar_field() {
             SampleToolbarField::Sensitivity
             | SampleToolbarField::MinGap
             | SampleToolbarField::GridDivisions
             | SampleToolbarField::SnapZero => {
-                if let Some(value) = self.workspace.sample().default_setting() {
-                    self.feedback
-                        .show(self.workspace.apply_sample_setting(value));
+                if let Some(value) = self.workspace().sample().default_setting() {
+                    let message = self.workspace_mut().apply_sample_setting(value);
+                    self.set_status(message);
                 }
                 Ok(Outcome::default())
             }
@@ -1154,7 +1154,7 @@ impl App {
         )?;
 
         let mut edits = Vec::new();
-        let project = self.doc.project();
+        let project = self.doc().project();
         let mut id_count = 0usize;
         if !replace_existing {
             id_count += 1; // unified Voice Rack
@@ -1162,7 +1162,7 @@ impl App {
         if create_node {
             id_count += 3; // node + lane + placement
         }
-        let ids = self.doc.fresh_ids(id_count)?;
+        let ids = self.doc().fresh_ids(id_count)?;
         let mut id_cursor = 0usize;
 
         let (target_rack_id, rack_display_name) = if replace_existing {
@@ -1268,7 +1268,8 @@ impl App {
                 None,
             );
             let bar_map = project.bar_map();
-            let start_step = bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32;
+            let start_step =
+                bar_map.snap_bar_down(u64::from(self.workspace().arrange().step)) as u32;
             let bar_spb = bar_map.bar_at_step(u64::from(start_step)).length_steps;
             let length_steps = (pat_len as u32).max(bar_spb).div_ceil(bar_spb) * bar_spb;
             let needed_bars = bar_map.bars_covering(u64::from(start_step + length_steps));
@@ -1330,7 +1331,7 @@ impl App {
         self.sync_loaded_samples();
         out.samples_changed = true;
         if let Some((node_id, lane_id, placement_id, _)) = created_node {
-            self.workspace
+            self.workspace_mut()
                 .focus_block(lane_id, placement_id, Some(node_id));
         }
         self.set_selected_rack(RackRef::Rack(target_rack_id));
@@ -1372,25 +1373,25 @@ impl App {
                 .unwrap_or(locator)
         );
         let existing = self
-            .io
+            .io()
             .read_bounded(&resolved, MAX_SAMPLE_FILE_BYTES)
             .with_context(|| format!("Failed reading WAV '{}'", resolved.display()))?;
         let base_meta = Some(&sample.meta);
         let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
         let updated =
             update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
-        self.io
+        self.io()
             .write_atomic(&resolved, MAX_SAMPLE_FILE_BYTES, &updated)
             .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
 
         // Invalidate cached decode and refresh sample bank so `sample.metadata` reflects the written chunks.
-        self.assets.invalidate_samples();
+        self.assets_mut().invalidate_samples();
         self.sync_loaded_samples();
         let fname = resolved
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(locator);
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Wrote RIFF metadata to '{fname}' ({} slice{} · loop {})",
             meta.slices.len(),
             if meta.slices.len() == 1 { "" } else { "s" },
@@ -1539,7 +1540,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.workspace.sample().cursor_frame(),
+                    self.workspace().sample().cursor_frame(),
                     sr,
                     duration_ms,
                     true,
@@ -1559,7 +1560,7 @@ impl App {
                 let fade_frames = compute_fade_frames_for_cursor(
                     crop_start,
                     crop_end,
-                    self.workspace.sample().cursor_frame(),
+                    self.workspace().sample().cursor_frame(),
                     sr,
                     duration_ms,
                     false,
@@ -1590,31 +1591,27 @@ impl App {
             .unwrap_or(&sample.name);
         let (rel_path, abs_path) =
             self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
-        self.io
+        self.io()
             .write_atomic(&abs_path, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
 
-        let decoded = self
+        let owners = self.owners();
+        let decoded = owners
             .assets
-            .register_wav(
-                self.io.as_ref(),
-                self.doc.asset_base(),
-                &abs_path,
-                &rel_path,
-            )
+            .register_wav(owners.io, owners.doc.asset_base(), &abs_path, &rel_path)
             .with_context(|| format!("Loading processed WAV '{rel_path}'"))?;
 
         updated_smp.path = Some(rel_path.clone());
         let label = format!("{summary_detail} → {rel_path}");
         let mut out =
             self.commit_sampler_edit(instrument, zone, module, |s| *s = updated_smp, label, None)?;
-        self.assets
+        self.assets_mut()
             .install_decoded(module_sample_key(instrument, zone, module), decoded);
         if self.focused_sample_target() == Some((instrument, zone, module)) {
             if reset_viewport {
-                self.workspace.restart_sample();
+                self.workspace_mut().restart_sample();
             } else {
-                self.workspace.reconcile_sample_length(new_frames);
+                self.workspace_mut().reconcile_sample_length(new_frames);
             }
         }
         out.samples_changed = true;
@@ -1665,7 +1662,7 @@ mod tests {
         };
         let (_, max) = ModuleParam::LoopXfade.range();
         set(&mut app, max - 1.).unwrap();
-        app.workspace
+        app.workspace_mut()
             .select_sample_field(SampleToolbarField::LoopXfade.index());
         app.nudge_sample_deck((rack, zone, module), 1, true, false)
             .unwrap();

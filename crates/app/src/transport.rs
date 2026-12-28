@@ -25,39 +25,42 @@ pub struct Transport {
 
 impl App {
     pub fn playing(&self) -> bool {
-        self.session.performance().playing
+        self.session().performance().playing
     }
 
     pub fn transport_step(&self) -> u64 {
-        self.session.transport().step
+        self.session().transport().step
     }
 
     pub fn transport_next(&self) -> u64 {
-        self.session.performance().next_step
+        self.session().performance().next_step
     }
 
     /// The remembered loop brackets, as a half-open range of song steps.
     pub fn loop_region(&self) -> Option<(u32, u32)> {
-        self.session.transport().loop_region
+        self.session().transport().loop_region
     }
 
     pub fn end_rule(&self) -> EndRule {
-        self.doc.project().end
+        self.doc().project().end
     }
 
     /// The region the timeline is looping right now, if any.
     pub fn playing_loop(&self) -> Option<(u32, u32)> {
-        let (start, len) = self.session.performance().heard_segment().region?;
+        let (start, len) = self.session().performance().heard_segment().region?;
         Some((start as u32, (start + len) as u32))
     }
 
     /// Exit any active loop and play the song linearly from the current position.
     pub(super) fn disable_loop(&mut self) -> Result<Outcome> {
-        let now = self.session.performance().next_step;
+        let now = self.session().performance().next_step;
         let song = self.song_position(now);
         let segment = Segment::new(now, song, None, self.end_rule());
-        self.session.replace_timeline(&self.doc, segment, "song")?;
-        self.feedback.show("Playing the song".into());
+        let owners = self.owners();
+        owners
+            .session
+            .replace_timeline(owners.doc, segment, "song")?;
+        self.set_status("Playing the song");
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -71,8 +74,8 @@ impl App {
         } else {
             Outcome::default()
         };
-        self.session.remember_loop(None);
-        self.feedback.show("Cleared loop points".into());
+        self.session_mut().remember_loop(None);
+        self.set_status("Cleared loop points");
         Ok(out)
     }
 
@@ -84,7 +87,7 @@ impl App {
     /// - Playing outside `region`: schedules `Change::Timeline` on the launch boundary
     ///   entering at `region.0`.
     pub(super) fn activate_loop(&mut self, region: (u32, u32)) -> Result<Outcome> {
-        let total = self.doc.project().arrangement_steps() as u32;
+        let total = self.doc().project().arrangement_steps() as u32;
         ensure!(
             region.0 < total,
             "The loop region starts past the song's end"
@@ -93,24 +96,27 @@ impl App {
         let start = u64::from(region.0);
         let end = u64::from(region.1);
         let len = end - start;
-        let now = self.session.performance().next_step;
+        let now = self.session().performance().next_step;
         let cur_song = self.song_position_opt(now);
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
         let start_bar = bar_map.bar_at_step(start).bar + 1;
         let end_bar = bar_map.bars_covering(end).max(start_bar);
         let label = format!("Looping bars {start_bar}–{end_bar}");
 
         let inside = cur_song.filter(|song| (start..end).contains(song));
-        if !self.session.performance().playing || inside.is_some() {
+        if !self.session().performance().playing || inside.is_some() {
             let segment = Segment::new(
                 now,
                 inside.unwrap_or(start),
                 Some((start, len)),
                 self.end_rule(),
             );
-            self.session.replace_timeline(&self.doc, segment, "loop")?;
-            self.session.remember_loop(Some(region));
-            self.feedback.show(label);
+            let owners = self.owners();
+            owners
+                .session
+                .replace_timeline(owners.doc, segment, "loop")?;
+            self.session_mut().remember_loop(Some(region));
+            self.set_status(label);
             return Ok(Outcome {
                 changed: true,
                 ..Outcome::default()
@@ -118,16 +124,14 @@ impl App {
         }
 
         let at = self
-            .session
+            .session()
             .performance()
-            .boundary(self.doc.project(), self.doc.project().timing.launch)?;
+            .boundary(self.doc().project(), self.doc().project().timing.launch)?;
         let segment = Segment::new(at, start, Some((start, len)), self.end_rule());
-        let pending_id = self
-            .session
-            .schedule_jump(&mut self.doc, segment, label.clone())?;
-        self.session.remember_loop(Some(region));
-        self.feedback
-            .show(self.describe_landing(&label, pending_id));
+
+        let pending_id = self.schedule_jump(segment, label.clone())?;
+        self.session_mut().remember_loop(Some(region));
+        self.set_status(self.describe_landing(&label, pending_id));
         Ok(Outcome {
             changed: true,
             ..Outcome::default()
@@ -139,16 +143,16 @@ impl App {
     pub(super) fn toggle_song_loop(&mut self) -> Result<Outcome> {
         if self.playing_loop().is_some()
             || self
-                .session
+                .session()
                 .performance()
                 .pending_timeline()
                 .is_some_and(|(_, seg)| seg.region.is_some())
         {
             return self.disable_loop();
         }
-        let cursor = self.workspace.arrange().step;
-        let total = self.doc.project().arrangement_steps().max(1) as u32;
-        let region = self.session.transport().loop_region.unwrap_or_else(|| {
+        let cursor = self.workspace().arrange().step;
+        let total = self.doc().project().arrangement_steps().max(1) as u32;
+        let region = self.session().transport().loop_region.unwrap_or_else(|| {
             self.song_form()
                 .at(u64::from(cursor))
                 .map_or((0, total), |placed| placed.region())
@@ -158,7 +162,7 @@ impl App {
 
     pub(super) fn set_end_rule(&mut self, end: EndRule) -> Result<Outcome> {
         self.commit_edit(Edit::SetEndRule { end })?;
-        self.feedback.show(format!(
+        self.set_status(format!(
             "At the end the song will {}",
             match end {
                 EndRule::Loop => "loop to the start",

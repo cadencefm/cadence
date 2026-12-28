@@ -471,22 +471,22 @@ impl crate::SettingsUiState {
 
 impl App {
     pub(crate) fn build_help_view(&self) -> HelpView {
-        self.overlays
+        self.overlays()
             .help()
-            .view(self.overlays.card_scroll().unwrap_or_default())
+            .view(self.overlays().card_scroll().unwrap_or_default())
     }
 
     pub(crate) fn build_settings_view(&self) -> SettingsView {
-        self.overlays.settings().view(
-            &self.preferences,
+        self.overlays().settings().view(
+            self.preferences(),
             self.project(),
             self.monitor_visible(),
-            self.io.config_path().display().to_string(),
+            self.io().config_path().display().to_string(),
         )
     }
 
     pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
-        let hub = self.overlays.file_hub()?;
+        let hub = self.overlays().file_hub()?;
         let tabs = crate::FileHubTab::ALL
             .iter()
             .map(|&t| (t.label(), t == hub.tab))
@@ -543,7 +543,7 @@ impl App {
                     .unwrap_or_else(|| match hub.tab {
                         crate::FileHubTab::Import => {
                             let formats: Vec<&str> = self
-                                .io
+                                .io()
                                 .supported_import_formats()
                                 .into_iter()
                                 .map(|spec| spec.label)
@@ -570,12 +570,12 @@ impl App {
                 (rows, preview)
             }
             crate::FileHubTab::Save => {
-                let save_label = if self.doc.is_untitled() {
+                let save_label = if self.doc().is_untitled() {
                     format!("Save ({})", hub.save_as_path)
                 } else {
                     format!(
                         "Quick Save ({}{})",
-                        self.doc.save_path().display(),
+                        self.doc().save_path().display(),
                         if self.dirty() {
                             " · modified"
                         } else {
@@ -661,15 +661,15 @@ impl App {
                         Some(changes) => format!("Saves live take ({}) as portable .take.jsonl", super::take_description(self.take_bar_count(), changes)),
                         None => "Record a live take or load a .take.jsonl file before exporting.".into(),
                     },
-                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
+                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc().project().title, self.doc().project().bars.get(), self.doc().project().bpm.as_f64(), self.doc().project().racks.len()),
                 };
                 (rows, preview)
             }
             crate::FileHubTab::Export => {
-                let bar_map = self.doc.project().bar_map();
+                let bar_map = self.doc().project().bar_map();
                 let scope_text = match hub.export_scope {
                     crate::ExportScopeKind::FullSong => {
-                        format!("Full Song ({} bars)", self.doc.project().bars.get())
+                        format!("Full Song ({} bars)", self.doc().project().bars.get())
                     }
                     crate::ExportScopeKind::LoopRegion => match self.playing_loop() {
                         Some((s, e)) => {
@@ -680,7 +680,7 @@ impl App {
                         None => {
                             format!(
                                 "Loop Region (none → full {} bars)",
-                                self.doc.project().bars.get()
+                                self.doc().project().bars.get()
                             )
                         }
                     },
@@ -791,8 +791,8 @@ impl App {
                 } else if self.ready() {
                     format!(
                         "Ready to render \"{}\" @ {:.1} BPM · 32-bit float mix, 16-bit PCM WAV output",
-                        self.doc.project().title,
-                        self.doc.project().bpm.as_f64()
+                        self.doc().project().title,
+                        self.doc().project().bpm.as_f64()
                     )
                 } else {
                     "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
@@ -812,27 +812,28 @@ impl App {
             cursor: hub.cursor,
             scroll_offset: hub.scroll_offset,
             preview,
-            export_summary: self.session.last_export().cloned(),
+            export_summary: self.session().last_export().cloned(),
         })
     }
 
     /// Supply measured cell capacity before projecting a live or pointer frame.
     pub fn set_inspection_viewport(&mut self, viewport: super::InspectionViewport) {
-        if self.overlays.inspection_viewport() != viewport {
-            let lines = if self.show_inspection() && self.overlays.card_scroll() != Some(0) {
+        if self.overlays().inspection_viewport() != viewport {
+            let lines = if self.show_inspection() && self.overlays().card_scroll() != Some(0) {
                 self.inspect_overlay_lines()
             } else {
                 Vec::new()
             };
-            self.overlays.set_inspection_viewport(viewport, &lines);
+            self.overlays_mut()
+                .set_inspection_viewport(viewport, &lines);
         }
     }
 
     pub(crate) fn card_last_start(&self, kind: OverlayCard) -> usize {
         match kind {
-            OverlayCard::Help => self.overlays.help().entries().count().saturating_sub(1),
+            OverlayCard::Help => self.overlays().help().entries().count().saturating_sub(1),
             OverlayCard::Inspect | OverlayCard::Assets => self
-                .overlays
+                .overlays()
                 .inspection_viewport()
                 .last_start(&self.inspect_overlay_lines()),
         }
@@ -846,7 +847,7 @@ impl App {
         let block = info.placement.as_ref().and_then(|p| self.block(p.id));
         info.format_lines(
             self.project(),
-            self.workspace.material_state().edit_scope,
+            self.workspace().material_state().edit_scope,
             block
                 .as_ref()
                 .map(|b| (b, self.format_placement_starts(b.start_step(), b.home))),
@@ -857,7 +858,7 @@ impl App {
         &self,
         snapshot: &AudioSnapshot,
     ) -> Option<RadialHaloView> {
-        let (state, inline_val) = self.overlays.radial_with_inline_value_input()?;
+        let (state, inline_val) = self.overlays().radial_with_inline_value_input()?;
         let ring = state.active_ring()?;
         let query_time = self.live_query_time(snapshot);
         let mut cache = crate::view::live_params::LiveParamCache::for_snapshot(snapshot);
@@ -1107,7 +1108,7 @@ impl App {
                 zone_id,
                 module_id,
             } => {
-                if self.workspace.rack_ui().tab == RackTab::Patchbay {
+                if self.workspace().rack_ui().tab == RackTab::Patchbay {
                     Some(FocusedEntityAnchor::RackPatchbayNode {
                         module_id: *module_id,
                     })
@@ -1115,9 +1116,9 @@ impl App {
                     let pill_idx = self
                         .voice_patch(*rack_id)
                         .and_then(|patch| patch.zone(*zone_id).map(|z| (patch, z)))
-                        .map_or(self.workspace.rack_ui().panel_slot, |(patch, zone)| {
+                        .map_or(self.workspace().rack_ui().panel_slot, |(patch, zone)| {
                             let pills = crate::rack::rack_panel_pills(patch, zone);
-                            self.workspace
+                            self.workspace()
                                 .rack_ui()
                                 .panel_slot
                                 .min(pills.len().saturating_sub(1))
@@ -1137,15 +1138,15 @@ impl App {
                     slot: self.mixer_ui().slot(),
                 }),
                 NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
-                    self.workspace.control_cursor(),
+                    self.workspace().control_cursor(),
                 )),
                 _ => Some(FocusedEntityAnchor::EffectControlRow(
-                    self.workspace.control_cursor(),
+                    self.workspace().control_cursor(),
                 )),
             },
             RadialTarget::MixerRack { rack } => match scope {
                 NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
-                    self.workspace.control_cursor(),
+                    self.workspace().control_cursor(),
                 )),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
@@ -1155,7 +1156,7 @@ impl App {
             RadialTarget::Sample { slice_index, .. } => {
                 Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: *slice_index,
-                    toolbar_index: self.workspace.sample().toolbar_field().index(),
+                    toolbar_index: self.workspace().sample().toolbar_field().index(),
                 })
             }
             RadialTarget::Bank { lane_idx, slot_idx } => match slot_idx {
@@ -1190,10 +1191,10 @@ impl App {
                 NormalScope::DetailRackPanel
                 | NormalScope::DetailRackZones
                 | NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
-                    self.workspace.control_cursor(),
+                    self.workspace().control_cursor(),
                 )),
                 NormalScope::DetailRackPatchbay => self
-                    .workspace
+                    .workspace()
                     .rack_ui()
                     .patchbay_cable_id
                     .map(|cable_id| FocusedEntityAnchor::RackPatchbayCable { cable_id })
@@ -1209,17 +1210,17 @@ impl App {
                         }
                     }),
                 NormalScope::DetailEffect | NormalScope::DetailFilterEffect => Some(
-                    FocusedEntityAnchor::EffectControlRow(self.workspace.control_cursor()),
+                    FocusedEntityAnchor::EffectControlRow(self.workspace().control_cursor()),
                 ),
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
                     slice_index: None,
-                    toolbar_index: self.workspace.sample().toolbar_field().index(),
+                    toolbar_index: self.workspace().sample().toolbar_field().index(),
                 }),
                 NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(self.macro_ui().slot())),
                 NormalScope::GraphComposition => Some(FocusedEntityAnchor::GraphNode {
                     is_composition: true,
-                    col: self.workspace.graph().composition().position().0,
-                    row: self.workspace.graph().composition().position().1,
+                    col: self.workspace().graph().composition().position().0,
+                    row: self.workspace().graph().composition().position().1,
                 }),
                 _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
                     Some(FocusedEntityAnchor::PatternStep {
@@ -1241,7 +1242,7 @@ impl App {
             | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
                 crate::layout::DeckKind::Take => Some(FocusedEntityAnchor::TakeBar(
-                    self.session.takes().cursor_bar,
+                    self.session().takes().cursor_bar,
                 )),
                 _ => None,
             },
@@ -1259,7 +1260,7 @@ impl App {
     }
 
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
-        match self.overlays.top()? {
+        match self.overlays().top()? {
             ActiveOverlay::Confirm(action) => {
                 let sheet = self.confirmation(action);
                 Some(OverlayView::Confirm {
@@ -1273,7 +1274,7 @@ impl App {
                 .build_radial_halo_view(snapshot)
                 .map(OverlayView::Radial),
             ActiveOverlay::ValueInput(_) => {
-                if self.overlays.radial_with_inline_value_input().is_some() {
+                if self.overlays().radial_with_inline_value_input().is_some() {
                     self.build_radial_halo_view(snapshot)
                         .map(OverlayView::Radial)
                 } else {
@@ -1315,7 +1316,7 @@ impl App {
                     },
                     lines: self.inspect_overlay_lines(),
                     scroll: *scroll,
-                    viewport: self.overlays.inspection_viewport(),
+                    viewport: self.overlays().inspection_viewport(),
                     allow_sample_reload,
                 })
             }

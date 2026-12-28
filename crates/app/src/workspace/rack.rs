@@ -661,7 +661,7 @@ mod tests {
         .unwrap();
         let before = app.revision();
         let selected = *app.rack_ui();
-        let missing = app.doc.zone_ids(rack).unwrap().allocate().unwrap();
+        let missing = app.doc().zone_ids(rack).unwrap().allocate().unwrap();
         assert!(app
             .request_delete_entity(EntityRef::Zone {
                 rack,

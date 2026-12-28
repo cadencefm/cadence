@@ -55,9 +55,9 @@ fn paste_start(
 
 impl App {
     fn copied(&mut self, message: String) {
-        self.feedback.show(message);
+        self.set_status(message);
         if let Some(paste) = self.shortcut_hint(crate::commands::ChordVerb::Paste) {
-            self.feedback.append(&format!(" · {paste} pastes"));
+            self.feedback_mut().append(&format!(" · {paste} pastes"));
         }
     }
 
@@ -68,7 +68,8 @@ impl App {
         if self.on_placements() && self.has_arrange_multi_selection() {
             if self.arrange_selection().has_placements() {
                 let (span_steps, items) = self.build_selected_placements_clip()?;
-                self.workspace.copy(Clip::Placements { span_steps, items });
+                self.workspace_mut()
+                    .copy(Clip::Placements { span_steps, items });
             }
             return self.delete_arrange_multi_selection();
         }
@@ -96,7 +97,8 @@ impl App {
         if self.on_placements() && self.arrange_selection().has_placements() {
             let (span_steps, items) = self.build_selected_placements_clip()?;
             let count = items.len();
-            self.workspace.copy(Clip::Placements { span_steps, items });
+            self.workspace_mut()
+                .copy(Clip::Placements { span_steps, items });
             self.copied(format!(
                 "Copied {count} placement{}",
                 if count == 1 { "" } else { "s" }
@@ -113,7 +115,7 @@ impl App {
         if self.has_pattern_notes_multi_selection() {
             let (span, anchor_midi, voices) = self.build_selected_notes_box_clip()?;
             let count = voices.len();
-            self.workspace.copy(Clip::NotesBox {
+            self.workspace_mut().copy(Clip::NotesBox {
                 span,
                 anchor_midi,
                 voices,
@@ -125,7 +127,7 @@ impl App {
             ));
             return Ok(Outcome::default());
         }
-        if let Some((s0, s1)) = self.workspace.pattern_selection().step_range {
+        if let Some((s0, s1)) = self.workspace().pattern_selection().step_range {
             return self.copy_steps(s0, s1.saturating_sub(s0) + 1);
         }
         self.yank(1)
@@ -148,36 +150,36 @@ impl App {
         if self.take_focused() {
             let total = self.take_bar_count();
             if total > 0 {
-                self.session.select_take_range(0, total - 1, total);
-                self.feedback
-                    .show(format!("Selected all {total} take bars"));
+                self.session_mut().select_take_range(0, total - 1, total);
+                self.set_status(format!("Selected all {total} take bars"));
             }
             return Ok(Outcome::default());
         }
         if self.pattern_canvas_focused() {
             self.select_all_pattern_visual()?;
             if self.has_pattern_multi_selection() {
-                let saved_status = self.feedback.suspend();
+                let saved_status = self.feedback_mut().suspend();
                 let _ = self.copy_active_pattern_multi_selection();
-                self.feedback.restore(saved_status);
+                self.feedback_mut().restore(saved_status);
             }
             return Ok(Outcome::default());
         }
         if self.on_placements() {
             self.select_all_arrange_visual();
             if self.arrange_selection().has_placements() {
-                let saved_status = self.feedback.suspend();
+                let saved_status = self.feedback_mut().suspend();
                 if let Ok((span_steps, items)) = self.build_selected_placements_clip() {
-                    self.workspace.copy(Clip::Placements { span_steps, items });
+                    self.workspace_mut()
+                        .copy(Clip::Placements { span_steps, items });
                 }
-                self.feedback.restore(saved_status);
+                self.feedback_mut().restore(saved_status);
             }
             return Ok(Outcome::default());
         }
         self.open_radial_from_focus()
     }
     fn on_placements(&self) -> bool {
-        self.arrange_canvas_focused() && self.workspace.arrange().view == ArrangeView::Placements
+        self.arrange_canvas_focused() && self.workspace().arrange().view == ArrangeView::Placements
     }
 
     fn on_steps(&self) -> bool {
@@ -194,7 +196,8 @@ impl App {
             let name = self
                 .node(placement.node)
                 .map_or_else(|| "placement".into(), Node::display_name);
-            self.workspace.copy(Clip::Placement(placement.clone()));
+            self.workspace_mut()
+                .copy(Clip::Placement(placement.clone()));
             self.copied(format!("Copied {name}"));
             return Ok(Outcome::default());
         }
@@ -210,19 +213,19 @@ impl App {
         let start = start.min(len - 1);
         let take = span.min(len.saturating_sub(start)).max(1);
 
-        if matches!(self.workspace.pattern_scope(), EditScope::Placement(_)) {
+        if matches!(self.workspace().pattern_scope(), EditScope::Placement(_)) {
             let mut steps = Vec::with_capacity(take);
             for offset in 0..take {
                 match self.value_of(
                     self.selected_node(),
-                    self.workspace.pattern_scope(),
+                    self.workspace().pattern_scope(),
                     start + offset,
                 )? {
                     NodeValue::Notes(events) => steps.push(events),
                     _ => bail!("Expected note step in placement scope"),
                 }
             }
-            self.workspace.copy(Clip::Notes(steps));
+            self.workspace_mut().copy(Clip::Notes(steps));
             self.copied(format_notes_yank_status(start, take));
             return Ok(Outcome::default());
         }
@@ -231,7 +234,7 @@ impl App {
             .selected_node_object()
             .context("Select a node")?
             .clone();
-        let ty = self.doc.project().node_type(node.id)?;
+        let ty = self.doc().project().node_type(node.id)?;
         match ty {
             NodeType::Notes => {
                 let mut steps = Vec::with_capacity(take);
@@ -241,7 +244,7 @@ impl App {
                         _ => bail!("Expected note step"),
                     }
                 }
-                self.workspace.copy(Clip::Notes(steps));
+                self.workspace_mut().copy(Clip::Notes(steps));
                 self.copied(format_notes_yank_status(start, take));
             }
             NodeType::Rhythm => {
@@ -253,7 +256,7 @@ impl App {
                     }
                 }
                 let active_count = hits.iter().filter(|&&on| on).count();
-                self.workspace.copy(Clip::Rhythm(hits));
+                self.workspace_mut().copy(Clip::Rhythm(hits));
                 self.copied(if take == 1 {
                     format!(
                         "Copied rhythm step {} ({})",
@@ -306,7 +309,7 @@ impl App {
                     sampled
                 };
                 let count_pts = points.len();
-                self.workspace.copy(Clip::Values {
+                self.workspace_mut().copy(Clip::Values {
                     unit,
                     span: span_u32,
                     points,
@@ -326,7 +329,7 @@ impl App {
 
     pub(super) fn paste(&mut self, after: bool) -> Result<Outcome> {
         let clip = self
-            .workspace
+            .workspace()
             .copied_material()
             .context("Nothing copied · copy a placement or material steps first")?;
         match clip {
@@ -337,12 +340,12 @@ impl App {
                     .selected_placement()
                     .and_then(|id| self.block(id))
                     .filter(|block| block.lane == lane);
-                let bar_map = self.doc.project().bar_map();
+                let bar_map = self.doc().project().bar_map();
                 let start_i64 = match (after, &under) {
                     (true, Some(block)) => {
                         i64::from(block.start_step()) + i64::from(block.length_steps())
                     }
-                    _ => bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as i64,
+                    _ => bar_map.snap_bar_down(u64::from(self.workspace().arrange().step)) as i64,
                 };
                 let start = u32::try_from(start_i64)
                     .ok()
@@ -360,13 +363,13 @@ impl App {
                     .node(placement.node)
                     .map_or_else(|| "placement".into(), Node::display_name);
                 placement.start_step = start as i32;
-                placement.id = self.doc.fresh_ids(1)?[0];
+                placement.id = self.doc().fresh_ids(1)?[0];
                 // It is written where the block under the cursor is, so that it is heard
                 // there: under a section's block a placement of the song would not be.
                 let home = under.map_or(Home::Song, |block| block.home);
                 // Pasting past the end lengthens the song in the same edit.
                 let mut edits = Vec::new();
-                if end_bar > self.doc.project().bars.get() {
+                if end_bar > self.doc().project().bars.get() {
                     edits.push(Edit::SetBars { bars: end_bar });
                 }
                 edits.push(self.put_placement_in(home, lane, placement)?);
@@ -386,7 +389,7 @@ impl App {
             }
             Clip::Placements { span_steps, items } => {
                 ensure!(self.on_placements(), "Paste placements in Arrange");
-                let project = self.doc.project();
+                let project = self.doc().project();
                 ensure!(!project.lanes.is_empty(), "Create a lane first");
                 let target_lane_idx = self
                     .selected_lane()
@@ -394,11 +397,11 @@ impl App {
                     .unwrap_or(0);
                 let target_step = if after && self.has_arrange_multi_selection() {
                     self.arrange_selection().bounds().map_or(
-                        self.workspace.arrange().step.saturating_add(span_steps),
+                        self.workspace().arrange().step.saturating_add(span_steps),
                         |(_, (s0, _))| s0.saturating_add(span_steps),
                     )
                 } else {
-                    self.workspace.arrange().step
+                    self.workspace().arrange().step
                 };
                 self.paste_placements_group_at(target_lane_idx, target_step, &items, "Pasted")
             }
@@ -409,7 +412,7 @@ impl App {
             } => {
                 ensure!(self.on_steps(), "Paste notes in Pattern");
                 let target_midi = self
-                    .workspace
+                    .workspace()
                     .pattern_selection()
                     .target_midi
                     .unwrap_or(anchor_midi);
@@ -446,7 +449,7 @@ impl App {
             Clip::Rhythm(hits) => {
                 ensure!(self.on_steps(), "Paste rhythm in Pattern");
                 ensure!(
-                    self.workspace.pattern_scope() == EditScope::Definition,
+                    self.workspace().pattern_scope() == EditScope::Definition,
                     "Switch to Definition scope to paste rhythm hits"
                 );
                 let node = self
@@ -489,7 +492,7 @@ impl App {
             Clip::Values { unit, span, points } => {
                 ensure!(self.on_steps(), "Paste values in Pattern");
                 ensure!(
-                    self.workspace.pattern_scope() == EditScope::Definition,
+                    self.workspace().pattern_scope() == EditScope::Definition,
                     "Switch to Definition scope to paste values"
                 );
                 let node = self

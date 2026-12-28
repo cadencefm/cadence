@@ -863,7 +863,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> RackLensView {
         let rack_ui = self
-            .workspace
+            .workspace()
             .rack_ui_for_target(rack_ref)
             .copied()
             .unwrap_or_default();
@@ -1494,8 +1494,8 @@ mod tests {
 
         let mut app = App::new_in_memory(project, "rack-pins-scope.json".into()).unwrap();
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
-        assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
-        assert_eq!(app.workspace.rack_ui().panel_slot, 0);
+        assert_eq!(app.workspace().rack_ui().tab, RackTab::Panel);
+        assert_eq!(app.workspace().rack_ui().panel_slot, 0);
 
         let wave: Vec<f32> = (0..256)
             .map(|i| ((i as f32 / 256.0) * std::f32::consts::TAU * 3.0).sin() * 0.72)

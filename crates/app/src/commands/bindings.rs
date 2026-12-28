@@ -266,7 +266,7 @@ impl BloomMode {
 
 impl crate::App {
     pub(crate) fn bloom_input(&self) -> Option<BloomMode> {
-        self.workspace
+        self.workspace()
             .bloom()
             .mode()
             .filter(|_| self.is_compose_halo_active())

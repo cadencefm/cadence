@@ -174,6 +174,8 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 
 Rust module privacy sets the write boundary. Put an owner and its private fields in a dedicated module. A private field on a crate-root type remains accessible to every descendant module. `pub(crate)` protects the crate boundary only. Keep sibling components outside the owner’s module, expose read-only projections, and give callers operations that express intent. A method returning an unrestricted mutable borrow delegates the entire invariant to its caller.
 
+`App` follows the same rule. Its fields are private to `crates/app/src/app.rs`, so other modules read an owner through its accessor and change it through that owner's own operations. The document has no mutable accessor. Every change to the song goes through `app/song.rs`, which keeps the document, undo history, playback and the take in agreement. `App::owners` lends all the owners at once when changing one needs to read another, with the document read-only.
+
 Each operation has one decision point. The input layer identifies the gesture and subject. The receiving owner resolves validity and policy from its own state. The session coordinates the resulting effects across owners. Renderers display the resulting state. A controller cannot independently infer whether another controller should accept an operation from a copy of its state.
 
 | Decision | Single owner | What a caller supplies |

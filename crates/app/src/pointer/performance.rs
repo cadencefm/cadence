@@ -29,7 +29,7 @@ impl PerformanceOp {
         match self {
             Self::BeginMacroAssignment(index) => {
                 let out = Self::SelectMacro { index }.dispatch(app)?;
-                app.feedback.show(format!(
+                app.set_status(format!(
                     "Drag to a dial or fader to assign M{}",
                     usize::from(index) + 1
                 ));
@@ -43,7 +43,7 @@ impl PerformanceOp {
                 let lane = app.lane_layer().context("Lane layer closed")?;
                 let entry = app.lane_launch_at(lane, slot)?;
                 let result = app.launch(lane, entry, None)?;
-                app.input.take_lane_layer();
+                app.input_mut().take_lane_layer();
                 Ok(result)
             }
             Self::LaunchBankSection { index } => {
@@ -77,7 +77,7 @@ impl PerformanceOp {
             }
             Self::SelectBankMaterial { index, open } => {
                 if let Some(node_id) = app.visible_nodes().get(index).map(|n| n.id) {
-                    app.workspace.pick_bank_material();
+                    app.workspace_mut().pick_bank_material();
                     if open {
                         app.select_node(node_id)?;
                     } else {
@@ -92,13 +92,17 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::SelectMacroBinding { index, binding } => {
-                app.workspace
-                    .focus_macro(app.doc.project(), usize::from(index), Some(binding));
+                let owners = app.owners();
+                owners.workspace.focus_macro(
+                    owners.doc.project(),
+                    usize::from(index),
+                    Some(binding),
+                );
                 Ok(Outcome::default())
             }
             Self::ActivateMacroFocused => app.activate_macro_focused(),
             Self::SetMacroStripScroll(first) => {
-                app.workspace.scroll_macro_strip(first);
+                app.workspace_mut().scroll_macro_strip(first);
                 Ok(Outcome::default())
             }
             Self::SelectTakeBar {
@@ -106,18 +110,18 @@ impl PerformanceOp {
                 extend_mark,
             } => {
                 let total_bars = app.take_bar_count();
-                app.session
+                app.session_mut()
                     .select_take_bar(bar_index, extend_mark, total_bars);
                 Ok(Outcome::default())
             }
             Self::MarqueeSelectTakeBars { start_bar, end_bar } => {
                 let total_bars = app.take_bar_count();
                 if let Some((b0, b1)) = app
-                    .session
+                    .session_mut()
                     .select_take_range(start_bar, end_bar, total_bars)
                 {
                     let count = b1 - b0 + 1;
-                    app.feedback.show(format!(
+                    app.set_status(format!(
                         "Selected {count} take bar{} ({}–{})",
                         if count == 1 { "" } else { "s" },
                         b0 + 1,
@@ -140,13 +144,13 @@ impl PerformanceOp {
                 app.select_devices_tab(tab);
                 Ok(Outcome::default())
             }
-            Self::SelectDevicesRow { row, activate } => match app.capture.devices().tab {
+            Self::SelectDevicesRow { row, activate } => match app.capture().devices().tab {
                 DevicesTab::Audio => {
                     let total = AudioDeckRow::ALL.len();
                     if row >= total {
                         return Ok(Outcome::default());
                     }
-                    app.capture.select_audio_row(row);
+                    app.capture_mut().select_audio_row(row);
                     if activate {
                         app.activate_audio_deck_row()
                     } else {
@@ -158,7 +162,7 @@ impl PerformanceOp {
                     if row > crate::midi::MidiDeckRow::last_index(mappings) {
                         return Ok(Outcome::default());
                     }
-                    app.capture.select_midi_row(row, mappings);
+                    app.capture_mut().select_midi_row(row, mappings);
                     if activate {
                         app.activate_midi_deck_row()
                     } else {

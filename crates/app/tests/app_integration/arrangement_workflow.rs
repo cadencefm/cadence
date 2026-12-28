@@ -305,7 +305,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     );
     a.press_keys(["s"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.selected_node(), a.cursor(), a.scope()),
+        (a.active_canvas(), a.selected_node(), a.cursor(), a.scope()),
         (Workspace::Pattern, Some(1), 4, EditScope::Definition)
     );
     assert_eq!(a.arrange_ui().step, 43);
@@ -317,7 +317,7 @@ fn provenance_follows_each_source_clock_then_restores_the_exact_inspector() {
     assert_eq!((a.selected_node(), a.cursor()), (Some(2), 24));
     a.press_keys(["Esc", "Esc"]).unwrap();
     assert_eq!(
-        (a.workspace(), a.focus()),
+        (a.active_canvas(), a.focus()),
         (Workspace::Arrange, Focus::Canvas)
     );
     assert!(!a.is_arrangement_inspection());

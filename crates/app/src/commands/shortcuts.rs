@@ -44,7 +44,7 @@ impl App {
         let modal = if self.top_overlay_captures_text() {
             None
         } else {
-            match self.overlays.top() {
+            match self.overlays().top() {
                 Some(ActiveOverlay::Confirm(_)) => Some(Sheet::Confirm),
                 Some(ActiveOverlay::Card {
                     kind: OverlayCard::Help,

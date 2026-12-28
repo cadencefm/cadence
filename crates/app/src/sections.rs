@@ -241,7 +241,7 @@ impl App {
         if let Some(p) = &placed {
             self.set_arrange_cursor(None, p.start_step);
         }
-        self.workspace
+        self.workspace_mut()
             .set_score_inline(crate::layout::ScoreInlineFocus::Section(section_id));
         let detail = Detail::Orbit(instance_id);
         if focus {
@@ -255,12 +255,12 @@ impl App {
 
     /// Active Jam/Alt bank index clamped to the project's current bank count.
     pub(crate) fn clamped_bank(&self) -> usize {
-        self.input.bank(self.jam_bank_count())
+        self.input().bank(self.jam_bank_count())
     }
 
     /// The sections sliced strictly for the current bank (`10` per bank).
     pub fn bank_sections(&self) -> Vec<Id> {
-        self.doc
+        self.doc()
             .project()
             .sections
             .iter()
@@ -282,7 +282,7 @@ impl App {
         if !bank.is_empty() {
             bank
         } else {
-            self.doc
+            self.doc()
                 .project()
                 .sections
                 .iter()
@@ -303,20 +303,20 @@ impl App {
     /// The section placed under the Arrange cursor, if any.
     pub(super) fn section_at_cursor(&self) -> Option<PlacedSection> {
         self.song_form()
-            .at(u64::from(self.workspace.arrange().step))
+            .at(u64::from(self.workspace().arrange().step))
     }
 
     /// The song step being heard while playing, otherwise the Arrange cursor.
     fn position_for_sections(&self) -> u64 {
-        if self.session.performance().playing {
-            let song_len = self.doc.project().arrangement_steps().max(1) as u64;
-            self.session
+        if self.session().performance().playing {
+            let song_len = self.doc().project().arrangement_steps().max(1) as u64;
+            self.session()
                 .performance()
                 .timeline()
-                .song_step(self.session.performance().next_step, song_len)
-                .unwrap_or(u64::from(self.workspace.arrange().step))
+                .song_step(self.session().performance().next_step, song_len)
+                .unwrap_or(u64::from(self.workspace().arrange().step))
         } else {
-            u64::from(self.workspace.arrange().step)
+            u64::from(self.workspace().arrange().step)
         }
     }
 
@@ -360,37 +360,38 @@ impl App {
         let looping = self.playing_loop().is_some();
         let start = u64::from(target.start_step);
         let len = u64::from(target.length_steps);
-        let now = self.session.performance().next_step;
-        if !self.session.performance().playing {
+        let now = self.session().performance().next_step;
+        if !self.session().performance().playing {
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
-            self.session.replace_timeline(
-                &self.doc,
+            let owners = self.owners();
+            owners.session.replace_timeline(
+                owners.doc,
                 segment,
                 &format!("section {}", target.name),
             )?;
             if looping {
-                self.session.remember_loop(Some(target.region()));
+                self.session_mut().remember_loop(Some(target.region()));
             }
             self.move_score_cursor(None, target.start_step);
-            self.session.seek(now);
-            self.feedback.show(target.name.clone());
+            self.session_mut().seek(now);
+            self.set_status(target.name.clone());
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: now });
             return Ok(out);
         }
 
-        let song_len = self.doc.project().arrangement_steps().max(1) as u64;
+        let song_len = self.doc().project().arrangement_steps().max(1) as u64;
         let launch_at = self
-            .session
+            .session()
             .performance()
             .boundary(
-                self.doc.project(),
-                boundary.unwrap_or(self.doc.project().timing.launch),
+                self.doc().project(),
+                boundary.unwrap_or(self.doc().project().timing.launch),
             )?
             .max(now);
         let again = self
-            .session
+            .session()
             .performance()
             .pending_timeline()
             .is_some_and(|(_, seg)| {
@@ -399,19 +400,19 @@ impl App {
         let at = if boundary.is_some() || again {
             launch_at
         } else if looping {
-            self.session
+            self.session()
                 .performance()
                 .timeline()
                 .pass_end(now, song_len)
                 .filter(|&end| end > now)
                 .unwrap_or(launch_at)
         } else {
-            self.session
+            self.session()
                 .performance()
                 .timeline()
                 .song_step(now, song_len)
                 .and_then(|cur| {
-                    self.doc
+                    self.doc()
                         .project()
                         .instance_at(cur)
                         .map(PlacedSection::from)
@@ -422,15 +423,15 @@ impl App {
         };
 
         let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
-        self.session
-            .schedule_jump(&mut self.doc, segment, format!("section {}", target.name))?;
+
+        self.schedule_jump(segment, format!("section {}", target.name))?;
         if looping {
-            self.session.remember_loop(Some(target.region()));
+            self.session_mut().remember_loop(Some(target.region()));
         }
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
         let bar = bar_map.bar_at_step(self.song_position(at)).bar + 1;
         let next_bar = bar_map.bar_at_step(self.song_position(launch_at)).bar + 1;
-        self.feedback.show(if boundary.is_some() || again {
+        self.set_status(if boundary.is_some() || again {
             format!("{} at bar {bar}", target.name)
         } else {
             match key_hint {
@@ -448,7 +449,7 @@ impl App {
     pub(crate) fn request_delete_section(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.song_form().delete_question(id)?;
         self.open_confirm_overlay(ConfirmAction::DeleteSection(id));
-        self.feedback.show(msg);
+        self.set_status(msg);
         Ok(Outcome::default())
     }
 
@@ -460,7 +461,7 @@ impl App {
             .name
             .clone();
         let out = self.commit_edit(Edit::RemoveSection { id })?;
-        self.feedback.show(format!("Deleted section '{name}'"));
+        self.set_status(format!("Deleted section '{name}'"));
         Ok(out)
     }
 
@@ -501,13 +502,13 @@ impl App {
             bail!("This block is already this {}'s own", placed.name);
         };
         let mut own_item = self
-            .doc
+            .doc()
             .project()
             .section(at.section)
             .and_then(|s| s.items.iter().find(|i| i.id() == target_id))
             .context("Section item missing")?
             .clone();
-        let own_id = self.doc.fresh_ids(1)?[0];
+        let own_id = self.doc().fresh_ids(1)?[0];
         let subject = match &mut own_item {
             Item::Play { placement, .. } => {
                 placement.id = own_id;
@@ -519,7 +520,7 @@ impl App {
             }
         };
         let mut instance = self
-            .doc
+            .doc()
             .project()
             .instances
             .iter()
@@ -532,8 +533,8 @@ impl App {
             placed.name, placed.name
         );
         let out = self.commit(vec![Edit::PutInstance { instance }], label)?;
-        self.workspace.select_placement(Some(own_id));
-        self.workspace
+        self.workspace_mut().select_placement(Some(own_id));
+        self.workspace_mut()
             .set_score_inline(crate::layout::ScoreInlineFocus::Placement(own_id));
         self.select_at_cursor();
         Ok(out)
@@ -565,7 +566,7 @@ impl App {
             status.clone(),
         )?;
         let revealed = self
-            .doc
+            .doc()
             .project()
             .sheets()
             .lane(lane)
@@ -577,12 +578,12 @@ impl App {
             })
             .map(cadence_core::material::Played::id);
         if let Some(next_id) = revealed {
-            self.workspace.select_placement(Some(next_id));
-            self.workspace
+            self.workspace_mut().select_placement(Some(next_id));
+            self.workspace_mut()
                 .set_score_inline(crate::layout::ScoreInlineFocus::Placement(next_id));
         }
         self.select_at_cursor();
-        self.feedback.show(status);
+        self.set_status(status);
         Ok(out)
     }
 
@@ -607,7 +608,7 @@ impl App {
     /// plays there and the section is placed there. Either way the bars sound as they did,
     /// and every other instance now plays the same.
     pub(crate) fn capture_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let definition = project.section(section).context("Section missing")?.clone();
         let existing = match at {
             Some(step) => self.song_form().covering(section, step),
@@ -622,7 +623,7 @@ impl App {
             ),
         };
         let end = start + definition.length_steps;
-        let mut ids = self.doc.transaction_ids();
+        let mut ids = self.doc().transaction_ids();
         let mut items = if existing.is_some() {
             definition.items.clone()
         } else {
@@ -672,7 +673,7 @@ impl App {
         if taken == 0 && existing.is_some() {
             let bar_map = project.bar_map();
             self.select_at_cursor();
-            self.feedback.show(format!(
+            self.set_status(format!(
                 "{} already owns everything heard in {}",
                 definition.name,
                 existing.map_or_else(String::new, |placed| placed.bars_label(&bar_map))
@@ -695,7 +696,7 @@ impl App {
         }
         let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
             if lanes_taken == 1 { "" } else { "s" },
             if instances == 1 { "" } else { "s" },
@@ -706,14 +707,14 @@ impl App {
     /// Write one instance of `section` back to the song as ordinary placements and take
     /// the instance off. The bars sound as they did; the section keeps its other instances.
     pub(crate) fn detach_section(&mut self, section: Id, at: Option<u32>) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let definition = project.section(section).context("Section missing")?.clone();
         let placed = match at {
             Some(step) => self.song_form().covering(section, step),
             None => self.instance_in_view(section),
         }
         .with_context(|| format!("'{}' is not placed there", definition.name))?;
-        let mut ids = self.doc.transaction_ids();
+        let mut ids = self.doc().transaction_ids();
         let mut edits = Vec::new();
         let sheets = project.sheets();
         for lane in &project.lanes {
@@ -767,7 +768,7 @@ impl App {
         let left = project.instances_of(section).len() - 1;
         let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "{} are the song's own again · {} is placed {left} time{}",
             {
                 let mut bars = placed.bars_label(&bar_map);
@@ -788,8 +789,8 @@ impl App {
             .section_at_cursor()
             .context("No section under the cursor")?;
         let out = self.activate_loop(section.region())?;
-        if self.session.performance().pending_timeline().is_none() {
-            self.feedback.show(format!("Looping {}", section.name));
+        if self.session().performance().pending_timeline().is_none() {
+            self.set_status(format!("Looping {}", section.name));
         }
         Ok(out)
     }
@@ -916,22 +917,22 @@ mod tests {
 
         // Pressing '1' on Bank 2 jumps to Sec 11 (step 320); pressing '2' jumps to Sec 12 (step 352).
         app.press_keys(["1"]).unwrap();
-        assert_eq!(app.workspace.arrange().step, 10 * 32);
+        assert_eq!(app.workspace().arrange().step, 10 * 32);
         app.press_keys(["2"]).unwrap();
-        assert_eq!(app.workspace.arrange().step, 11 * 32);
+        assert_eq!(app.workspace().arrange().step, 11 * 32);
 
         // Pressing '3' on Bank 2 MUST fail cleanly instead of jumping to Sec 3 from Bank 1!
         let err = app
             .number_key('3')
             .expect_err("empty Bank 2 slot must not leak Bank 1 Sec 3");
         assert!(format!("{err:#}").contains("No section on 3"));
-        assert_eq!(app.workspace.arrange().step, 11 * 32);
+        assert_eq!(app.workspace().arrange().step, 11 * 32);
 
         // Absolute MIDI/ProgramChange jump (index 0 = Sec 1, index 11 = Sec 12) stays bank-independent.
         app.trigger_section_jump(0).unwrap();
-        assert_eq!(app.workspace.arrange().step, 0);
+        assert_eq!(app.workspace().arrange().step, 0);
         app.trigger_section_jump(11).unwrap();
-        assert_eq!(app.workspace.arrange().step, 11 * 32);
+        assert_eq!(app.workspace().arrange().step, 11 * 32);
     }
 
     #[test]
@@ -942,7 +943,7 @@ mod tests {
         assert_eq!(app.effective_bank_sections().len(), 4);
 
         app.press_keys(["4"]).unwrap();
-        assert_eq!(app.workspace.arrange().step, 3 * 32);
+        assert_eq!(app.workspace().arrange().step, 3 * 32);
 
         let err = app
             .number_key('5')

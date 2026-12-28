@@ -260,11 +260,11 @@ impl BankUiState {
 
 impl App {
     pub fn bank_ui(&self) -> &BankUiState {
-        self.workspace.bank()
+        self.workspace().bank()
     }
     pub fn bank_viewport_context(&self, tile: TileId) -> Option<crate::view::BankViewportContext> {
         let bank = &self
-            .workspace
+            .workspace()
             .lens_at(DeckKind::Bank, Some(tile))?
             .state
             .bank;
@@ -290,14 +290,15 @@ impl App {
     }
 
     pub fn set_bank_viewport(&mut self, tile: TileId, capacity: BankCapacity) {
-        self.workspace.update_bank_viewport(Some(tile), capacity);
+        self.workspace_mut()
+            .update_bank_viewport(Some(tile), capacity);
     }
 
     pub(crate) fn bank_slot(&self) -> Option<BankSlot> {
         self.bank_ui().current(self.project())
     }
     pub(crate) fn bank_target_is_material(&self) -> bool {
-        self.workspace.bank_pane() == BankPane::Material
+        self.workspace().bank_pane() == BankPane::Material
     }
 }
 

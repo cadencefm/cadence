@@ -364,7 +364,7 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
     }
     let (mut app, controls) = armed_cc_recording(project);
     let take_events = |app: &App| {
-        app.session
+        app.session()
             .takes()
             .active
             .as_ref()
@@ -382,17 +382,17 @@ fn rejected_cc_recording_preserves_live_rides_take_and_recording_state() {
         })
         .unwrap();
         let revision = app.revision();
-        let sequence = app.session.performance().sequence;
+        let sequence = app.session().performance().sequence;
         let events = take_events(&app);
         let error = app
             .handle_midi(message)
             .expect_err("a new automation curve would exceed the project node limit");
         assert!(error.to_string().contains("workspace bounds"), "{error:#}");
-        assert_eq!(app.session.performance().live_value(target), Some(0.25));
-        assert_eq!(app.session.performance().sequence, sequence);
+        assert_eq!(app.session().performance().live_value(target), Some(0.25));
+        assert_eq!(app.session().performance().sequence, sequence);
         assert_eq!(take_events(&app), events);
         assert_eq!(app.revision(), revision);
-        assert!(app.doc.peek_step(document::HistoryStep::Undo).is_none());
+        assert!(app.doc().peek_step(document::HistoryStep::Undo).is_none());
         assert_eq!(app.midi_cc_last_recorded(), None);
         assert_eq!(app.midi().last_gesture_tick(), None);
     }
@@ -414,10 +414,10 @@ fn rerecording_the_same_cc_point_releases_one_ride_without_an_authored_change() 
         })
         .unwrap();
         assert!(app.handle_midi(message).unwrap().changed);
-        assert_eq!(app.session.performance().live_value(target), None);
+        assert_eq!(app.session().performance().live_value(target), None);
         assert!(!app.handle_midi(message).unwrap().changed);
         assert_eq!(app.revision(), revision);
-        let take = app.session.takes().active.as_ref().unwrap();
+        let take = app.session().takes().active.as_ref().unwrap();
         let release = TakeChange::LiveValue {
             target,
             value: None,
@@ -592,7 +592,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // The knob is heard over the curve, and the song is not edited.
     let out = app.handle_midi(knob(127)).unwrap();
-    assert_eq!(app.session.performance().live_value(target), Some(1.0));
+    assert_eq!(app.session().performance().live_value(target), Some(1.0));
     assert_eq!(app.revision(), revision);
     assert_eq!(app.project().macro_control(0).unwrap().value, written);
     assert!(out.midi_feedback.iter().any(|f| matches!(
@@ -604,7 +604,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     app.handle_midi(knob(64)).unwrap();
-    assert_eq!(app.session.performance().live_value(target), None);
+    assert_eq!(app.session().performance().live_value(target), None);
     assert!(app.revision() > revision);
 }
 
@@ -618,7 +618,7 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
         .find(|n| matches!(n.body, NodeBody::Notes { .. }))
         .expect("demo literal Notes node")
         .id;
-    let var_id = app.doc.fresh_ids(1).unwrap()[0];
+    let var_id = app.doc().fresh_ids(1).unwrap()[0];
     app.apply(Action::Edit {
         edit: Edit::PutNode {
             node: Node::named(
@@ -695,7 +695,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.workspace.select_rack(RackRef::Rack(999_999));
+    app.workspace_mut().select_rack(RackRef::Rack(999_999));
     let targets = app.focused_macro_targets();
     assert!(
         !targets
@@ -717,7 +717,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     })
     .unwrap();
     app.show_workspace(Workspace::Arrange);
-    app.workspace.select_rack(RackRef::Rack(rack_id));
+    app.workspace_mut().select_rack(RackRef::Rack(rack_id));
     let macro_targets = app.focused_macro_targets();
     assert!(
         !macro_targets.iter().any(|(_, a)| matches!(
@@ -784,12 +784,12 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
             }
         })
     );
-    app.overlays.close_song_properties();
+    app.overlays_mut().close_song_properties();
 
     // 4. ADD MIDI MAPPING picker includes all ParamRef families (Rack, Zone, Module, Cable,
     //    Channel, Send, Effect, Node, Lane, Song, Section, plus ProjectMacro).
     app.open_midi_add_mapping_picker().unwrap();
-    let Some(picker) = app.overlays.picker() else {
+    let Some(picker) = app.overlays().picker() else {
         panic!("expected ADD MIDI MAPPING picker");
     };
     let crate::picker::Purpose::MidiAddMapping { targets } = picker.purpose() else {
@@ -925,7 +925,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.workspace.select_rack(RackRef::Rack(src_id));
+    app.workspace_mut().select_rack(RackRef::Rack(src_id));
     let mix_targets = app.focused_macro_targets();
     assert!(
         mix_targets.iter().any(|(_, a)| *a
@@ -1221,7 +1221,7 @@ fn a_jam_key_and_midi_channels_keep_the_other_source_sounding_on_interruption() 
     app.handle_midi(note_on(0)).unwrap();
     app.handle_midi(note_on(1)).unwrap();
     assert!(app.replace_midi_input(MidiPort::Off).is_empty());
-    assert!(!app.capture.midi_holds(60));
+    assert!(!app.capture().midi_holds(60));
     assert_eq!(app.held_midi_notes(), [60]);
     assert_eq!(app.release_held().live_notes, [release]);
 

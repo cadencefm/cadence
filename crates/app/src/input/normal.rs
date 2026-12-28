@@ -22,13 +22,13 @@ impl App {
             return NormalScope::Take;
         }
         if self.graph_focused() {
-            return match self.workspace.graph().mode() {
+            return match self.workspace().graph().mode() {
                 GraphMode::Signal => NormalScope::GraphSignal,
                 GraphMode::Composition => NormalScope::GraphComposition,
             };
         }
         if self.devices_focused() {
-            return match self.capture.devices().tab {
+            return match self.capture().devices().tab {
                 DevicesTab::Audio => NormalScope::DevicesAudio,
                 DevicesTab::Midi => NormalScope::DevicesMidi,
             };
@@ -53,7 +53,7 @@ impl App {
                     let is_voice =
                         matches!(rack, RackRef::Rack(id) if self.voice_patch(id).is_some());
                     if is_voice {
-                        match self.workspace.rack_ui().tab {
+                        match self.workspace().rack_ui().tab {
                             RackTab::Panel => NormalScope::DetailRackPanel,
                             RackTab::Patchbay => NormalScope::DetailRackPatchbay,
                             RackTab::Zones => NormalScope::DetailRackZones,
@@ -66,7 +66,7 @@ impl App {
             };
         }
         if self.arrange_canvas_focused() {
-            return if self.workspace.arrange().view == ArrangeView::Placements {
+            return if self.workspace().arrange().view == ArrangeView::Placements {
                 NormalScope::ArrangePlacements
             } else {
                 NormalScope::ArrangeEvaluated
@@ -82,7 +82,7 @@ impl App {
             if self.can_edit_current_node_notes() {
                 return NormalScope::PatternNotes;
             }
-            if self.workspace.pattern_scope() == EditScope::Definition {
+            if self.workspace().pattern_scope() == EditScope::Definition {
                 if let Some(node) = self.selected_node_object() {
                     return match &node.body {
                         NodeBody::Rhythm { .. } => NormalScope::PatternRhythm,
@@ -139,13 +139,13 @@ impl App {
             }
             HoveredEntity::ArrangeLane { lane_id } => {
                 if !self.has_arrange_multi_selection() {
-                    self.set_arrange_cursor(Some(lane_id), self.workspace.arrange().step);
+                    self.set_arrange_cursor(Some(lane_id), self.workspace().arrange().step);
                 }
             }
             HoveredEntity::ArrangeSection { instance_id } => {
                 if !self.has_arrange_multi_selection() {
                     if let Some(start) = self
-                        .doc
+                        .doc()
                         .project()
                         .instance(instance_id)
                         .map(|inst| inst.start_step)
@@ -198,8 +198,9 @@ impl App {
                                 self.set_rack_panel_slot(index + 1);
                             }
                         } else if patchbay_pos.is_some() {
-                            self.workspace.reveal_patchbay_module(
-                                self.doc.project(),
+                            let owners = self.owners();
+                            owners.workspace.reveal_patchbay_module(
+                                owners.doc.project(),
                                 rack_id,
                                 zone_id,
                                 module_id,
@@ -212,8 +213,9 @@ impl App {
                 rack_id, zone_id, ..
             } => {
                 if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
-                    self.workspace.select_zone(
-                        self.doc.project(),
+                    let owners = self.owners();
+                    owners.workspace.select_zone(
+                        owners.doc.project(),
                         rack_id,
                         crate::workspace::ZoneChoice::Id(zone_id),
                         None,
@@ -226,8 +228,9 @@ impl App {
                 cable_id,
             } => {
                 if self.detail() == Detail::Rack(RackRef::Rack(rack_id)) {
-                    self.workspace.select_patchbay_cable(
-                        self.doc.project(),
+                    let owners = self.owners();
+                    owners.workspace.select_patchbay_cable(
+                        owners.doc.project(),
                         rack_id,
                         zone_id,
                         cable_id,
@@ -255,30 +258,33 @@ impl App {
                 self.select_bank_slot(lane_idx, slot_idx);
             }
             HoveredEntity::BankMaterial { index } => {
-                self.workspace.focus_bank_pane(crate::BankPane::Material);
+                self.workspace_mut()
+                    .focus_bank_pane(crate::BankPane::Material);
                 if let Some(id) = self.visible_nodes().get(index).map(|n| n.id) {
                     self.select_library_node(Some(id));
                 }
             }
             HoveredEntity::BankPane(pane) => {
-                self.workspace.focus_bank_pane(pane);
+                self.workspace_mut().focus_bank_pane(pane);
             }
             HoveredEntity::MacroSlot { index, binding } => {
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), binding);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), binding);
             }
             HoveredEntity::Lens(hit) => return hit.reveal(self, hov.tile),
             HoveredEntity::TakeBar { bar_index } => {
                 let max_bar = self.take_bar_count().saturating_sub(1);
-                self.session.move_take_cursor(bar_index.min(max_bar));
+                self.session_mut().move_take_cursor(bar_index.min(max_bar));
             }
-            HoveredEntity::DevicesRow { row } => match self.capture.devices().tab {
+            HoveredEntity::DevicesRow { row } => match self.capture().devices().tab {
                 DevicesTab::Audio => {
-                    self.capture.select_audio_row(row);
+                    self.capture_mut().select_audio_row(row);
                 }
                 DevicesTab::Midi => {
-                    self.capture
-                        .select_midi_row(row, self.effective_midi_mappings().len());
+                    let mappings = self.effective_midi_mappings().len();
+                    self.capture_mut().select_midi_row(row, mappings);
                 }
             },
         }
@@ -326,7 +332,8 @@ impl App {
             NormalVerb::OpenSearch => {
                 let origin = self.navigation();
                 self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
-                self.workspace.focus_bank_pane(crate::BankPane::Material);
+                self.workspace_mut()
+                    .focus_bank_pane(crate::BankPane::Material);
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Search {
                     query: MaterialQuery::default(),
                     origin,
@@ -368,8 +375,7 @@ impl App {
                     .or_else(|| self.focused_deck_kind())
                     == Some(DeckKind::Output) =>
             {
-                self.feedback
-                    .show("Output monitor · point at a Mixer strip or Score lane".into());
+                self.set_status("Output monitor · point at a Mixer strip or Score lane");
                 Some(Ok(Outcome::default()))
             }
             NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
@@ -410,7 +416,7 @@ impl App {
                     return Some(self.delete_arrange_multi_selection());
                 }
                 let has_pending_live = self
-                    .session
+                    .session()
                     .performance()
                     .pending()
                     .iter()
@@ -433,22 +439,22 @@ impl App {
             Some(HoveredEntity::ArrangePlacement { start_step, .. }) => start_step,
             Some(HoveredEntity::OrbitPlacement(at)) => at.song_step,
             Some(HoveredEntity::ArrangeSection { instance_id }) => self
-                .doc
+                .doc()
                 .project()
                 .instance(instance_id)
-                .map_or(self.workspace.arrange().step, |i| i.start_step),
+                .map_or(self.workspace().arrange().step, |i| i.start_step),
             Some(HoveredEntity::TakeBar { bar_index }) => {
-                self.doc.project().bar_map().bar_start(bar_index) as u32
+                self.doc().project().bar_map().bar_start(bar_index) as u32
             }
             _ if self.take_focused() => {
-                self.doc
+                self.doc()
                     .project()
                     .bar_map()
-                    .bar_start(self.session.takes().cursor_bar) as u32
+                    .bar_start(self.session().takes().cursor_bar) as u32
             }
-            _ => self.workspace.arrange().step,
+            _ => self.workspace().arrange().step,
         };
-        let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
+        let max_step = self.doc().project().arrangement_steps().saturating_sub(1) as u32;
         let step = target_step.min(max_step);
         self.set_arrange_cursor(None, step);
         self.cue_song(step as usize, true)
@@ -494,7 +500,7 @@ impl App {
                     );
                 }
                 let rack = RackRef::Rack(rack_id);
-                return Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)));
+                return Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)));
             }
         }
         if let Some(HoveredEntity::RackZone {
@@ -537,7 +543,7 @@ impl App {
                 let Detail::Rack(rack) = self.detail() else {
                     return None;
                 };
-                Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
+                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
             }
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
@@ -547,7 +553,7 @@ impl App {
                     }
                 }
                 let rack = self.selected_rack();
-                Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
+                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
             }
             NormalScope::PatternDerived | NormalScope::GraphComposition => {
                 if let Some(node) = self.selected_node_object() {
@@ -572,7 +578,7 @@ impl App {
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
                 if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.workspace.rack_ui().tab == RackTab::Panel {
+                    if self.workspace().rack_ui().tab == RackTab::Panel {
                         if let Some(ctrl) = self.selected_control() {
                             if let ControlTarget::Effect(device) = ctrl.target {
                                 return Some(self.toggle_effect_bypass(device));
@@ -581,13 +587,13 @@ impl App {
                             {
                                 let rack = RackRef::Rack(rack_id);
                                 return Some(
-                                    self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)),
+                                    self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)),
                                 );
                             }
                         }
                     }
-                    if self.workspace.rack_ui().tab == RackTab::Zones
-                        || self.workspace.rack_ui().kit_grid
+                    if self.workspace().rack_ui().tab == RackTab::Zones
+                        || self.workspace().rack_ui().kit_grid
                     {
                         if let Some((zone_id, muted)) = self.voice_patch(rack_id).and_then(|p| {
                             let idx = self.active_zone_index(rack_id, p);
@@ -615,11 +621,11 @@ impl App {
                     }
                 }
                 let rack = self.active_track_rack()?;
-                Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
+                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
             }
             _ => {
                 let rack = self.active_track_rack()?;
-                Some(self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)))
+                Some(self.set_rack_muted(rack, !self.doc().flags().rack_muted(rack)))
             }
         }
     }
@@ -644,7 +650,7 @@ impl App {
         if let Some(HoveredEntity::RackModule { rack_id, .. }) = hovered_entity {
             if self.rack(rack_id).is_some() {
                 let rack = RackRef::Rack(rack_id);
-                return Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)));
+                return Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)));
             }
         }
         self.sync_hovered_selection_for_action()?;
@@ -665,7 +671,7 @@ impl App {
                 if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
+                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
             }
             NormalScope::DetailRackBus => {
                 let Detail::Rack(rack) = self.detail() else {
@@ -674,14 +680,14 @@ impl App {
                 if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
+                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
             }
             NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
             | NormalScope::DetailRackZones => {
                 if let Some(rack_id) = self.detail_voice_rack_id() {
-                    if self.workspace.rack_ui().tab == RackTab::Zones
-                        || self.workspace.rack_ui().kit_grid
+                    if self.workspace().rack_ui().tab == RackTab::Zones
+                        || self.workspace().rack_ui().kit_grid
                     {
                         if let Some((zone_id, solo)) = self.voice_patch(rack_id).and_then(|p| {
                             let idx = self.active_zone_index(rack_id, p);
@@ -695,14 +701,14 @@ impl App {
                 if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
+                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
             }
             _ => {
                 let rack = self.active_track_rack()?;
                 if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)))
+                Some(self.set_rack_solo(rack, !self.doc().flags().rack_solo(rack)))
             }
         }
     }
@@ -761,9 +767,9 @@ impl App {
                 }
                 Some(self.edit_arrange_target())
             }
-            NormalScope::Sample => {
-                Some(self.begin_sample_toolbar_value_input(self.workspace.sample().toolbar_field()))
-            }
+            NormalScope::Sample => Some(
+                self.begin_sample_toolbar_value_input(self.workspace().sample().toolbar_field()),
+            ),
             NormalScope::DevicesAudio => Some(self.activate_audio_deck_row()),
             NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
             NormalScope::GraphSignal => Some(self.edit_signal_graph_cable()),
@@ -811,7 +817,7 @@ impl App {
                     MixerSlot::Duck(idx) => {
                         let id = self.mixer_focused_duck(idx)?;
                         let mut duck = self
-                            .doc
+                            .doc()
                             .project()
                             .ducks
                             .iter()
@@ -837,7 +843,7 @@ impl App {
             s if keymap::ScopeSet::ObjectDeck.matches(s) => Some(self.handle_reset_focused()),
             NormalScope::PatternValues => Some(self.delete_value_point()),
             NormalScope::PatternNotes
-                if matches!(self.workspace.pattern_scope(), EditScope::Placement(_))
+                if matches!(self.workspace().pattern_scope(), EditScope::Placement(_))
                     || self
                         .selected_node()
                         .and_then(|id| self.node(id))
@@ -1045,11 +1051,11 @@ impl App {
             ) => self.reset_deck_zoom(deck),
             Some(layout::DeckKind::Mixer) => self.fit_mixer(self.layout().focus()),
             Some(layout::DeckKind::Bank) => {
-                self.workspace.reset_bank_pan();
+                self.workspace_mut().reset_bank_pan();
                 self.reset_deck_zoom(layout::DeckKind::Bank);
             }
             _ => {
-                self.feedback.show("Zoom fit · 100%".into());
+                self.set_status("Zoom fit · 100%");
             }
         }
     }
@@ -1137,7 +1143,7 @@ impl App {
                 self.open_radial(RadialTarget::NewMaterial { tile: None }, origin);
                 Some(Ok(Outcome::default()))
             }
-            NormalScope::ArrangePlacements if self.doc.project().lanes.is_empty() => {
+            NormalScope::ArrangePlacements if self.doc().project().lanes.is_empty() => {
                 Some(self.quick_add_lane())
             }
             NormalScope::Macros => {
@@ -1193,13 +1199,13 @@ impl App {
 
     pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
         if self.focused_deck_kind() == Some(DeckKind::Pattern) {
-            self.workspace
+            self.workspace()
                 .material_state()
                 .edit_scope
                 .ensure_stage_editable()?;
         }
         let id = self.selected_node().context("Select a node to edit")?;
-        self.begin_authoring(Draft::edit(self.doc.project(), id)?)
+        self.begin_authoring(Draft::edit(self.doc().project(), id)?)
     }
 
     pub(crate) fn freeze_selected_node(&mut self) -> Result<Outcome> {
@@ -1209,8 +1215,7 @@ impl App {
             node.body,
             NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
         ) {
-            self.feedback
-                .show(format!("Node '{}' is already literal", node.display_name()));
+            self.set_status(format!("Node '{}' is already literal", node.display_name()));
             return Ok(Outcome::default());
         }
         self.begin_workflow(WorkflowKind::FreezeNode(id))
@@ -1222,7 +1227,7 @@ impl App {
         let name = source.name_str().map(|orig| {
             crate::unique_name_in(
                 &format!("{orig} fork"),
-                self.doc.project().nodes.iter().filter_map(Node::name_str),
+                self.doc().project().nodes.iter().filter_map(Node::name_str),
             )
         });
         self.apply_fork_node(id, name, None)
@@ -1302,7 +1307,7 @@ impl App {
         }
         if let Some(ctrl) = self
             .control_descriptors()
-            .get(self.workspace.control_cursor())
+            .get(self.workspace().control_cursor())
         {
             match ctrl.target {
                 ControlTarget::Effect(device) => {
@@ -1384,7 +1389,7 @@ impl App {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
-                self.feedback.show(
+                self.set_status(
                     self.delete_container_status("Choose Bypass to silence this effect", "effect"),
                 );
                 Some(Ok(Outcome::default()))
@@ -1395,7 +1400,7 @@ impl App {
                 }
                 if let Some(ctrl) = self
                     .control_descriptors()
-                    .get(self.workspace.control_cursor())
+                    .get(self.workspace().control_cursor())
                     .cloned()
                 {
                     match ctrl.target {
@@ -1443,7 +1448,7 @@ impl App {
                         }
                     }
                     MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {
-                        self.feedback.show(self.delete_container_status(
+                        self.set_status(self.delete_container_status(
                             "Select an insert, send or duck to remove it",
                             "rack",
                         ));
@@ -1456,9 +1461,9 @@ impl App {
                     return Some(self.delete_arrange_multi_selection());
                 }
                 if let Some(lane) = self.selected_lane() {
-                    if self.session.performance().lane_state(lane).is_some()
+                    if self.session().performance().lane_state(lane).is_some()
                         || self
-                            .session
+                            .session()
                             .performance()
                             .pending_for_lane(lane)
                             .next()
@@ -1484,8 +1489,7 @@ impl App {
                 Some(self.delete_selected_voice())
             }
             NormalScope::PatternDerived => {
-                self.feedback
-                    .show("Derived node · choose a source to edit".into());
+                self.set_status("Derived node · choose a source to edit");
                 Some(Ok(Outcome::default()))
             }
             NormalScope::PatternRhythm | NormalScope::PatternGenerator => {
@@ -1567,13 +1571,13 @@ mod tests {
     #[test]
     fn midi_record_palette_action_is_independent_of_audio_and_take_recording() {
         let mut app = App::new_in_memory(Project::demo(), "midi-record.json".into()).unwrap();
-        let armed = app.session.takes().armed;
+        let armed = app.session().takes().armed;
         for expected in [true, false] {
             app.open_palette_view("Toggle MIDI Note + CC Recording");
             app.press_keys(["Enter"]).unwrap();
             assert_eq!(app.midi().recording(), expected);
-            assert_eq!(app.session.takes().armed, armed);
-            assert!(!app.capture.recording().is_active());
+            assert_eq!(app.session().takes().armed, armed);
+            assert!(!app.capture().recording().is_active());
         }
     }
 
@@ -1656,11 +1660,14 @@ mod tests {
 
         // 1-2. ArrangePlacements & ArrangeEvaluated
         app.press_keys(["1"]).unwrap();
-        app.workspace.set_score_view(ArrangeView::Placements, None);
+        app.workspace_mut()
+            .set_score_view(ArrangeView::Placements, None);
         record(&app, NormalScope::ArrangePlacements);
-        app.workspace.set_score_view(ArrangeView::Overview, None);
+        app.workspace_mut()
+            .set_score_view(ArrangeView::Overview, None);
         record(&app, NormalScope::ArrangeEvaluated);
-        app.workspace.set_score_view(ArrangeView::Placements, None);
+        app.workspace_mut()
+            .set_score_view(ArrangeView::Placements, None);
 
         // 3-7. All 5 Pattern scopes
         let motif_id = app

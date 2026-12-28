@@ -11,7 +11,7 @@ pub(crate) enum ProjectRequest {
 impl App {
     /// An unfinished replacement includes the Save As sheet opened from its prompt.
     pub fn project_replacement_pending(&self) -> bool {
-        self.overlays.project_replacement_pending()
+        self.overlays().project_replacement_pending()
     }
 
     pub(crate) fn request_new_project(&mut self, title: Option<String>) -> Result<Outcome> {
@@ -37,8 +37,8 @@ impl App {
     }
 
     pub(crate) fn is_external_song(&self, path: &Path) -> bool {
-        find_import_format_for_path(self.io.as_ref(), path).is_some()
-            || self.io.is_known_import_path(path)
+        find_import_format_for_path(self.io().as_ref(), path).is_some()
+            || self.io().is_known_import_path(path)
     }
 
     pub(crate) fn request_project(&mut self, request: ProjectRequest) -> Result<Outcome> {
@@ -48,8 +48,7 @@ impl App {
         );
         if self.dirty() {
             self.open_confirm_overlay(ConfirmAction::Project(request));
-            self.feedback
-                .show("Unsaved changes · save, discard or cancel before changing projects".into());
+            self.set_status("Unsaved changes · save, discard or cancel before changing projects");
             return Ok(Outcome::default());
         }
         self.install_project(request)
@@ -61,27 +60,28 @@ impl App {
     ) -> Result<(Project, LiveFlags, Option<String>)> {
         match request {
             ProjectRequest::New(title) => {
-                let mut project = Project::empty_with_config(self.preferences.get());
+                let mut project = Project::empty_with_config(self.preferences().get());
                 if let Some(title) = title {
                     project.title = title.clone();
                 }
                 Ok((project, LiveFlags::default(), None))
             }
             ProjectRequest::Open(path) => {
-                let (project, flags) = load_document_with_io(self.io.as_ref(), path)?;
+                let (project, flags) = load_document_with_io(self.io().as_ref(), path)?;
                 Ok((project, flags, None))
             }
             ProjectRequest::ImportExternal(path) => {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                let Some(spec) = crate::find_import_format_for_path(self.io.as_ref(), path) else {
+                let Some(spec) = crate::find_import_format_for_path(self.io().as_ref(), path)
+                else {
                     // Surface the host's format-specific disabled-feature or unsupported-format error.
                     let _ = self
-                        .io
+                        .io()
                         .import_bytes_with_presets(ext, &[], "", self.presets())?;
                     anyhow::bail!("Unsupported import format for {}", path.display());
                 };
                 let bytes = self
-                    .io
+                    .io()
                     .read_bounded(path, spec.max_bytes)
                     .with_context(|| format!("Failed to read external song {}", path.display()))?;
                 let fallback = path
@@ -89,7 +89,7 @@ impl App {
                     .and_then(|s| s.to_str())
                     .unwrap_or(spec.label);
                 let imported =
-                    self.io
+                    self.io()
                         .import_bytes_with_presets(ext, &bytes, fallback, self.presets())?;
                 Ok((
                     imported.project,
@@ -104,21 +104,21 @@ impl App {
         let (project, flags, status) = self.read_project(&request)?;
         let (base, path) = match &request {
             ProjectRequest::New(_) => (
-                self.doc.asset_base().clone(),
-                DocumentPath::Suggested(self.doc.asset_base().join("untitled.json")),
+                self.doc().asset_base().clone(),
+                DocumentPath::Suggested(self.doc().asset_base().join("untitled.json")),
             ),
             ProjectRequest::Open(path) => (
-                absolute_parent_with_io(self.io.as_ref(), path)?,
+                absolute_parent_with_io(self.io().as_ref(), path)?,
                 DocumentPath::Native(path.clone()),
             ),
             ProjectRequest::ImportExternal(path) => (
-                absolute_parent_with_io(self.io.as_ref(), path)?,
+                absolute_parent_with_io(self.io().as_ref(), path)?,
                 DocumentPath::Suggested(path.with_extension("cadence.json")),
             ),
         };
         let out = self.replace_document(project, flags, base, path)?;
         if let Some(status) = status {
-            self.feedback.show(status);
+            self.set_status(status);
         }
         if let ProjectRequest::Open(path) | ProjectRequest::ImportExternal(path) = request {
             self.note_project_success(&path);

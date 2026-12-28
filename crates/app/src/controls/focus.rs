@@ -281,7 +281,7 @@ mod tests {
                 }
             })
         );
-        app.workspace
+        app.workspace_mut()
             .select_sample_field(SampleToolbarField::LoopXfade.index());
         assert!(app.learn_target_from_focus().is_none());
         assert!(app.focused_automatable_control_param().is_none());

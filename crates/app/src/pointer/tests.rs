@@ -60,11 +60,11 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
 
     // Arrange H & V zoom
     app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
-    assert!(app.workspace.score_state().zoom > 1.5);
+    assert!(app.workspace().score_state().zoom > 1.5);
     app.zoom_deck_vertical(DeckKind::Arrange, 10.0);
-    assert!((app.workspace.score_state().v_zoom - crate::state::ARRANGE_V_ZOOM_MAX).abs() < 1e-6);
+    assert!((app.workspace().score_state().v_zoom - crate::state::ARRANGE_V_ZOOM_MAX).abs() < 1e-6);
     app.zoom_deck_vertical(DeckKind::Arrange, 0.01);
-    assert!((app.workspace.score_state().v_zoom - crate::state::ARRANGE_V_ZOOM_MIN).abs() < 1e-6);
+    assert!((app.workspace().score_state().v_zoom - crate::state::ARRANGE_V_ZOOM_MIN).abs() < 1e-6);
 
     // Pattern H & V zoom (select a >=16-step node so horizontal zoom range is >1x)
     let long_node = app
@@ -76,25 +76,25 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
         .id;
     app.apply(Action::SelectNode { node: long_node }).unwrap();
     app.zoom_deck_horizontal(DeckKind::Pattern, 2.0);
-    assert!((app.workspace.pattern_state().pattern_zoom() - 2.0).abs() < 1e-4);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 2.0).abs() < 1e-4);
     app.zoom_deck_vertical(DeckKind::Pattern, 10.0);
     assert!(
-        (app.workspace.pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MAX).abs()
+        (app.workspace().pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MAX).abs()
             < 1e-6
     );
     app.zoom_deck_vertical(DeckKind::Pattern, 0.01);
     assert!(
-        (app.workspace.pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MIN).abs()
+        (app.workspace().pattern_state().pattern_v_zoom() - crate::state::PATTERN_V_ZOOM_MIN).abs()
             < 1e-6
     );
 
     // Sample H & V zoom
     app.zoom_deck_horizontal(DeckKind::Sample, 500.0);
-    assert!((app.workspace.sample().zoom() - crate::SampleDeckUiState::MAX_ZOOM).abs() < 1e-6);
+    assert!((app.workspace().sample().zoom() - crate::SampleDeckUiState::MAX_ZOOM).abs() < 1e-6);
     app.zoom_deck_vertical(DeckKind::Sample, 20.0);
-    assert!((app.workspace.sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MAX).abs() < 1e-6);
+    assert!((app.workspace().sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MAX).abs() < 1e-6);
     app.zoom_deck_vertical(DeckKind::Sample, 0.01);
-    assert!((app.workspace.sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MIN).abs() < 1e-6);
+    assert!((app.workspace().sample().v_zoom() - crate::state::SAMPLE_V_ZOOM_MIN).abs() < 1e-6);
 
     app.split_tile(
         app.layout().focus(),
@@ -114,19 +114,19 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
     };
     app.zoom_deck_horizontal(DeckKind::Graph, 10.0);
     assert!(
-        (app.workspace.graph().current().viewport().horizontal - crate::state::GRAPH_ZOOM_MAX)
+        (app.workspace().graph().current().viewport().horizontal - crate::state::GRAPH_ZOOM_MAX)
             .abs()
             < 1e-6
     );
     app.zoom_deck_horizontal(DeckKind::Graph, 0.01);
     assert!(
-        (app.workspace.graph().current().viewport().horizontal - crate::state::GRAPH_ZOOM_MIN)
+        (app.workspace().graph().current().viewport().horizontal - crate::state::GRAPH_ZOOM_MIN)
             .abs()
             < 1e-6
     );
     app.zoom_deck_vertical(DeckKind::Graph, 10.0);
     assert!(
-        (app.workspace.graph().current().viewport().vertical - crate::state::GRAPH_V_ZOOM_MAX)
+        (app.workspace().graph().current().viewport().vertical - crate::state::GRAPH_V_ZOOM_MAX)
             .abs()
             < 1e-6
     );
@@ -150,9 +150,9 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
             .unwrap();
     }
     let fv_reset = app.frame_view(&AudioSnapshot::default(), "ready");
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
-    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
-    assert!((app.workspace.sample().zoom() - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
+    assert!((app.workspace().sample().zoom() - 1.0).abs() < 1e-6);
     assert!((score_view(&fv_reset).vertical_zoom - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.pattern_v - 1.0).abs() < 1e-6);
     assert!((fv_reset.deck_zoom.sample_v - 1.0).abs() < 1e-6);
@@ -312,7 +312,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
     let seek_out = app
         .apply_pointer_op(ScoreOp::SeekArrangeStep { step: 32 })
         .unwrap();
-    assert_eq!(app.workspace.arrange().step, 32);
+    assert_eq!(app.workspace().arrange().step, 32);
     assert!(seek_out
         .transport
         .iter()
@@ -328,7 +328,7 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
             instance_id: inst_id,
         })
         .unwrap();
-        assert_eq!(app.workspace.arrange().step, inst_start);
+        assert_eq!(app.workspace().arrange().step, inst_start);
     }
 
     let lane_id = app.project().lanes[0].id;
@@ -570,7 +570,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
     )
     .unwrap();
-    assert_eq!(app.workspace.rack_ui().tab, RackTab::Patchbay);
+    assert_eq!(app.workspace().rack_ui().tab, RackTab::Patchbay);
     app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
         SoundOp::SelectPatchbayNode {
             col: 0,
@@ -580,7 +580,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     ))
     .unwrap();
     assert_eq!(
-        app.workspace
+        app.workspace()
             .rack_ui()
             .patchbay_position(&crate::rack::patchbay_columns(
                 app.active_rack_zone(rack_id).unwrap()
@@ -596,7 +596,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         },
     ))
     .unwrap();
-    assert_eq!(app.workspace.rack_ui().tab, RackTab::Panel);
+    assert_eq!(app.workspace().rack_ui().tab, RackTab::Panel);
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackTab(RackTab::Patchbay)),
     )
@@ -657,7 +657,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     )
     .unwrap();
     assert_eq!(
-        app.workspace.rack_ui().patchbay_cable_id,
+        app.workspace().rack_ui().patchbay_cable_id,
         Some(new_cable.id)
     );
     app.apply_pointer_op(crate::pointer::focused_test_source(&app).sound(
@@ -679,7 +679,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         crate::pointer::focused_test_source(&app).sound(SoundOp::SelectRackModule(1)),
     )
     .unwrap();
-    assert_eq!(app.workspace.rack_ui().panel_slot, 1);
+    assert_eq!(app.workspace().rack_ui().panel_slot, 1);
     app.apply_pointer_op(ControlOp::SelectControlRow(2))
         .unwrap();
     app.apply_pointer_op(
@@ -734,7 +734,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         patch: RackPatch::from_template(RackTemplate::Sampler),
     })
     .unwrap();
-    app.workspace.select_rack(RackRef::Rack(rack_id));
+    app.workspace_mut().select_rack(RackRef::Rack(rack_id));
     app.open_deck(DeckKind::Sample).unwrap();
     let (rack, zone, module) = app.focused_sample_target().expect("sample target");
 
@@ -742,14 +742,14 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         crate::pointer::focused_test_source(&app).sample(SampleOp::SetSampleCursor { frame: 512 }),
     )
     .unwrap();
-    assert_eq!(app.workspace.sample().cursor_frame(), 512);
+    assert_eq!(app.workspace().sample().cursor_frame(), 512);
 
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleToolbar(2)),
     )
     .unwrap();
     assert_eq!(
-        app.workspace.sample().toolbar_field(),
+        app.workspace().sample().toolbar_field(),
         SampleToolbarField::MinGap
     );
 
@@ -809,7 +809,7 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         crate::pointer::focused_test_source(&app).sample(SampleOp::SelectSampleSlice { index: 1 }),
     )
     .unwrap();
-    assert_eq!(app.workspace.sample().cursor_frame(), 400);
+    assert_eq!(app.workspace().sample().cursor_frame(), 400);
 
     app.begin_pointer_drag();
     for f in [450usize, 520, 600] {
@@ -896,8 +896,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         }),
     )
     .unwrap();
-    assert_eq!(app.workspace.graph().mode(), GraphMode::Signal);
-    assert_eq!(app.workspace.graph().signal().position().0, 2);
+    assert_eq!(app.workspace().graph().mode(), GraphMode::Signal);
+    assert_eq!(app.workspace().graph().signal().position().0, 2);
     app.apply_pointer_op(
         crate::pointer::focused_test_source(&app).graph(GraphOp::SelectSignalCable { index: 0 }),
     )
@@ -912,19 +912,19 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         }),
     )
     .unwrap();
-    assert_eq!(app.workspace.graph().mode(), GraphMode::Composition);
+    assert_eq!(app.workspace().graph().mode(), GraphMode::Composition);
 
     // Devices tabs & rows
     app.open_deck(DeckKind::Midi).unwrap();
     app.apply_pointer_op(PerformanceOp::SelectDevicesTab(DevicesTab::Audio))
         .unwrap();
-    assert_eq!(app.capture.devices().tab, DevicesTab::Audio);
+    assert_eq!(app.capture().devices().tab, DevicesTab::Audio);
     app.apply_pointer_op(PerformanceOp::SelectDevicesRow {
         row: 3,
         activate: false,
     })
     .unwrap();
-    assert_eq!(app.capture.devices().cursor, 3);
+    assert_eq!(app.capture().devices().cursor, 3);
     app.apply_pointer_op(PerformanceOp::SelectDevicesTab(DevicesTab::Midi))
         .unwrap();
     app.apply_pointer_op(PerformanceOp::SelectDevicesRow {
@@ -945,7 +945,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         delta_y: 3.0,
     })
     .unwrap();
-    assert!(app.overlays.card_scroll().unwrap() > 0);
+    assert!(app.overlays().card_scroll().unwrap() > 0);
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(!app.show_help());
@@ -953,7 +953,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     app.open_settings_view();
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(4)))
         .unwrap();
-    assert_eq!(app.overlays.settings().cursor(), 4);
+    assert_eq!(app.overlays().settings().cursor(), 4);
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
     assert!(!app.show_settings());
@@ -971,15 +971,15 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectTab(2)))
         .unwrap();
     assert_eq!(
-        app.overlays.file_hub().map(|h| h.tab),
+        app.overlays().file_hub().map(|h| h.tab),
         Some(FileHubTab::Save)
     );
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::SelectRow(1)))
         .unwrap();
-    assert_eq!(app.overlays.file_hub().map(|h| h.cursor), Some(1));
+    assert_eq!(app.overlays().file_hub().map(|h| h.cursor), Some(1));
     app.apply_pointer_op(app.overlay_stamp().unwrap().respond(SheetOp::Dismiss))
         .unwrap();
-    assert!(app.overlays.file_hub().is_none());
+    assert!(app.overlays().file_hub().is_none());
 
     // PresetBrowser category tabs & dismiss
     let rack0 = app.project().voice_racks().next().unwrap().id;
@@ -996,7 +996,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(app.preset_browser_view().is_none());
 
     // Confirm dialog ActionButton(1) cancels and ActionButton(0) confirms
-    app.overlays.open_confirm(ConfirmAction::Quit);
+    app.overlays_mut().open_confirm(ConfirmAction::Quit);
     let cancel_out = app
         .apply_pointer_op(
             app.overlay_stamp()
@@ -1006,7 +1006,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         .unwrap();
     assert!(!cancel_out.quit);
     assert!(!app.in_confirm_mode());
-    app.overlays.open_confirm(ConfirmAction::Quit);
+    app.overlays_mut().open_confirm(ConfirmAction::Quit);
     let confirm_out = app
         .apply_pointer_op(
             app.overlay_stamp()
@@ -1027,7 +1027,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
 
     // ScrollDeck on Arrange, Mixer, Graph pans viewports strictly without mutating selection!
     app.zoom_deck_horizontal(DeckKind::Arrange, 2.0);
-    let step_before = app.workspace.arrange().step;
+    let step_before = app.workspace().arrange().step;
     let lane_before = app.selected_lane();
     app.apply_pointer_op(ViewportOp::ScrollDeck {
         deck: DeckKind::Arrange,
@@ -1035,9 +1035,9 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         delta_y: 1.0,
     })
     .unwrap();
-    assert_eq!(app.workspace.arrange().step, step_before);
+    assert_eq!(app.workspace().arrange().step, step_before);
     assert_eq!(app.selected_lane(), lane_before);
-    assert!(app.workspace.score_state().viewport_start_step > 0);
+    assert!(app.workspace().score_state().viewport_start_step > 0);
     let rack_before = app.selected_rack();
     let slot_before = app.mixer_ui().slot();
     app.apply_pointer_op(ViewportOp::ScrollDeck {
@@ -1048,7 +1048,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     .unwrap();
     assert_eq!(app.selected_rack(), rack_before);
     assert_eq!(app.mixer_ui().slot(), slot_before);
-    let graph_col_before = app.workspace.graph().signal().position().0;
+    let graph_col_before = app.workspace().graph().signal().position().0;
     app.apply_pointer_op(ViewportOp::ScrollDeck {
         deck: DeckKind::Graph,
         delta_x: 1.0,
@@ -1056,10 +1056,10 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     })
     .unwrap();
     assert_eq!(
-        app.workspace.graph().signal().position().0,
+        app.workspace().graph().signal().position().0,
         graph_col_before
     );
-    assert_eq!(app.workspace.graph().current().viewport().column, Some(1));
+    assert_eq!(app.workspace().graph().current().viewport().column, Some(1));
 }
 
 #[test]
@@ -1086,7 +1086,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Sampler(_)))
         .unwrap()
         .id;
-    app.assets.install_decoded(
+    app.assets_mut().install_decoded(
         cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id),
         std::sync::Arc::new(cadence_core::sampler::SampleData {
             name: "test.wav".into(),
@@ -1173,7 +1173,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         anchor_y: 120.0,
     })
     .unwrap();
-    let rev_before = app.doc.revision();
+    let rev_before = app.doc().revision();
     app.apply_pointer_op(DragOp::ScrubRadialPetal {
         stamp: app.overlay_stamp().unwrap(),
         index: 0,
@@ -1186,7 +1186,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         norm: 0.75,
     })
     .unwrap();
-    assert!(app.doc.revision() >= rev_before + 2);
+    assert!(app.doc().revision() >= rev_before + 2);
     // Undo once must revert ONLY Pan (index 1), preserving Fader (index 0).
     app.press_keys(["Esc", "u"]).unwrap();
     let fader_norm = app
@@ -1212,7 +1212,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
 
     // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.
     app.reset_deck_zoom(DeckKind::Arrange);
-    let step_before = app.workspace.arrange().step;
+    let step_before = app.workspace().arrange().step;
     app.apply_pointer_op(ViewportOp::ZoomDeckHorizontal {
         anchor: None,
         deck: DeckKind::Arrange,
@@ -1225,26 +1225,26 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         delta_y: 0.0,
     })
     .unwrap();
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
-    assert_eq!(app.workspace.arrange().step, step_before);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
+    assert_eq!(app.workspace().arrange().step, step_before);
     app.close_radial();
 
     // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
     app.zoom_deck_vertical(DeckKind::Arrange, f32::NAN);
     app.zoom_deck_vertical(DeckKind::Pattern, f32::INFINITY);
-    app.workspace.pan_material(None, 0, 16, 0, 0, 5);
+    app.workspace_mut().pan_material(None, 0, 16, 0, 0, 5);
     app.zoom_deck_horizontal(DeckKind::Rack, 1.6);
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     assert!(score_view(&fv).vertical_zoom.is_finite());
     assert!(fv.deck_zoom.pattern_v.is_finite());
     app.apply(Action::New { title: None }).unwrap();
     assert!(app.press_keys(["y"]).unwrap()[0].project_boundary);
-    assert!((app.workspace.score_state().zoom - 1.0).abs() < 1e-6);
-    assert!((app.workspace.score_state().v_zoom - 1.0).abs() < 1e-6);
-    assert!((app.workspace.pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
-    assert!((app.workspace.pattern_state().pattern_v_zoom() - 1.0).abs() < 1e-6);
-    assert_eq!(app.workspace.pattern_state().pattern_pitch_scroll, 0);
-    assert!((app.workspace.rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace().score_state().v_zoom - 1.0).abs() < 1e-6);
+    assert!((app.workspace().pattern_state().pattern_zoom() - 1.0).abs() < 1e-6);
+    assert!((app.workspace().pattern_state().pattern_v_zoom() - 1.0).abs() < 1e-6);
+    assert_eq!(app.workspace().pattern_state().pattern_pitch_scroll, 0);
+    assert!((app.workspace().rack_ui().patchbay_viewport().horizontal - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1291,7 +1291,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     let out = app
         .apply_pointer_op(ScoreOp::CreateAndPlacePatternAt { lane_id, step: 23 })
         .unwrap();
-    assert_eq!(app.workspace.arrange().step, 16);
+    assert_eq!(app.workspace().arrange().step, 16);
     assert_eq!(
         app.song_step_heard(),
         16,
@@ -1401,13 +1401,13 @@ fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified
     }
 
     // ToggleTakeArmed PointerOp arms & disarms Take cleanly.
-    assert!(!app.session.takes().armed);
+    assert!(!app.session().takes().armed);
     app.apply_pointer_op(PerformanceOp::ToggleTakeArmed)
         .unwrap();
-    assert!(app.session.takes().armed);
+    assert!(app.session().takes().armed);
     app.apply_pointer_op(PerformanceOp::ToggleTakeArmed)
         .unwrap();
-    assert!(!app.session.takes().armed);
+    assert!(!app.session().takes().armed);
 }
 
 #[test]
@@ -1568,5 +1568,5 @@ fn graph_hover_and_open_require_the_original_page() {
     let before = app.revision();
     app.press_keys(["w"]).unwrap();
     assert_eq!(app.revision(), before);
-    assert!(app.doc.flags().muted_racks.is_empty());
+    assert!(app.doc().flags().muted_racks.is_empty());
 }
