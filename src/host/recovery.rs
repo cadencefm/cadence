@@ -1,6 +1,7 @@
 //! Crash-recovery autosave for the running session.
 use anyhow::{Context, Result};
 use cadence_app::App;
+use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::store::InstanceLock;
 use cadence_formats::project::{InterruptedWork, RecoverySnapshot, SessionRecovery};
@@ -26,14 +27,34 @@ pub struct RecoverySync {
 /// replacing or discarding the song ends it only while the song holds it.
 struct Recovered {
     snapshot: Snapshot,
+    /// The song as it was restored.
+    restored: (Project, LiveFlags),
     /// [`cadence_app::Document::recoveries_settled`] when it was restored.
     settled_before: u64,
+}
+
+impl Recovered {
+    fn is_settled(&self, app: &App) -> bool {
+        let (project, flags) = &self.restored;
+        self.settled_before != app.document().recoveries_settled()
+            || (!app.dirty() && app.committed_project() == project && app.flags() == flags)
+    }
+
+    /// Take edits made after the recovery out of its snapshot. They may have replaced some of
+    /// the recovered work.
+    fn rewind(&mut self) {
+        let (project, flags) = &self.restored;
+        if self.snapshot.holds.is_some() && self.snapshot.file.update(project, flags).is_ok() {
+            self.snapshot.holds = None;
+        }
+    }
 }
 
 /// A snapshot on disk and the state of the song it holds.
 struct Snapshot {
     file: RecoverySnapshot,
-    /// Mutes and solos change without advancing the revision. None until the first write.
+    /// Mutes and solos change without advancing the revision. None while the file holds
+    /// recovered work just as it was restored.
     holds: Option<(u64, LiveFlags)>,
 }
 
@@ -77,6 +98,9 @@ impl RecoverySync {
             .context("No crash-recovery snapshot found for this song")?;
         let skipped = skipped_note(&work);
         app.restore_recovered_snapshot(work.project, work.flags)?;
+        if !app.dirty() {
+            app.set_status("The saved song already has the work from the interrupted session");
+        }
         let remaining = match work.earlier {
             0 => None,
             1 => Some("1 earlier snapshot remains".to_owned()),
@@ -95,6 +119,7 @@ impl RecoverySync {
             session: Some(session),
             recovered: Some(Recovered {
                 snapshot: Snapshot { file, holds: None },
+                restored: (app.committed_project().clone(), app.flags().clone()),
                 settled_before: app.document().recoveries_settled(),
             }),
             ..Self::default()
@@ -168,16 +193,14 @@ impl RecoverySync {
 
     /// End each of this session's snapshots whose work no longer depends on it.
     pub fn finish(&mut self, app: &App) {
-        let document = app.document();
-        if self
-            .recovered
-            .as_ref()
-            .is_some_and(|recovered| recovered.settled_before != document.recoveries_settled())
-        {
-            self.end_recovered();
+        let contains_recovered_work = app.document().contains_recovered_work();
+        match &mut self.recovered {
+            Some(recovered) if recovered.is_settled(app) => self.end_recovered(),
+            Some(recovered) if !contains_recovered_work => recovered.rewind(),
+            _ => {}
         }
         // The recovered snapshot takes over again when a redo brings its work back.
-        if !app.dirty() || (self.recovered.is_some() && document.contains_recovered_work()) {
+        if !app.dirty() || (self.recovered.is_some() && contains_recovered_work) {
             self.end_own();
         }
     }
@@ -211,7 +234,6 @@ mod tests {
     use super::*;
     use cadence_app::Action;
     use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
-    use cadence_core::material::Project;
     use cadence_core::mixer::RackRef;
     use cadence_core::store::SessionDir;
     use cadence_formats::project::load_document;
@@ -448,6 +470,49 @@ mod tests {
         assert_eq!(snapshots(dir.path()), [151.0, 163.0]);
         launch.save();
         assert_eq!(snapshots(dir.path()), [151.0]);
+    }
+
+    #[test]
+    fn undoing_a_recovery_and_the_edits_after_it_keeps_what_was_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        crash_with_unsaved_tempo(dir.path(), 151.0);
+
+        let mut launch = Launch::recover(dir.path());
+        launch.set_tempo(163.0);
+        launch.wait_for_autosave();
+        assert_eq!(snapshots(dir.path()), [163.0]);
+        launch.act(Action::Undo);
+        launch.act(Action::Undo);
+        launch.quit();
+        assert_eq!(snapshots(dir.path()), [151.0]);
+    }
+
+    #[test]
+    fn a_recovery_ends_once_the_saved_song_holds_all_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::normal(dir.path());
+        let lane = launch.app.project().lanes[0].id;
+        launch.act(Action::SetLaneMuted { lane, muted: true });
+        launch.wait_for_autosave();
+        drop(launch);
+        let mut launch = Launch::recover(dir.path());
+        launch.act(Action::Undo);
+        assert_eq!(snapshots(dir.path()).len(), 1);
+        launch.save();
+        assert!(snapshots(dir.path()).is_empty());
+        drop(launch);
+
+        crash_with_unsaved_tempo(dir.path(), 151.0);
+        let mut launch = Launch::normal(dir.path());
+        launch.set_tempo(151.0);
+        launch.save();
+        assert_eq!(snapshots(dir.path()), [151.0]);
+        let Launch { mut app, recovery } = launch;
+        drop(recovery);
+        let recovery = RecoverySync::restore(lock(dir.path()), &mut app).unwrap();
+        assert!(app.status().contains("already has"), "{}", app.status());
+        Launch { app, recovery }.quit();
+        assert!(snapshots(dir.path()).is_empty());
     }
 
     #[test]
