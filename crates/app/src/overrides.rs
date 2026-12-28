@@ -435,7 +435,7 @@ impl App {
 
     /// The song step currently being heard.
     pub fn song_step_heard(&self) -> u64 {
-        self.song_position(self.session().transport().step)
+        self.song_position(self.session().transport().step())
     }
 
     /// Keep a single lane's override: in a loop it fills the region; in song mode

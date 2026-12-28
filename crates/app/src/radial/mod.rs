@@ -361,9 +361,6 @@ pub enum RadialCommand {
     },
 
     // ── Chain Stage ──
-    OpenChainStage {
-        node_id: Id,
-    },
     WrapChainStage {
         site: ChainSite,
     },
@@ -634,6 +631,8 @@ pub enum RadialCommand {
 pub enum StageCommand {
     /// Opens the stage in the Pattern lens.
     Open,
+    /// Selects the stage where its chain is shown.
+    Select,
     PlaceOnSelectedLane,
     /// Adds the stage as a launch slot on the selected Bank lane.
     AddToLaunch,

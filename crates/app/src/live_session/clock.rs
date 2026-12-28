@@ -41,26 +41,18 @@ impl LiveSession {
     }
 
     pub(crate) fn set_clock(&mut self, step: u64, next_step: u64, playing: bool) {
-        if step < self.transport.step {
-            self.pass += 1;
-        }
-        self.transport.step = step;
+        self.transport.follow(step);
         self.perf.next_step = next_step;
         self.set_playing(playing);
     }
 
     pub(crate) fn set_playing(&mut self, playing: bool) {
         if playing && !self.perf.playing {
-            self.pass += 1;
+            self.transport.restart(self.transport.step());
         }
         self.perf.playing = playing;
     }
 
-    /// Which uninterrupted run of playback this is. The clock can show the same step again in a
-    /// later one.
-    pub(crate) fn pass(&self) -> u64 {
-        self.pass
-    }
     pub(crate) fn seek(&mut self, now: u64) {
         self.set_clock(now, now, self.perf.playing);
     }
@@ -94,7 +86,7 @@ impl LiveSession {
         self.follow.clear_anchors();
         self.end_growth();
         self.clear_staging();
-        self.transport.step = 0;
+        self.transport.restart(0);
         self.transport.parked = None;
         Ok(warning)
     }
@@ -114,11 +106,11 @@ impl LiveSession {
             self.prepare_playback(doc, doc.project(), doc.flags(), performance, Vec::new())?;
         if audition.solo {
             self.transport.parked.get_or_insert((
-                self.transport.step,
+                self.transport.step(),
                 self.perf.next_step,
                 self.perf.heard_segment(),
             ));
-            self.transport.step = 0;
+            self.transport.restart(0);
         }
         self.audition.clear_preview();
         self.publish(prepared);
@@ -138,7 +130,7 @@ impl LiveSession {
                     .parked
                     .take()
                     .unwrap_or((0, 0, performance.heard_segment()));
-            transport.step = step;
+            transport.restart(step);
             performance.next_step = next;
             performance.playing = false;
             performance.set_segment(segment);

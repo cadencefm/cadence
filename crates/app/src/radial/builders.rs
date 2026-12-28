@@ -788,7 +788,7 @@ impl App {
         petals.push(RadialPetal::action(
             'e',
             "Open Material",
-            RadialCommand::OpenChainStage { node_id: open_id },
+            StageCommand::Select.on(open_id),
             Some("EDIT".into()),
             false,
         ));

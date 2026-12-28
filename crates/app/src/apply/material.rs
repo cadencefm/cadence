@@ -2039,15 +2039,16 @@ impl App {
         if impact.resets_cycle {
             notes.push("cycle timing".into());
         }
-        let (subject, after) = match impact.original {
-            Some(id) => {
-                let name = project.node_name(id);
-                (
-                    format!("this copy of '{name}'"),
-                    " The original plays here again.",
-                )
+        let subject = match impact.originals.first() {
+            Some(&original) if !node.is_named() => {
+                format!("this copy of '{}'", project.node_name(original))
             }
-            None => (format!("node '{}'", node.display_name()), ""),
+            _ => format!("node '{}'", node.display_name()),
+        };
+        let after = match impact.originals.len() {
+            0 => String::new(),
+            1 => " What it replaced plays again.".into(),
+            places => format!(" What it replaced plays again in {places} places."),
         };
         if notes.is_empty() {
             Ok(format!("Delete {subject}?{after}"))
@@ -2068,11 +2069,13 @@ impl App {
 
     pub(crate) fn delete_node_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.doc().project();
-        project.node(id).context("Node missing")?;
+        let node = project.node(id).context("Node missing")?;
         let impact = collect_node_delete_impact(project, id);
-        let subject = match impact.original {
-            Some(original) => format!("the copy of '{}'", project.node_name(original)),
-            None => format!("node '{}'", project.node_name(id)),
+        let subject = match impact.originals.first() {
+            Some(&original) if !node.is_named() => {
+                format!("the copy of '{}'", project.node_name(original))
+            }
+            _ => format!("node '{}'", node.display_name()),
         };
         let del_nodes: HashSet<Id> = impact.ordered_nodes.iter().copied().collect();
 
@@ -2168,8 +2171,8 @@ impl App {
             .is_some_and(|sid| del_nodes.contains(&sid))
         {
             let owners = self.owners();
-            match impact.original {
-                Some(original) => owners.workspace.focus_material_replacement(original),
+            match impact.originals.first() {
+                Some(&original) => owners.workspace.focus_material_replacement(original),
                 None => owners
                     .workspace
                     .select_node(owners.doc.project().nodes.first().map(|n| n.id)),
@@ -2416,8 +2419,8 @@ struct NodeDeleteImpact {
     resets_cycle: bool,
     /// Where a section or visit plays one of these nodes in place of another.
     overrides: Vec<(MaterialEditScope, Id)>,
-    /// The phrase that plays again once the node itself is gone, when it is such a copy.
-    original: Option<Id>,
+    /// What each of those places plays again once the node itself is gone.
+    originals: Vec<Id>,
 }
 
 fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpact {
@@ -2484,12 +2487,12 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         let scope = MaterialEditScope::ThisVisit(visit.id);
         visit.node_overrides.iter().map(move |copy| (scope, copy))
     });
-    let (mut overrides, mut original) = (Vec::new(), None);
+    let (mut overrides, mut originals) = (Vec::new(), Vec::new());
     for (scope, &(target, copy)) in sections.chain(visits) {
         if visited.contains(&copy) {
             overrides.push((scope, target));
             if copy == root_id && !visited.contains(&target) {
-                original = Some(target);
+                originals.push(target);
             }
         }
     }
@@ -2502,7 +2505,7 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         filters,
         resets_cycle,
         overrides,
-        original,
+        originals,
     }
 }
 
