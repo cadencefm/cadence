@@ -267,9 +267,7 @@ impl App {
                 self.select_bank_slot(lane_idx, slot_idx);
             }
             HoveredEntity::BankMaterial { index } => {
-                self.workspace_mut()
-                    .focus_bank_pane(crate::BankPane::Material);
-                if let Some(id) = self.visible_nodes().get(index).map(|n| n.id) {
+                if let Some(id) = self.pick_bank_material(index) {
                     self.select_library_node(Some(id));
                 }
             }

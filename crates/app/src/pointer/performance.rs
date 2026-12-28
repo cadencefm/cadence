@@ -76,8 +76,7 @@ impl PerformanceOp {
                 Ok(Outcome::default())
             }
             Self::SelectBankMaterial { index, open } => {
-                if let Some(node_id) = app.visible_nodes().get(index).map(|n| n.id) {
-                    app.workspace_mut().pick_bank_material();
+                if let Some(node_id) = app.pick_bank_material(index) {
                     if open {
                         app.select_node(node_id)?;
                     } else {
