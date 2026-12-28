@@ -54,7 +54,8 @@ impl LiveSession {
     }
 
     pub(crate) fn seek(&mut self, now: u64) {
-        self.set_clock(now, now, self.perf.playing);
+        self.transport.restart(now);
+        self.perf.next_step = now;
     }
     pub(crate) fn remember_loop(&mut self, region: Option<(u32, u32)>) {
         self.transport.loop_region = region;
