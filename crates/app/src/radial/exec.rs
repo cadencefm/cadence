@@ -758,6 +758,10 @@ impl App {
             RadialCommand::AuditionRack { rack_id } => self.audition_rack_preview(rack_id),
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
+            RadialCommand::BrowseRackSamples { rack_id } => {
+                self.set_selected_rack(RackRef::Rack(rack_id));
+                self.browse_samples()
+            }
             RadialCommand::RackOpenWaveform { rack_id } => self.rack_open_waveform(rack_id),
             RadialCommand::RouteRack { rack_id } => self.open_graph_route_rack_picker(rack_id),
 
@@ -1220,6 +1224,7 @@ mod tests {
                 zone_id,
                 module_id: mod_id,
             },
+            RadialTarget::VoiceRack { rack_id },
             RadialTarget::RackZone { rack_id, zone_id },
             RadialTarget::MixerRack { rack },
             RadialTarget::MacroSlot { index: 0 },

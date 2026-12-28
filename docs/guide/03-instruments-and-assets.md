@@ -20,7 +20,7 @@ Changing a shared rack affects every lane feeding it. To give an existing lane a
 
 ## Panel
 
-The **Quick** panel gathers controls for performance. Select a module in the strip to see its controls and display. Right-click its name and choose **Patch & Routing** → **Pin Quick Panel** or **Rename Module**. Use **Bypass Module** to compare the sound with and without the module. The zone’s mandatory **Out** stays active. Press `C` over the Panel or Patchbay to open the module picker.
+The **Quick** panel gathers controls for performance. Press `Q` there to balance the whole rack, shape its tone, add a module or open **Patch & Routing** → **Preset Browser**. Select a module in the strip to see its controls and display. Right-click its name and choose **Patch & Routing** → **Pin Quick Panel** or **Rename Module**. Use **Bypass Module** to compare the sound with and without the module. The zone’s mandatory **Out** stays active. Press `C` over the Panel or Patchbay to open the module picker.
 
 ![Sound Rack panel for Anthem Lead with module controls and signal displays](../screenshots/05-rack-panel.png)
 

@@ -158,6 +158,9 @@ pub enum RadialTarget {
         zone_id: u16,
         cable_id: u16,
     },
+    VoiceRack {
+        rack_id: Id,
+    },
     RackZone {
         rack_id: Id,
         zone_id: u16,
@@ -484,6 +487,9 @@ pub enum RadialCommand {
         rack_id: Id,
         zone_id: u16,
         module_id: u16,
+    },
+    BrowseRackSamples {
+        rack_id: Id,
     },
     OpenPresetBrowser {
         rack_id: Id,

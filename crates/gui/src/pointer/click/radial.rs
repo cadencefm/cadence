@@ -181,10 +181,7 @@ pub(in crate::pointer) fn radial_target_for_hit_with_param(
                                 zone_id: r.active_zone_id,
                                 module_id,
                             })
-                            .or(Some(RadialTarget::RackZone {
-                                rack_id,
-                                zone_id: r.active_zone_id,
-                            }))
+                            .or(Some(RadialTarget::VoiceRack { rack_id }))
                     })
                 }
                 RackHit::ZonePill(idx)
@@ -430,35 +427,12 @@ fn radial_target_for_deck_tile(
             .unwrap_or(RadialTarget::DeckGeneric {
                 deck: DeckKind::Pattern,
             }),
-        DeckKind::Rack => find_rack_view_for_tile(frame, tile)
-            .and_then(|inst| match &inst.visual {
-                RackLensVisualView::Voice(r) => {
-                    let rack_id = inst.rack_ref.id()?;
-                    let mod_id = r
-                        .modules
-                        .iter()
-                        .find(|m| m.active)
-                        .and_then(|m| m.module_id);
-                    Some(match mod_id {
-                        Some(module_id) => RadialTarget::RackModule {
-                            rack_id,
-                            zone_id: r.active_zone_id,
-                            module_id,
-                        },
-                        None => RadialTarget::RackZone {
-                            rack_id,
-                            zone_id: r.active_zone_id,
-                        },
-                    })
-                }
-                RackLensVisualView::Bus(_) => Some(RadialTarget::MixerRack {
-                    rack: inst.rack_ref,
-                }),
-                RackLensVisualView::Missing => None,
-            })
-            .unwrap_or(RadialTarget::DeckGeneric {
+        DeckKind::Rack => find_rack_view_for_tile(frame, tile).map_or(
+            RadialTarget::DeckGeneric {
                 deck: DeckKind::Rack,
-            }),
+            },
+            |rack| rack.menu,
+        ),
         DeckKind::Effect => find_effect_view_for_tile(frame, tile)
             .and_then(|fx| {
                 frame.effect_owner(fx.id).map(|rack| RadialTarget::Effect {

@@ -78,6 +78,69 @@ impl RackItem {
         Self::new(project, rack, object)
     }
 
+    /// What a Sound Rack or bus rack tile showing `ui` has selected. `row` is its selected
+    /// control. An insert or modulator opened in the chain covers the rest of the lens.
+    /// Otherwise the tab decides, and a tab with nothing selected addresses the rack.
+    pub(crate) fn selected(
+        project: &Project,
+        rack: RackRef,
+        ui: &RackUiState,
+        row: Option<&ControlTarget>,
+    ) -> Option<Self> {
+        let item = |object| Self::new(project, rack, object);
+        let whole = EntityRef::Rack(rack);
+        match ui.chain_focus() {
+            RackChainFocus::Effect(id) => return item(EntityRef::Effect(id)),
+            RackChainFocus::Modulator(modulator) => {
+                return item(EntityRef::RackMod { rack, modulator });
+            }
+            RackChainFocus::Overview | RackChainFocus::Out => {}
+        }
+        let channel_row = row.and_then(ControlTarget::channel_object);
+        let voice = rack.id().and_then(|id| {
+            let patch = project.voice_patch(id)?;
+            let zone = patch.zones.get(patch.clamp_zone_index(ui.zone_cursor))?;
+            Some((id, zone))
+        });
+        let Some((id, zone)) = voice else {
+            return item(channel_row.unwrap_or(whole));
+        };
+        let this_zone = EntityRef::Zone {
+            rack: id,
+            zone: zone.id,
+        };
+        let module = |module| EntityRef::Module {
+            rack: id,
+            zone: zone.id,
+            module,
+        };
+        item(match ui.tab {
+            RackTab::Zones => this_zone,
+            RackTab::Patchbay => ui
+                .patchbay_cable_id
+                .filter(|&cable| zone.cable(cable).is_some())
+                .map(|cable| EntityRef::Cable {
+                    rack: id,
+                    zone: zone.id,
+                    cable,
+                })
+                .or_else(|| ui.patchbay_module(zone).map(module))
+                .unwrap_or(whole),
+            RackTab::Panel => channel_row.unwrap_or_else(|| {
+                if ui.kit_grid {
+                    return this_zone;
+                }
+                match (ui.focused_module(zone), row) {
+                    (Some(_), Some(ControlTarget::Param(cable @ ParamRef::Cable { .. }))) => {
+                        cable.entity()
+                    }
+                    (Some(id), _) => module(id),
+                    (None, _) => whole,
+                }
+            }),
+        })
+    }
+
     pub(crate) fn rack(self) -> RackRef {
         self.rack
     }
@@ -133,63 +196,11 @@ impl App {
         }
         match self.detail() {
             Detail::Rack(rack) if self.deck_focused() => {
-                RackItem::new(self.project(), rack, self.selected_in_rack(rack))
+                let ui = self.workspace().rack_ui_for_target(rack).copied();
+                let row = self.selected_control().map(|control| control.target);
+                RackItem::selected(self.project(), rack, &ui.unwrap_or_default(), row.as_ref())
             }
             _ => None,
-        }
-    }
-
-    /// An insert or modulator opened in the chain covers the rest of the lens. Otherwise the
-    /// tab decides, and a tab with nothing selected addresses the rack.
-    fn selected_in_rack(&self, rack: RackRef) -> EntityRef {
-        let whole = EntityRef::Rack(rack);
-        match self.rack_chain_focus(rack) {
-            RackChainFocus::Effect(id) => return EntityRef::Effect(id),
-            RackChainFocus::Modulator(modulator) => return EntityRef::RackMod { rack, modulator },
-            RackChainFocus::Overview | RackChainFocus::Out => {}
-        }
-        let row = || self.selected_control().map(|control| control.target);
-        let channel_row = || row().and_then(|target| target.channel_object());
-        let Some((id, zone)) = rack
-            .id()
-            .and_then(|id| Some((id, self.active_rack_zone(id)?)))
-        else {
-            return channel_row().unwrap_or(whole);
-        };
-        let ui = self.rack_ui_for(id);
-        let this_zone = EntityRef::Zone {
-            rack: id,
-            zone: zone.id,
-        };
-        let module = |module| EntityRef::Module {
-            rack: id,
-            zone: zone.id,
-            module,
-        };
-        match ui.tab {
-            RackTab::Zones => this_zone,
-            RackTab::Patchbay => ui
-                .patchbay_cable_id
-                .filter(|&cable| zone.cable(cable).is_some())
-                .map(|cable| EntityRef::Cable {
-                    rack: id,
-                    zone: zone.id,
-                    cable,
-                })
-                .or_else(|| ui.patchbay_module(zone).map(module))
-                .unwrap_or(whole),
-            RackTab::Panel => channel_row().unwrap_or_else(|| {
-                if ui.kit_grid {
-                    return this_zone;
-                }
-                match (ui.focused_module(zone), row()) {
-                    (Some(_), Some(ControlTarget::Param(cable @ ParamRef::Cable { .. }))) => {
-                        cable.entity()
-                    }
-                    (Some(id), _) => module(id),
-                    (None, _) => whole,
-                }
-            }),
         }
     }
 
@@ -414,6 +425,7 @@ mod tests {
     fn an_insert_opened_in_a_sound_rack_takes_the_keys_from_the_module_behind_it() {
         let (mut app, rack, zone, behind, _) = module_panel();
         assert!(app.set_rack_chain_focus(RackRef::Rack(rack), RackChainFocus::Effect(INSERT)));
+        assert_eq!(addressed(&app), EntityRef::Effect(INSERT));
         app.press_keys(["w"]).unwrap();
         assert!(app.effect(INSERT).unwrap().1.bypassed);
         assert!(!module(&app, rack, zone, behind).unwrap().bypassed);
@@ -447,12 +459,37 @@ mod tests {
             .is_none());
     }
 
-    /// The object the keys act on, checked against the target menu for the same selection.
+    /// The object the keys act on, checked against the menu `Q` opens and the one a right-click
+    /// on the same Sound Rack opens.
     fn addressed(app: &App) -> EntityRef {
         let item = app.focused_rack_item().unwrap();
         let (menu, _) = app.radial_target_from_hover_or_focus();
-        assert_eq!(menu, crate::RadialTarget::of_rack_item(item));
+        assert_eq!(
+            menu,
+            crate::RadialTarget::in_sound_rack(app.project(), item)
+        );
+        let frame = app.frame_view(&Default::default(), "test");
+        let pointed = frame.decks.into_iter().find_map(|deck| match deck.view {
+            crate::view::DeckView::Rack(rack) => Some(rack.menu),
+            _ => None,
+        });
+        assert_eq!(pointed, Some(menu));
         item.object()
+    }
+
+    #[test]
+    fn the_quick_page_opens_the_menu_of_the_rack_its_keys_act_on() {
+        let (mut app, rack, zone, behind, _) = module_panel();
+        let owner = RackRef::Rack(rack);
+        app.set_rack_panel_slot(0);
+        assert_eq!(addressed(&app), EntityRef::Rack(owner));
+        app.press_keys(["q", "w"]).unwrap();
+        assert!(app.flags().rack_muted(owner));
+        app.press_keys(["w"]).unwrap();
+        assert!(!app.flags().rack_muted(owner));
+        assert!(!module(&app, rack, zone, behind).unwrap().bypassed);
+        app.press_keys(["q", "f", "e"]).unwrap();
+        assert_eq!(app.mode_name(), "PRESETS");
     }
 
     #[test]

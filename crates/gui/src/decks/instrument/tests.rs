@@ -196,6 +196,9 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> RackLensView {
         muted: false,
         solo: false,
         chain_focus: cadence_app::RackChainFocus::Overview,
+        menu: cadence_app::RadialTarget::DeckGeneric {
+            deck: cadence_app::DeckKind::Rack,
+        },
         controls: vec![],
         control_cursor: 0,
         chain_effects: Vec::new(),
@@ -1492,6 +1495,9 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
             muted: false,
             solo: role == RackRole::Bus,
             chain_focus: cadence_app::RackChainFocus::Overview,
+            menu: cadence_app::RadialTarget::DeckGeneric {
+                deck: cadence_app::DeckKind::Rack,
+            },
             controls: out_ctrls.clone(),
             control_cursor: 0,
             chain_effects,

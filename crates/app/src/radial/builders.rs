@@ -11,7 +11,7 @@ use crate::verbs::ObjectVerb;
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
-use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
+use cadence_core::material::{Id, Node, NodeBody, NodeType, Project, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
@@ -99,6 +99,79 @@ fn add_effect_petals(rack: RackRef) -> Vec<RadialPetal> {
         .collect()
 }
 
+fn rack_tone_petals(rack_id: Id, zone_id: u16) -> Vec<RadialPetal> {
+    vec![
+        RadialPetal::sculpt(
+            Some('1'),
+            "Rack Cutoff",
+            ParamRef::Rack {
+                rack: rack_id,
+                param: RackParam::Cutoff,
+            },
+            Some("Rack Cutoff".into()),
+            false,
+        ),
+        RadialPetal::sculpt(
+            Some('2'),
+            "Rack Resonance",
+            ParamRef::Rack {
+                rack: rack_id,
+                param: RackParam::Resonance,
+            },
+            Some("Rack Reso".into()),
+            false,
+        ),
+        RadialPetal::sculpt(
+            Some('3'),
+            "Glide",
+            ParamRef::Zone {
+                rack: rack_id,
+                zone: zone_id,
+                param: ZoneParam::Glide,
+            },
+            Some("Glide".into()),
+            false,
+        ),
+    ]
+}
+
+/// The ways to change what a voice rack plays. The rack, zone and module menus share them.
+fn browse_sound_petals(rack_id: Id) -> Vec<RadialPetal> {
+    vec![
+        RadialPetal::action(
+            'e',
+            "Preset Browser",
+            RadialCommand::OpenPresetBrowser { rack_id },
+            None,
+            false,
+        ),
+        RadialPetal::action(
+            'w',
+            "Sample Browser",
+            RadialCommand::BrowseRackSamples { rack_id },
+            Some("WAV".into()),
+            false,
+        ),
+        RadialPetal::action(
+            'v',
+            "Open Sample Deck",
+            RadialCommand::RackOpenWaveform { rack_id },
+            Some("WAVE".into()),
+            false,
+        ),
+    ]
+}
+
+fn audition_rack_petal(rack_id: Id) -> RadialPetal {
+    RadialPetal::action(
+        'a',
+        "Audition",
+        RadialCommand::AuditionRack { rack_id },
+        None,
+        false,
+    )
+}
+
 fn add_module_petals(rack_id: Id, zone_id: u16) -> Vec<RadialPetal> {
     ModuleKindTag::ADDABLE
         .iter()
@@ -145,31 +218,28 @@ impl RadialTarget {
             _ => Self::MixerRack { rack: owner },
         }
     }
+
+    /// The menu for `item` in a Sound Rack or bus rack. There a whole voice rack is a sound to
+    /// build, while its Mixer strip is a channel to balance and route.
+    pub(crate) fn in_sound_rack(project: &Project, item: RackItem) -> Self {
+        match item.object() {
+            EntityRef::Rack(RackRef::Rack(rack_id)) if project.voice_patch(rack_id).is_some() => {
+                Self::VoiceRack { rack_id }
+            }
+            _ => Self::of_rack_item(item),
+        }
+    }
 }
 
 impl App {
-    /// The Quick page and an empty Patchbay select no module, so their menu opens on the
-    /// zone's first one, or on the zone itself.
-    fn quick_page_module(&self) -> Option<RadialTarget> {
-        let rack_id = self.detail_voice_rack_id()?;
-        let on_channel_row = self
-            .focused_control()
-            .is_some_and(|control| control.channel_object().is_some());
-        if on_channel_row || !matches!(self.focused_rack_item()?.object(), EntityRef::Rack(_)) {
-            return None;
+    fn focused_rack_menu(&self) -> RadialTarget {
+        match self.focused_rack_item() {
+            Some(item) if self.mixer_canvas_focused() => RadialTarget::of_rack_item(item),
+            Some(item) => RadialTarget::in_sound_rack(self.project(), item),
+            None => RadialTarget::DeckGeneric {
+                deck: DeckKind::Rack,
+            },
         }
-        let zone = self.active_rack_zone(rack_id)?;
-        Some(match zone.modules.first() {
-            Some(module) => RadialTarget::RackModule {
-                rack_id,
-                zone_id: zone.id,
-                module_id: module.id,
-            },
-            None => RadialTarget::RackZone {
-                rack_id,
-                zone_id: zone.id,
-            },
-        })
     }
 
     /// Resolve the authoritative [`RadialTarget`] for `Q` (Target/Context Pie):
@@ -333,12 +403,7 @@ impl App {
             | NormalScope::DetailRackBus
             | NormalScope::DetailRackPanel
             | NormalScope::DetailRackPatchbay
-            | NormalScope::DetailRackZones => self
-                .quick_page_module()
-                .or_else(|| self.focused_rack_item().map(RadialTarget::of_rack_item))
-                .unwrap_or(RadialTarget::DeckGeneric {
-                    deck: DeckKind::Rack,
-                }),
+            | NormalScope::DetailRackZones => self.focused_rack_menu(),
             NormalScope::Orbit => {
                 if let Some(pid) = self.selected_placement() {
                     if let Some(block) = self.block(pid) {
@@ -636,6 +701,7 @@ impl App {
                 zone_id,
                 cable_id,
             } => self.build_rack_cable_ring(rack_id, zone_id, cable_id),
+            RadialTarget::VoiceRack { rack_id } => self.build_voice_rack_ring(rack_id),
             RadialTarget::RackZone { rack_id, zone_id } => {
                 self.build_rack_zone_ring(rack_id, zone_id)
             }
@@ -2269,7 +2335,7 @@ impl App {
             add_module_petals(rack_id, zone_id),
         ));
 
-        let patch_actions = vec![
+        let mut patch_actions = vec![
             RadialPetal::action(
                 'q',
                 if is_pinned {
@@ -2296,27 +2362,6 @@ impl App {
                 None,
                 false,
             ),
-            RadialPetal::action(
-                'e',
-                "Preset Browser",
-                RadialCommand::OpenPresetBrowser { rack_id },
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                'w',
-                "Sample Browser",
-                RadialCommand::BrowseSamples,
-                Some("WAV".into()),
-                false,
-            ),
-            RadialPetal::action(
-                'v',
-                "Open Sample Deck",
-                RadialCommand::RackOpenWaveform { rack_id },
-                Some("WAVE".into()),
-                false,
-            ),
             RadialPetal::action('d', "Mod Links", RadialCommand::ShowModLinks, None, false),
             RadialPetal::action(
                 'g',
@@ -2325,14 +2370,9 @@ impl App {
                 None,
                 false,
             ),
-            RadialPetal::action(
-                'a',
-                "Audition",
-                RadialCommand::AuditionRack { rack_id },
-                None,
-                false,
-            ),
+            audition_rack_petal(rack_id),
         ];
+        patch_actions.splice(2..2, browse_sound_petals(rack_id));
         petals.push(RadialPetal::subring(
             'f',
             "Patch & Routing",
@@ -2423,6 +2463,97 @@ impl App {
         RadialRing::new("PATCH CABLE", Some(detail), petals)
     }
 
+    /// The whole of a voice rack, in the shape its zone and module menus share: `A` adds a part
+    /// and `F` holds the patch.
+    fn build_voice_rack_ring(&self, rack_id: Id) -> RadialRing {
+        let owner = RackRef::Rack(rack_id);
+        let object = EntityRef::Rack(owner);
+        let rack_name = self.rack_name(owner).to_string();
+        let flags = self.doc().flags();
+        let out = |tag, label: &str, param| {
+            let address = ParamRef::Out { rack: owner, param };
+            RadialPetal::sculpt(Some(tag), label, address, Some(label.into()), false)
+        };
+        let state = |on, label: &str| Some(if on { label } else { "OFF" }.into());
+
+        let mut patch_actions = vec![RadialPetal::action(
+            'r',
+            "Rename Rack",
+            RadialCommand::Object(ObjectVerb::Rename.on(object)),
+            None,
+            false,
+        )];
+        patch_actions.extend(browse_sound_petals(rack_id));
+        patch_actions.extend([
+            RadialPetal::action('d', "Mod Links", RadialCommand::ShowModLinks, None, false),
+            RadialPetal::action(
+                'g',
+                "Route Output",
+                RadialCommand::RouteRack { rack_id },
+                None,
+                false,
+            ),
+            audition_rack_petal(rack_id),
+            RadialPetal::subring(
+                'f',
+                "Add Chain FX",
+                format!("ADD FX · {rack_name}"),
+                add_effect_petals(owner),
+            ),
+        ]);
+
+        let mut petals = vec![
+            out('1', "Fader", OutParam::Gain),
+            out('2', "Pan", OutParam::Pan),
+            RadialPetal::action(
+                'w',
+                "Toggle Mute",
+                RadialCommand::Object(ObjectVerb::Switch.on(object)),
+                state(flags.rack_muted(owner), "MUTED"),
+                false,
+            ),
+            RadialPetal::action(
+                's',
+                "Toggle Solo",
+                RadialCommand::Object(ObjectVerb::Solo.on(object)),
+                state(flags.rack_solo(owner), "SOLO"),
+                false,
+            ),
+        ];
+        if let Some(zone) = self.active_rack_zone(rack_id) {
+            petals.push(RadialPetal::subring(
+                't',
+                "Rack Tone",
+                format!("TONE · {rack_name}"),
+                rack_tone_petals(rack_id, zone.id),
+            ));
+            petals.push(RadialPetal::subring(
+                'a',
+                "Add Module",
+                format!("ADD MODULE · {}", zone.name),
+                add_module_petals(rack_id, zone.id),
+            ));
+        }
+        petals.push(RadialPetal::subring(
+            'f',
+            "Patch & Routing",
+            format!("RACK · {rack_name}"),
+            patch_actions,
+        ));
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Rack",
+            RadialCommand::Object(ObjectVerb::Delete.on(object)),
+            None,
+            true,
+        ));
+        RadialRing::new(
+            format!("RACK · {rack_name}"),
+            Some("Voice Rack".into()),
+            petals,
+        )
+    }
+
     fn build_rack_zone_ring(&self, rack_id: Id, zone_id: u16) -> RadialRing {
         let rack = self.rack(rack_id);
         let patch = rack.and_then(|r| r.voice_patch());
@@ -2433,41 +2564,7 @@ impl App {
 
         let zone_muted = zone.is_some_and(|z| z.muted);
         let zone_solo = zone.is_some_and(|z| z.solo);
-        let rack_tone = vec![
-            RadialPetal::sculpt(
-                Some('1'),
-                "Rack Cutoff",
-                ParamRef::Rack {
-                    rack: rack_id,
-                    param: RackParam::Cutoff,
-                },
-                Some("Rack Cutoff".into()),
-                false,
-            ),
-            RadialPetal::sculpt(
-                Some('2'),
-                "Rack Resonance",
-                ParamRef::Rack {
-                    rack: rack_id,
-                    param: RackParam::Resonance,
-                },
-                Some("Rack Reso".into()),
-                false,
-            ),
-            RadialPetal::sculpt(
-                Some('3'),
-                "Glide",
-                ParamRef::Zone {
-                    rack: rack_id,
-                    zone: zone_id,
-                    param: ZoneParam::Glide,
-                },
-                Some("Glide".into()),
-                false,
-            ),
-        ];
-
-        let sample_actions = vec![
+        let mut sample_actions = vec![
             RadialPetal::action(
                 'r',
                 "Rename Zone",
@@ -2476,27 +2573,6 @@ impl App {
                     zone: zone_id,
                 })),
                 None,
-                false,
-            ),
-            RadialPetal::action(
-                'e',
-                "Preset Browser",
-                RadialCommand::OpenPresetBrowser { rack_id },
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                'w',
-                "Sample Browser",
-                RadialCommand::BrowseSamples,
-                Some("WAV".into()),
-                false,
-            ),
-            RadialPetal::action(
-                'v',
-                "Open Sample Deck",
-                RadialCommand::RackOpenWaveform { rack_id },
-                Some("WAVE".into()),
                 false,
             ),
             RadialPetal::action('d', "Mod Links", RadialCommand::ShowModLinks, None, false),
@@ -2517,6 +2593,7 @@ impl App {
                 true,
             ),
         ];
+        sample_actions.splice(1..1, browse_sound_petals(rack_id));
 
         let mut petals = vec![
             RadialPetal::sculpt(
@@ -2569,7 +2646,12 @@ impl App {
                 Some(if zone_solo { "SOLO" } else { "S" }.into()),
                 false,
             ),
-            RadialPetal::subring('t', "Rack Tone", format!("TONE · {rack_name}"), rack_tone),
+            RadialPetal::subring(
+                't',
+                "Rack Tone",
+                format!("TONE · {rack_name}"),
+                rack_tone_petals(rack_id, zone_id),
+            ),
             RadialPetal::action(
                 'a',
                 "Add Zone",

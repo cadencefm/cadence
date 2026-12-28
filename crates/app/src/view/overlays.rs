@@ -1132,22 +1132,23 @@ impl App {
                     .map_or(0, |patch| self.active_zone_index(*rack_id, patch));
                 Some(FocusedEntityAnchor::RackZonePill(z_idx))
             }
+            RadialTarget::VoiceRack { .. } => Some(FocusedEntityAnchor::RackModulePill(0)),
             RadialTarget::Effect { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
                     rack: self.selected_rack(),
                     slot: self.mixer_ui().slot(),
                 }),
-                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
-                    self.workspace().control_cursor(),
-                )),
+                NormalScope::DetailRackBus | NormalScope::DetailRackPanel => Some(
+                    FocusedEntityAnchor::RackControlRow(self.workspace().control_cursor()),
+                ),
                 _ => Some(FocusedEntityAnchor::EffectControlRow(
                     self.workspace().control_cursor(),
                 )),
             },
             RadialTarget::MixerRack { rack } => match scope {
-                NormalScope::DetailRackBus => Some(FocusedEntityAnchor::RackControlRow(
-                    self.workspace().control_cursor(),
-                )),
+                NormalScope::DetailRackBus | NormalScope::DetailRackPanel => Some(
+                    FocusedEntityAnchor::RackControlRow(self.workspace().control_cursor()),
+                ),
                 _ => Some(FocusedEntityAnchor::MixerSlot {
                     rack: *rack,
                     slot: self.mixer_ui().slot(),
