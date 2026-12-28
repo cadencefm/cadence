@@ -501,6 +501,10 @@ impl App {
             StageCommand::QuantizeNotes { step, mode } => {
                 self.quantize_pattern_notes(node_id, step, mode)
             }
+            StageCommand::Select => {
+                self.select_node(node_id)?;
+                Ok(Outcome::default())
+            }
             StageCommand::Open => {
                 self.select_node(node_id)?;
                 self.show_workspace(Workspace::Pattern);
@@ -809,10 +813,6 @@ impl App {
             }
 
             // ── Mixer Rack ──
-            RadialCommand::OpenChainStage { node_id } => {
-                self.select_node(node_id)?;
-                Ok(Outcome::default())
-            }
             RadialCommand::WrapChainStage { site } => self.begin_wrap(site),
             RadialCommand::UnwrapChainStage { site, node_id } => self.apply_unwrap(site, node_id),
             RadialCommand::AddBusRack => self.begin_workflow(WorkflowKind::BusRack),

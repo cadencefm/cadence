@@ -66,7 +66,7 @@ impl App {
                 };
                 let visible = viewport
                     .visible_bars(self.project().bars.get(), self.arrange_max_visible_bars());
-                let page = self.score_page(viewport, self.session().transport().step, visible);
+                let page = self.score_page(viewport, self.session().transport().step(), visible);
                 self.suspend_follow();
                 let owners = self.owners();
                 owners
@@ -92,7 +92,7 @@ impl App {
                     Self::pattern_window(len, meter.steps_per_bar(), state.pattern_zoom());
                 let max_start = len.saturating_sub(vis);
                 let pre_follow_start = if self.follow_mode() == FollowMode::Active {
-                    let observed = self.session().transport().step;
+                    let observed = self.session().transport().step();
                     self.playback_request_of(node, scope, observed)
                         .and_then(|req| {
                             self.session()

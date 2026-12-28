@@ -127,7 +127,7 @@ impl App {
     /// Commit the Arrange horizontal scrolloff anchor from current cursor/follow state (`&mut self`).
     pub(crate) fn sync_arrange_viewport(&mut self) {
         let visible_bars = self.arrange_visible_bars();
-        let page = self.arrange_view_page(self.session().transport().step, visible_bars);
+        let page = self.arrange_view_page(self.session().transport().step(), visible_bars);
         self.workspace_mut().align_score_page(page.start);
     }
 
@@ -149,7 +149,7 @@ impl App {
         match deck {
             crate::layout::DeckKind::Arrange => {
                 if let PlaybackClock::Song { step } =
-                    self.playback_clock(self.session().transport().step)
+                    self.playback_clock(self.session().transport().step())
                 {
                     let horizon = self.doc().project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
@@ -167,7 +167,7 @@ impl App {
             }
             crate::layout::DeckKind::Pattern => {
                 if let Some(step) = self
-                    .pattern_view_page(self.session().transport().step)
+                    .pattern_view_page(self.session().transport().step())
                     .and_then(|page| page.anchor)
                 {
                     self.set_cursor(step);

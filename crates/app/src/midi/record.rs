@@ -320,7 +320,7 @@ impl App {
         let chord = self.midi().recorded_step().filter(|step| {
             playing
                 && step.document == self.doc().identity()
-                && step.pass == self.session().pass()
+                && step.pass == self.session().transport().pass()
                 && step.transport == self.transport_step()
                 && step.song == song_step
                 && self.node(step.node).is_some()
@@ -403,7 +403,7 @@ impl App {
         let recorded_step = playing.then(|| MidiRecordingStep {
             document: self.doc().identity(),
             node: copy.unwrap_or(node_id),
-            pass: self.session().pass(),
+            pass: self.session().transport().pass(),
             transport,
             song: song_step,
         });

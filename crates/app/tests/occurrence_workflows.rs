@@ -1030,6 +1030,48 @@ fn a_new_take_or_an_undo_starts_a_new_chord() {
     assert_eq!(app.node(1), Some(&first));
 }
 
+/// `A` starts and stops playback too. A key belongs to the phrase that is open when it is played,
+/// not to one auditioned earlier.
+#[test]
+fn a_key_played_over_an_audition_goes_into_the_open_phrase() {
+    use cadence_app::Action;
+    for first_with_audition in [false, true] {
+        let mut app = two_visit_app();
+        app.apply(Action::SelectNode { node: 1 }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.toggle_midi_record();
+        let toggle = |app: &mut App, audition: bool| {
+            app.press_keys([if audition { "a" } else { "Space" }])
+                .unwrap();
+        };
+        toggle(&mut app, first_with_audition);
+        assert!(app.playing(), "{}", app.status());
+        play_key(&mut app, 60);
+        toggle(&mut app, first_with_audition);
+        assert!(!app.playing());
+        let first = app.node(1).unwrap().clone();
+        app.apply(Action::CreateNode {
+            name: Some("Answer".into()),
+            body: NodeBody::Notes {
+                length_steps: 4,
+                events: Vec::new(),
+            },
+        })
+        .unwrap();
+        let answer = app.selected_node().unwrap();
+        app.apply(Action::Audition {
+            node: answer,
+            length: None,
+        })
+        .unwrap();
+        assert!(app.playing(), "{}", app.status());
+        play_key(&mut app, 72);
+        play_key(&mut app, 76);
+        assert_eq!(chord_sizes(&app, answer), [2], "{}", app.status());
+        assert_eq!(app.node(1), Some(&first));
+    }
+}
+
 /// Recording can also start from another lens, where the edit may move the selection.
 #[test]
 fn a_key_recorded_with_the_score_focused_says_where_it_went() {

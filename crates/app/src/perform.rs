@@ -1234,7 +1234,7 @@ impl App {
         let live = &self.session().performance();
         LiveStateSnapshot {
             playing: self.session().performance().playing,
-            step: self.session().transport().step,
+            step: self.session().transport().step(),
             next_step: self.session().performance().next_step,
             sequence: live.sequence,
             active: live.active().to_vec(),

@@ -42,10 +42,12 @@ impl Removal {
                 format!("effect '{}' on {rack}", effect.name)
             }
             Self::Node(id) => {
-                project.node(id).context("Node missing")?;
-                match original_of(project, id) {
-                    Some(original) => format!("this copy of '{}'", project.node_name(original)),
-                    None => format!("node '{}'", project.node_name(id)),
+                let node = project.node(id).context("Node missing")?;
+                match originals(project, id).first() {
+                    Some(&original) if !node.is_named() => {
+                        format!("this copy of '{}'", project.node_name(original))
+                    }
+                    _ => format!("node '{}'", node.display_name()),
                 }
             }
             Self::Lane(id) => format!("lane '{}'", project.lane(id).context("Lane missing")?.name),
@@ -116,8 +118,13 @@ impl Removal {
     pub(crate) fn question(self, project: &Project) -> Result<String> {
         let mut question = format!("Delete {}?", self.subject(project)?);
         if let Self::Node(id) = self {
-            if original_of(project, id).is_some() {
-                question.push_str(" The original plays here again.");
+            match originals(project, id).len() {
+                0 => {}
+                1 => question.push_str(" What it replaced plays again."),
+                places => {
+                    let more = format!(" What it replaced plays again in {places} places.");
+                    question.push_str(&more);
+                }
             }
         }
         if let Some(losses) = self.losses(project)? {
@@ -221,12 +228,11 @@ fn copies(project: &Project) -> impl Iterator<Item = (MaterialEditScope, Id, Id)
     sections.chain(visits)
 }
 
-/// The phrase that plays again once `id` is deleted, when `id` is a section's or visit's copy.
-fn original_of(project: &Project, id: Id) -> Option<Id> {
+/// What each section or visit plays again once `id` is deleted, where `id` is its own copy.
+fn originals(project: &Project, id: Id) -> Vec<Id> {
     let gone = made_from(project, id);
-    copies(project)
-        .find(|&(_, of, copy)| copy == id && !gone.contains(&of))
-        .map(|(_, of, _)| of)
+    let replaced = copies(project).filter(|&(_, of, copy)| copy == id && !gone.contains(&of));
+    replaced.map(|(_, of, _)| of).collect()
 }
 
 /// `root` and everything derived from it, sources first.
@@ -364,8 +370,8 @@ impl App {
             }
             Removal::Node(id) => {
                 if node.is_some_and(|node| project.node(node).is_none()) {
-                    match original_of(before, id) {
-                        Some(original) => workspace.focus_material_replacement(original),
+                    match originals(before, id).first() {
+                        Some(&original) => workspace.focus_material_replacement(original),
                         None => workspace.select_node(project.nodes.first().map(|node| node.id)),
                     }
                 }

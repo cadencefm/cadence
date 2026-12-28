@@ -117,7 +117,6 @@ impl AuditionController {
 pub(crate) struct LiveSession {
     perf: Performance,
     transport: Transport,
-    pass: u64,
     follow: FollowState,
     takes: TakeSession,
     audio_score: ScoreWindow,
@@ -140,7 +139,6 @@ impl LiveSession {
         Self {
             perf,
             transport: Transport::default(),
-            pass: 0,
             follow: FollowState::default(),
             takes: TakeSession::new(take_armed),
             audio_score,
@@ -178,7 +176,9 @@ impl LiveSession {
         self.from_here = false;
         self.last_export = None;
         self.takes.growing_keeps.clear();
-        self.transport = Transport::default();
+        self.transport.restart(0);
+        self.transport.loop_region = None;
+        self.transport.parked = None;
     }
 
     #[inline]
