@@ -446,25 +446,6 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn request_delete_section(&mut self, id: Id) -> Result<Outcome> {
-        let msg = self.song_form().delete_question(id)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteSection(id));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn delete_section_confirmed(&mut self, id: Id) -> Result<Outcome> {
-        let name = self
-            .project()
-            .section(id)
-            .context("Section missing")?
-            .name
-            .clone();
-        let out = self.commit_edit(Edit::RemoveSection { id })?;
-        self.set_status(format!("Deleted section '{name}'"));
-        Ok(out)
-    }
-
     /// The section's block under the Arrange cursor, with the instance it is seen in.
     pub(crate) fn section_block_at_cursor(&self) -> Option<(Block, InstanceAt)> {
         let block = self.block(self.selected_placement()?)?;

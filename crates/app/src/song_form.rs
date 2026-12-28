@@ -2,7 +2,6 @@
 //!
 //! Every answer comes from the project alone. The cursor, the playhead and the current
 //! selection belong to the caller, which passes in the step or block it means.
-use anyhow::{Context, Result};
 use cadence_core::material::{
     Block, BlockKind, Home, Id, InstanceAt, Project, Section, SectionInstance,
 };
@@ -146,20 +145,18 @@ impl<'a> SongForm<'a> {
         })
     }
 
-    /// The question to ask before deleting section `id`.
-    pub(crate) fn delete_question(&self, id: Id) -> Result<String> {
-        let section = self.project.section(id).context("Section missing")?;
+    /// Where section `id` is in the song: its bars, or how often it is placed.
+    pub(crate) fn whereabouts(&self, id: Id) -> String {
         let placed: Vec<PlacedSection> = self
             .placed()
             .into_iter()
             .filter(|placed| placed.section == id)
             .collect();
-        let range = match placed.as_slice() {
-            [] => "not placed".to_string(),
+        match placed.as_slice() {
+            [] => "not placed".into(),
             [only] => only.bars_label(&self.project.bar_map()),
             several => format!("placed {} times", several.len()),
-        };
-        Ok(format!("Delete section '{}' ({range})?", section.name))
+        }
     }
 
     /// Who a change to the block written to `home` reaches, said when the block is opened.
@@ -276,16 +273,12 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_section_says_how_much_of_the_song_uses_it() {
+    fn a_section_is_placed_by_its_bars_or_by_how_often_it_plays() {
         let mut project = project();
-        let ask = |project: &Project, id| SongForm::new(project).delete_question(id).unwrap();
-        assert_eq!(
-            ask(&project, VERSE),
-            "Delete section 'Verse' (placed 2 times)?"
-        );
-        assert_eq!(ask(&project, BREAK), "Delete section 'Break' (bars 3–4)?");
+        let place = |project: &Project, id| SongForm::new(project).whereabouts(id);
+        assert_eq!(place(&project, VERSE), "placed 2 times");
+        assert_eq!(place(&project, BREAK), "bars 3–4");
         project.instances.clear();
-        assert_eq!(ask(&project, BREAK), "Delete section 'Break' (not placed)?");
-        assert!(SongForm::new(&project).delete_question(999).is_err());
+        assert_eq!(place(&project, BREAK), "not placed");
     }
 }

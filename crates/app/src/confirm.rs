@@ -1,6 +1,7 @@
 //! Confirmation choices shared by keyboard, pointer, and the visible prompt.
 pub(crate) mod project;
 use crate::commands::ConfirmVerb;
+use crate::removal::Removal;
 use crate::*;
 use project::ProjectRequest;
 
@@ -9,11 +10,7 @@ pub(crate) enum ConfirmAction {
     Quit,
     Project(ProjectRequest),
     LoadTake { path: PathBuf, generation: u64 },
-    DeleteRack(Id),
-    DeleteEffect(Id),
-    DeleteNode(Id),
-    DeleteLane(Id),
-    DeleteSection(Id),
+    Delete { removal: Removal, question: String },
     DiscardTake { generation: u64 },
     ClearMidiMappings,
     SwitchMidiProfile(String),
@@ -153,37 +150,9 @@ impl App {
             ConfirmAction::LoadTake { .. } => {
                 plain("Load Take", "LOAD TAKE", "Load the selected take?".into())
             }
-            ConfirmAction::DeleteRack(id) => plain(
-                "Delete",
-                "DELETE RACK",
-                self.rack_delete_summary(*id)
-                    .unwrap_or_else(|_| "Rack missing".into()),
-            ),
-            ConfirmAction::DeleteEffect(id) => plain(
-                "Delete",
-                "DELETE EFFECT",
-                self.effect_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete effect?".into()),
-            ),
-            ConfirmAction::DeleteNode(id) => plain(
-                "Delete",
-                "DELETE NODE",
-                self.node_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete node?".into()),
-            ),
-            ConfirmAction::DeleteLane(id) => plain(
-                "Delete",
-                "DELETE LANE",
-                self.lane_delete_summary(*id)
-                    .unwrap_or_else(|_| "Delete lane?".into()),
-            ),
-            ConfirmAction::DeleteSection(id) => plain(
-                "Delete",
-                "DELETE SECTION",
-                self.song_form()
-                    .delete_question(*id)
-                    .unwrap_or_else(|_| "Delete section?".into()),
-            ),
+            ConfirmAction::Delete { removal, question } => {
+                plain("Delete", removal.title(), question.clone())
+            }
             ConfirmAction::DiscardTake { .. } => plain(
                 "Discard Take",
                 "DISCARD TAKE",
@@ -277,11 +246,7 @@ impl App {
                 self.overlays_mut().take_file_hub();
                 Ok(out)
             }
-            ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
-            ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
-            ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
-            ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
-            ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
+            ConfirmAction::Delete { removal, .. } => self.remove(removal),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
