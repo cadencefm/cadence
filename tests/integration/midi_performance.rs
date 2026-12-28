@@ -1,10 +1,12 @@
 //! `cadence-midi-log` recording through the system's own MIDI ports.
+use cadence::midi_script::Step;
 use cadence_engine::midi::{MidiMessage, VirtualController};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KEY: MidiMessage = MidiMessage::NoteOn {
     channel: 0,
@@ -16,39 +18,82 @@ const RELEASE: MidiMessage = MidiMessage::NoteOff {
     note: 60,
 };
 
+/// Connecting reads the name of every port, which fails if one closes meanwhile.
+fn take_turns() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Other tests and programs share the system's port names.
+fn unique(name: &str) -> String {
+    format!("cadence-test {name} {}", std::process::id())
+}
+
 fn controller(name: &str) -> (String, VirtualController) {
-    let name = format!("cadence-test {name} {}", std::process::id());
+    let name = unique(name);
     let controller = VirtualController::open(&name, |_| {}).unwrap();
     (name, controller)
 }
 
-/// Returns once the recorder is listening.
-fn record(port: &str, file: &Path) -> Child {
-    let mut recorder = Command::new(env!("CARGO_BIN_EXE_cadence-midi-log"))
-        .arg(file)
-        .args(["--midi-in", port])
+/// Starts `command` and returns once its first line, which begins with `ready`, is out.
+fn start(command: &mut Command, ready: &str) -> Child {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut line = String::new();
-    let mut output = BufReader::new(recorder.stdout.as_mut().unwrap());
+    let mut output = BufReader::new(child.stdout.as_mut().unwrap());
     output.read_line(&mut line).unwrap();
-    assert!(line.starts_with("RECORDING"), "{line}");
-    recorder
+    assert!(line.starts_with(ready), "{line}");
+    child
+}
+
+/// Returns once the recorder is listening.
+fn record(port: &str, file: &Path) -> Child {
+    let mut recorder = Command::new(env!("CARGO_BIN_EXE_cadence-midi-log"));
+    start(recorder.arg(file).args(["--midi-in", port]), "RECORDING")
+}
+
+fn press_enter(mut recorder: Child) -> Output {
+    recorder.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    recorder.wait_with_output().unwrap()
+}
+
+/// Waits for a recording to end without anyone stopping it.
+fn ends_by_itself(mut recorder: Child) -> Output {
+    // Waiting for a child closes its input, which would stop the recording.
+    let _enter = recorder.stdin.take();
+    recorder.wait_with_output().unwrap()
+}
+
+fn text(output: &[u8]) -> &str {
+    std::str::from_utf8(output).unwrap()
+}
+
+/// What a recording holds, and when.
+fn saved(file: &Path) -> Vec<(Duration, MidiMessage)> {
+    let text = std::fs::read_to_string(file).unwrap();
+    text.lines()
+        .map(|line| match line.parse().unwrap() {
+            Step::Send {
+                at: Some(at),
+                message,
+            } => (at, message),
+            other => panic!("{other:?}"),
+        })
+        .collect()
 }
 
 #[test]
 fn a_recording_outlasts_other_ports_and_is_saved_when_its_own_closes() {
+    let _turn = take_turns();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("idea.txt");
     let (name, mut keys) = controller("recorded");
     let (_, unrelated) = controller("unrelated");
     let mut recorder = record(&name, &file);
-    // Waiting for a child closes its input, which would stop the recording by itself.
-    let _enter = recorder.stdin.take();
 
     keys.send(KEY).unwrap();
     drop(unrelated);
@@ -58,25 +103,63 @@ fn a_recording_outlasts_other_ports_and_is_saved_when_its_own_closes() {
     keys.send(RELEASE).unwrap();
     drop(keys);
 
-    assert!(!recorder.wait().unwrap().success());
-    let (mut summary, mut problem) = (String::new(), String::new());
-    recorder
-        .stdout
-        .unwrap()
-        .read_to_string(&mut summary)
-        .unwrap();
-    recorder
-        .stderr
-        .unwrap()
-        .read_to_string(&mut problem)
-        .unwrap();
+    let output = ends_by_itself(recorder);
+    assert!(!output.status.success());
+    let (summary, problem) = (text(&output.stdout), text(&output.stderr));
     assert!(summary.starts_with("SAVED"), "{summary}");
     assert!(summary.trim_end().ends_with("messages: 2"), "{summary}");
     assert!(problem.contains("disconnected"), "{problem}");
-    let saved = std::fs::read_to_string(&file).unwrap();
-    let commands: Vec<_> = saved
-        .lines()
-        .filter_map(|line| line.splitn(3, ' ').nth(2))
-        .collect();
-    assert_eq!(commands, ["on 1 60 96", "off 1 60"]);
+    let commands: Vec<_> = saved(&file).into_iter().map(|(_, sent)| sent).collect();
+    assert_eq!(commands, [KEY, RELEASE]);
+}
+
+const HOLD: Duration = Duration::from_millis(800);
+
+/// Checks that the one key in `file` stayed down. A busy system may deliver it late, which
+/// shortens the time it appears to be held.
+fn assert_held(file: &Path, pressed: Instant) {
+    let saved = saved(file);
+    let &[(down, KEY), (up, RELEASE)] = saved.as_slice() else {
+        panic!("{saved:?}");
+    };
+    let held = up - down;
+    assert!((HOLD / 2..=pressed.elapsed()).contains(&held), "{held:?}");
+}
+
+#[test]
+fn a_key_held_until_the_recording_stops_keeps_its_length() {
+    let _turn = take_turns();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("idea.txt");
+    let (name, mut keys) = controller("held");
+    let recorder = record(&name, &file);
+    let pressed = Instant::now();
+    keys.send(KEY).unwrap();
+    sleep(HOLD);
+    let output = press_enter(recorder);
+    assert!(output.status.success(), "{output:?}");
+    assert_held(&file, pressed);
+}
+
+#[test]
+fn a_key_held_when_the_controller_is_unplugged_keeps_its_length() {
+    let _turn = take_turns();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("idea.txt");
+    let name = unique("unplugged");
+    // A controller in a process of its own can go away without releasing its keys.
+    let mut controller = start(
+        Command::new(env!("CARGO_BIN_EXE_cadence-midi")).args(["--name", &name]),
+        "READY",
+    );
+    let recorder = record(&name, &file);
+    let pressed = Instant::now();
+    let keys = controller.stdin.as_mut().unwrap();
+    keys.write_all(b"on 1 60 96\n").unwrap();
+    sleep(HOLD);
+    controller.kill().unwrap();
+    controller.wait().unwrap();
+    let output = ends_by_itself(recorder);
+    assert!(text(&output.stderr).contains("disconnected"), "{output:?}");
+    assert_held(&file, pressed);
 }

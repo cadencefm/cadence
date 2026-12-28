@@ -316,10 +316,17 @@ impl Performance {
 pub struct Log<W> {
     out: W,
     start: Option<DriverTime>,
-    length: Duration,
     held: HeldKeys,
-    messages: usize,
-    lost: u64,
+    recording: Recording,
+}
+
+/// What a finished [`Log`] wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recording {
+    pub length: Duration,
+    pub messages: usize,
+    /// Messages the performance is missing.
+    pub lost: u64,
 }
 
 impl<W: Write> Log<W> {
@@ -327,10 +334,8 @@ impl<W: Write> Log<W> {
         Self {
             out,
             start: None,
-            length: Duration::ZERO,
             held: HeldKeys::default(),
-            messages: 0,
-            lost: 0,
+            recording: Recording::default(),
         }
     }
 
@@ -351,10 +356,23 @@ impl<W: Write> Log<W> {
         self.out.flush()
     }
 
+    /// Ends the performance and closes its writer. A key that is still down lasts until
+    /// now, which is `since_last` after the latest message. With no key down, the
+    /// performance ends at that message.
+    pub fn finish(mut self, since_last: Duration) -> io::Result<Recording> {
+        if !self.held.is_empty() {
+            self.recording.length += since_last;
+            self.release_held()?;
+        }
+        self.out.flush()?;
+        Ok(self.recording)
+    }
+
     /// Positions never go back. A message without one happened at the last known moment.
     fn message(&mut self, at: Option<Duration>, message: MidiMessage) -> io::Result<()> {
-        self.length = self.length.max(at.unwrap_or_default());
-        self.messages += 1;
+        let recording = &mut self.recording;
+        recording.length = recording.length.max(at.unwrap_or_default());
+        recording.messages += 1;
         self.held.observe(message);
         self.write(message)
     }
@@ -362,8 +380,12 @@ impl<W: Write> Log<W> {
     /// The release of any key that is down may be among the missing messages. Cadence lets
     /// go of those keys when it hears the gap, so the performance does the same.
     fn gap(&mut self, count: NonZeroU64) -> io::Result<()> {
-        self.lost += count.get();
+        self.recording.lost += count.get();
         writeln!(self.out, "# Messages lost here: {count}")?;
+        self.release_held()
+    }
+
+    fn release_held(&mut self) -> io::Result<()> {
         for release in self.held.release() {
             self.write(release)?;
         }
@@ -371,21 +393,8 @@ impl<W: Write> Log<W> {
     }
 
     fn write(&mut self, message: MidiMessage) -> io::Result<()> {
-        let at = Some(self.length);
+        let at = Some(self.recording.length);
         writeln!(self.out, "{}", Step::Send { at, message })
-    }
-
-    pub fn messages(&self) -> usize {
-        self.messages
-    }
-
-    pub fn length(&self) -> Duration {
-        self.length
-    }
-
-    /// Messages the performance is missing.
-    pub fn lost(&self) -> u64 {
-        self.lost
     }
 }
 
@@ -595,8 +604,13 @@ mod tests {
         for (index, message) in messages.into_iter().enumerate() {
             log.message(Some(time(index)), message).unwrap();
         }
-        assert_eq!((log.messages(), log.lost()), (messages.len(), 0));
-        assert_eq!(log.length(), time(messages.len() - 1));
+        let recording = log.finish(Duration::from_secs(3)).unwrap();
+        let expected = Recording {
+            length: time(messages.len() - 1),
+            messages: messages.len(),
+            lost: 0,
+        };
+        assert_eq!(recording, expected);
 
         let text = String::from_utf8(text).unwrap();
         let steps = (0..)
@@ -619,7 +633,13 @@ mod tests {
         log.message(ms(20), release(60)).unwrap();
         log.gap(NonZeroU64::new(3).unwrap()).unwrap();
         log.message(ms(50), press(67)).unwrap();
-        assert_eq!((log.messages(), log.lost()), (4, 3));
+        let recording = log.finish(Duration::from_millis(5)).unwrap();
+        let expected = Recording {
+            length: Duration::from_millis(55),
+            messages: 4,
+            lost: 3,
+        };
+        assert_eq!(recording, expected);
 
         let text = String::from_utf8(text).unwrap();
         assert_eq!(text.lines().nth(3), Some("# Messages lost here: 3"));
@@ -629,8 +649,42 @@ mod tests {
             send(20, release(60)),
             send(20, release(64)),
             send(50, press(67)),
+            send(55, release(67)),
         ];
         assert_eq!(text.parse::<Performance>().unwrap(), Performance { steps });
+    }
+
+    #[test]
+    fn a_closing_chord_lasts_until_the_end_and_silence_after_it_adds_nothing() {
+        let chord = vec![
+            send(0, press(60)),
+            send(5, press(64)),
+            send(10, press(67)),
+            send(20, release(64)),
+        ];
+        let releases = |at| [send(at, release(60)), send(at, release(67))];
+        let held = [chord.clone(), releases(3_020).to_vec()].concat();
+        let let_go = [chord.clone(), releases(30).to_vec()].concat();
+        for (played, saved) in [(&chord, &held), (&let_go, &let_go)] {
+            let mut text = Vec::new();
+            let mut log = Log::new(&mut text);
+            for &step in played {
+                let Step::Send { at, message } = step else {
+                    panic!("{step:?}");
+                };
+                log.message(at, message).unwrap();
+            }
+            let recording = log.finish(Duration::from_secs(3)).unwrap();
+            assert_eq!(recording.messages, played.len());
+
+            let text = String::from_utf8(text).unwrap();
+            let steps = text.parse::<Performance>().unwrap().steps;
+            assert_eq!(&steps, saved);
+            let Some(&Step::Send { at, .. }) = steps.last() else {
+                panic!("{steps:?}");
+            };
+            assert_eq!(at, Some(recording.length));
+        }
     }
 
     #[test]

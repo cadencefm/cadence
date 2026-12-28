@@ -1,7 +1,7 @@
 //! Save what a MIDI controller plays as commands that `cadence-midi` can replay.
 use anyhow::{ensure, Context, Result};
 use cadence::midi_script::Log;
-use cadence_engine::midi;
+use cadence_engine::midi::{self, ReceivedMidi};
 use clap::Parser;
 use std::fs::File;
 use std::io::{self, Write};
@@ -58,23 +58,31 @@ fn main() -> Result<()> {
         let _ = stop.send(());
     });
     let mut checked = Instant::now();
+    let mut heard = checked;
+    let mut record = |received: Vec<ReceivedMidi>| {
+        if !received.is_empty() {
+            heard = Instant::now();
+        }
+        log.record(received).with_context(writing)
+    };
     let mut connected = true;
     while connected && stopped.recv_timeout(POLL) == Err(RecvTimeoutError::Timeout) {
-        log.record(input.drain()).with_context(writing)?;
+        record(input.drain())?;
         if checked.elapsed() >= PORT_CHECK {
             connected = input.is_connected();
             checked = Instant::now();
         }
     }
     let unsupported = input.unsupported();
-    log.record(input.close_and_drain()).with_context(writing)?;
+    record(input.close_and_drain())?;
+    let recording = log.finish(heard.elapsed()).with_context(writing)?;
 
     writeln!(
         io::stdout(),
         "SAVED {} · {:.1} s · messages: {}",
         args.file.display(),
-        log.length().as_secs_f64(),
-        log.messages()
+        recording.length.as_secs_f64(),
+        recording.messages
     )?;
     if unsupported > 0 {
         writeln!(
@@ -86,10 +94,10 @@ fn main() -> Result<()> {
     if !connected {
         problems.push("The MIDI input was disconnected".to_owned());
     }
-    if log.lost() > 0 {
+    if recording.lost > 0 {
         problems.push(format!(
             "Messages lost: {}. Their places are marked in the file",
-            log.lost()
+            recording.lost
         ));
     }
     ensure!(problems.is_empty(), problems.join(". "));

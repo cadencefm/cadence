@@ -27,6 +27,10 @@ impl HeldKeys {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Lets go of every key and returns the messages that say so.
     pub fn release(&mut self) -> impl Iterator<Item = MidiMessage> {
         let channels = std::mem::take(self).channels;
@@ -64,8 +68,10 @@ mod tests {
         ] {
             held.observe(message);
         }
+        assert!(!held.is_empty());
         let released: Vec<_> = held.release().collect();
         assert_eq!(released, [release(0, 0), release(0, 60), release(15, 127)]);
+        assert!(held.is_empty());
         assert_eq!(held.release().count(), 0);
     }
 }

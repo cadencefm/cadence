@@ -94,7 +94,7 @@ Start with the controller connected and a lane or rack selected, so that you hea
 
 1. Run `cadence --list-midi` and find your controller under **MIDI Input Ports**.
 2. Run `cadence-midi-log first-idea.txt --midi-in Minilab3`, with any part of your controller’s name in place of `Minilab3`. When it prints `RECORDING`, play. Cadence keeps responding as usual.
-3. Press `Enter` in the terminal to finish. It prints `SAVED` with the length and the number of messages.
+3. Press `Enter` in the terminal to finish. A chord you are still holding lasts until then. The recorder prints `SAVED` with the length and the number of messages.
 4. Run `cadence-midi` in the same folder. In **Devices → MIDI**, choose **Cadence Virtual** as the input. Leave MIDI recording off to listen without writing notes.
 5. Type `play first-idea.txt` in the terminal. Listen for the push and pull you played. Select another lane or rack and type it again. Press `Enter` during a replay to stop it and release its keys.
 6. To play the controller again, choose it as the input in **Devices → MIDI**. Then type `quit` in the terminal.
@@ -112,7 +112,7 @@ Open it in a text editor to change a note or a velocity. If the good part starts
 
 The file keeps played time. It does not know the song’s tempo or bar lines.
 
-Other devices can come and go while you record. If the controller itself is unplugged, the recording ends and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file.
+Other devices can come and go while you record. If the controller itself is unplugged, the recording ends within about a second, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file.
 
 ## Set studio defaults
 
