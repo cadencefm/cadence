@@ -125,6 +125,17 @@ impl App {
             .map_or(Some(()), |hov| self.select_pointed(hov))
     }
 
+    /// As [`Self::sync_hovered_selection_for_action`], for a verb on an object. A bar on the
+    /// ruler is a place and not an object, so pointing at one leaves the verb to the selection.
+    pub(crate) fn sync_pointed_object(&mut self) -> Option<()> {
+        let pointed = self.hovered_context().and_then(|at| at.entity);
+        if matches!(pointed, Some(HoveredEntity::ArrangeStep { .. })) {
+            self.focus_hovered_spot_for_action();
+            return Some(());
+        }
+        self.sync_hovered_selection_for_action()
+    }
+
     /// Whether the lens under the pointer has changed since it was drawn.
     pub(crate) fn pointed_is_stale(&self) -> bool {
         matches!(
@@ -271,6 +282,8 @@ impl App {
                     self.set_control_cursor(pos);
                 }
             }
+            // Selecting a modulator opens it over the rest of the rack, which a key should not do.
+            HoveredEntity::RackModulator { .. } => {}
             HoveredEntity::BankSection { index } => {
                 if let Some(id) = self.effective_bank_sections().get(index).copied() {
                     match self.song_form().resolve(id) {
@@ -426,7 +439,9 @@ impl App {
                 None
             }
             NormalVerb::DeleteOrClear => {
-                self.sync_hovered_selection_for_action()?;
+                if self.mixer_point().is_none() {
+                    self.sync_pointed_object()?;
+                }
                 let scope = self.normal_scope();
                 self.execute_delete_or_unlink(scope)
             }
@@ -491,6 +506,8 @@ impl App {
         let lane = match self.addressed_object() {
             Some(EntityRef::Lane(id)) => Some(id),
             Some(EntityRef::Placement(id)) => self.block(id).map(|block| block.lane),
+            // An Orbit always shows one lane, also where that lane has nothing to play.
+            _ if self.normal_scope() == NormalScope::Orbit => self.focus_context().lane,
             _ => None,
         };
         if lane.is_none() {
@@ -541,7 +558,7 @@ impl App {
         if let Some(item) = self.hovered_rack_item() {
             return Some(self.run_verb_on_rack_item(item, ObjectVerb::Switch));
         }
-        self.sync_hovered_selection_for_action()?;
+        self.sync_pointed_object()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if !self.bank_target_is_material() => {
@@ -600,7 +617,7 @@ impl App {
         if let Some(item) = self.hovered_rack_item() {
             return Some(self.run_verb_on_rack_item(item, ObjectVerb::Solo));
         }
-        self.sync_hovered_selection_for_action()?;
+        self.sync_pointed_object()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if !self.bank_target_is_material() => {
@@ -626,7 +643,7 @@ impl App {
 
     fn execute_hover_exact_value(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.hovered_context().and_then(|h| h.param);
-        self.sync_hovered_selection_for_action()?;
+        self.sync_pointed_object()?;
 
         if let Some(address) = hovered_param {
             if let ParamRef::Effect {
@@ -722,7 +739,10 @@ impl App {
     }
 
     fn execute_hover_rename_or_properties(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action()?;
+        if let Some(point) = self.mixer_point() {
+            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Rename));
+        }
+        self.sync_pointed_object()?;
         let object = match self.normal_scope() {
             NormalScope::Mixer
             | NormalScope::DetailRackBus
@@ -771,7 +791,7 @@ impl App {
     }
 
     fn execute_hover_audition(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action()?;
+        self.sync_pointed_object()?;
         if self.is_any_auditioning() {
             return Some(self.stop_audition());
         }
@@ -814,7 +834,7 @@ impl App {
     }
 
     fn execute_hover_duplicate_or_derive(&mut self, derive: bool) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action()?;
+        self.sync_pointed_object()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
@@ -893,7 +913,10 @@ impl App {
     }
 
     fn execute_hover_delete_container(&mut self) -> Option<Result<Outcome>> {
-        self.sync_hovered_selection_for_action()?;
+        if let Some(point) = self.mixer_point() {
+            return Some(self.run_verb_at_mixer(&point, ObjectVerb::DeleteContainer));
+        }
+        self.sync_pointed_object()?;
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if self.bank_slot_addressed() => Some(self.bank_parts_drop_part()),
@@ -1067,6 +1090,9 @@ impl App {
         &mut self,
         scope: NormalScope,
     ) -> Option<Result<Outcome>> {
+        if let Some(point) = self.mixer_point() {
+            return Some(self.run_verb_at_mixer(&point, ObjectVerb::Delete));
+        }
         if let Some(chip) = self
             .pointed_material_chip()
             .filter(|_| !self.has_pattern_multi_selection())

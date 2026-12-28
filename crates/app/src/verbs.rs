@@ -114,6 +114,148 @@ impl App {
         }
     }
 
+    fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        let project = self.doc().project();
+        let (kind_label, subtitle, current_name, units_hint) = match entity {
+            EntityRef::Placement(id) => {
+                let block = self.block(id).context("Placement missing")?;
+                let phrase = block.as_play().context("Silence has no name")?.node;
+                return self.begin_rename_entity(EntityRef::Node(phrase));
+            }
+            EntityRef::Rack(RackRef::Rack(id)) => {
+                let rack = project.rack(id).context("Rack missing")?;
+                (
+                    "Rack",
+                    format!(
+                        "{} RACK  ·  {}",
+                        rack.role().label().to_ascii_uppercase(),
+                        rack.name
+                    ),
+                    rack.name.clone(),
+                    "1–80 printable characters (unique rack name)",
+                )
+            }
+            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be renamed"),
+            EntityRef::Lane(id) => {
+                let lane = project.lane(id).context("Lane missing")?;
+                (
+                    "Lane",
+                    format!("ARRANGEMENT LANE  ·  {}", lane.name),
+                    lane.name.clone(),
+                    "1–120 printable characters (unique lane name)",
+                )
+            }
+            EntityRef::Effect(id) => {
+                let (owner, dev) = project.device(id).context("Effect device missing")?;
+                (
+                    "Effect",
+                    format!("{}  ·  {}", self.rack_name(owner), dev.kind.label()),
+                    dev.name.clone(),
+                    "1–80 printable characters",
+                )
+            }
+            EntityRef::Macro(index) => {
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
+                let cur = owners
+                    .doc
+                    .project()
+                    .macro_control(index)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
+                (
+                    "Macro",
+                    format!("PROJECT MACRO M{}", usize::from(index) + 1),
+                    cur,
+                    "1–32 printable characters",
+                )
+            }
+            EntityRef::Section(id) => {
+                let sec = project.section(id).context("Section missing")?;
+                (
+                    "Section",
+                    format!("SONG SECTION  ·  {}", sec.name),
+                    sec.name.clone(),
+                    "1–120 printable characters (unique section name)",
+                )
+            }
+            EntityRef::Node(id) => {
+                if self.focused_deck_kind() == Some(DeckKind::Pattern) {
+                    self.workspace()
+                        .material_state()
+                        .edit_scope
+                        .ensure_stage_editable()?;
+                }
+                let node = project.node(id).context("Material node missing")?;
+                let uses = match project.pointer_counts().get(&id).copied().unwrap_or(0) {
+                    1 => "1 use".into(),
+                    uses => format!("{uses} uses"),
+                };
+                (
+                    "Material",
+                    format!("MATERIAL  ·  {}  ·  {uses}", node.body.summary()),
+                    node.display_name(),
+                    "1–120 printable characters",
+                )
+            }
+            EntityRef::Zone { rack, zone } => {
+                let item = project
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .context("Rack zone missing")?;
+                (
+                    "Zone",
+                    format!("{} · z{zone}", self.rack_name(RackRef::Rack(rack))),
+                    item.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            EntityRef::RackMod { rack, modulator } => {
+                let item = project
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Rack modulator missing")?;
+                (
+                    "Modulator",
+                    format!("{} · {}", self.rack_name(rack), item.kind.label()),
+                    item.name.clone(),
+                    "1–80 printable characters",
+                )
+            }
+            EntityRef::Module { rack, zone, module } => {
+                let rack_obj = project.rack(rack).context("Rack missing")?;
+                let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
+                let z = voice.zone(zone).context("Rack zone missing")?;
+                let m = z.module(module).context("Rack module missing")?;
+                (
+                    "Module",
+                    format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label()),
+                    m.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            other => bail!("{} entities cannot be renamed here", other.badge()),
+        };
+        self.open_name_input(entity, kind_label, subtitle, current_name, units_hint)
+    }
+
+    /// Removes an insert at once, or asks when anything linked to it would go too.
+    fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+        if self.effect_dependents(device).is_some() {
+            return self.confirm_delete_effect(device);
+        }
+        self.apply_delete_effect(device)
+    }
+
+    fn confirm_delete_effect(&mut self, device: Id) -> Result<Outcome> {
+        let msg = self.effect_delete_summary(device)?;
+        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
+        self.set_status(msg);
+        Ok(Outcome::default())
+    }
+
     /// Turns `entity` on or off. Lanes, racks and zones mute. Processors and stages bypass.
     fn toggle_entity_switch(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {

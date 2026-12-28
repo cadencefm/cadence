@@ -102,41 +102,61 @@ impl App {
         Ok(out)
     }
 
-    /// The automation and Macro bindings that would go with `device`, described for a prompt.
-    fn effect_dependents(&self, device: Id) -> Option<String> {
+    /// The rack's own links from an LFO or envelope to one of `device`'s controls.
+    fn effect_mod_links(&self, owner: RackRef, device: Id) -> Vec<u16> {
+        use cadence_core::mixer::RackModTarget;
+        let links = self.rack_ref(owner).map_or(&[][..], |rack| &rack.mod_links);
+        links
+            .iter()
+            .filter(|link| matches!(link.target, RackModTarget::Effect { device: d, .. } if d == device))
+            .map(|link| link.id)
+            .collect()
+    }
+
+    /// What would go with `device`, described for a prompt. Nothing here is visible on the
+    /// insert itself, so removing it without saying so would lose work unnoticed.
+    pub(crate) fn effect_dependents(&self, device: Id) -> Option<String> {
         let project = self.doc().project();
-        let mods = project
-            .modulations
-            .iter()
-            .filter(|m| {
-                matches!(
-                    m.target,
-                    ParamRef::Effect { device: d, .. } if d == device
-                )
-            })
-            .count();
-        let macro_bindings: usize = project
-            .macros
-            .iter()
-            .map(|mac| {
-                mac.bindings
+        let owner = self.effect(device)?.0;
+        let links = self.effect_mod_links(owner, device);
+        let on_effect = |address| match address {
+            ParamRef::Effect { device: d, .. } => d == device,
+            ParamRef::RackModLink { rack, link } => rack == owner && links.contains(&link),
+            _ => false,
+        };
+        let values = |values: &[(ParamRef, f32)]| values.iter().filter(|v| on_effect(v.0)).count();
+        let notes: Vec<_> = [
+            (
+                project
+                    .modulations
                     .iter()
-                    .filter(
-                        |b| matches!(b.target, ParamRef::Effect { device: d, .. } if d == device),
-                    )
-                    .count()
-            })
-            .sum();
-        let mut notes = Vec::new();
-        if mods > 0 {
-            notes.push(format!("{mods} mod{}", if mods == 1 { "" } else { "s" }));
-        }
-        if macro_bindings > 0 {
-            notes.push(format!(
-                "{macro_bindings} macro binding{}",
-                if macro_bindings == 1 { "" } else { "s" }
-            ));
-        }
+                    .filter(|m| on_effect(m.target))
+                    .count(),
+                "mod",
+            ),
+            (links.len(), "modulator link"),
+            (
+                project
+                    .macros
+                    .iter()
+                    .flat_map(|mac| &mac.bindings)
+                    .filter(|binding| on_effect(binding.target))
+                    .count(),
+                "macro binding",
+            ),
+            (
+                project.sections.iter().map(|s| values(&s.values)).sum(),
+                "section value",
+            ),
+            (
+                project.instances.iter().map(|i| values(&i.values)).sum(),
+                "visit value",
+            ),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, what)| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+        .collect();
         (!notes.is_empty()).then(|| notes.join(", "))
     }
 
@@ -152,41 +172,11 @@ impl App {
         ))
     }
 
-    /// Removes an insert at once, or asks when automation or Macro bindings would go with it.
-    pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        if self.effect_dependents(device).is_some() {
-            return self.confirm_delete_effect(device);
-        }
-        self.apply_delete_effect(device)
-    }
-
-    pub(crate) fn confirm_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        let msg = self.effect_delete_summary(device)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
-        self.set_status(msg);
-        Ok(Outcome::default())
-    }
-
     pub(crate) fn apply_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let name = dev.name.clone();
         let project = self.doc().project();
-        let pruned_link_ids: Vec<u16> = project
-            .rack_ref(owner)
-            .map(|r| {
-                r.mod_links
-                    .iter()
-                    .filter(|l| {
-                        matches!(
-                            l.target,
-                            cadence_core::mixer::RackModTarget::Effect { device: d, .. }
-                                if d == device
-                        )
-                    })
-                    .map(|l| l.id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let pruned_link_ids = self.effect_mod_links(owner, device);
         let matches_dev = |addr: ParamRef| {
             matches!(addr, ParamRef::Effect { device: target_dev, .. } if target_dev == device)
                 || matches!(addr, ParamRef::RackModLink { rack: r, link } if r == owner && pruned_link_ids.contains(&link))

@@ -20,6 +20,9 @@ mod sample_markers;
 #[path = "pointer_hit_dispatch/menus_in_place.rs"]
 mod menus_in_place;
 
+#[path = "pointer_hit_dispatch/pointed_objects.rs"]
+mod pointed_objects;
+
 use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{

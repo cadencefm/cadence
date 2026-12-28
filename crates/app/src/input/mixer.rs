@@ -41,7 +41,7 @@ impl App {
         match point.row {
             Some(row) => self.run_verb_on_rack_item(row, verb),
             None => {
-                self.set_status("Point at a strip to mute or solo it");
+                self.set_status("Point at a strip or one of its rows first");
                 Ok(Outcome::default())
             }
         }

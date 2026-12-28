@@ -55,7 +55,18 @@ impl RackItem {
                 .rack_ref(rack)?
                 .modulator(modulator)
                 .map(|_| Ok(object))?,
-            _ => Ok(strip),
+            EntityRef::Rack(_)
+            | EntityRef::Send { .. }
+            | EntityRef::Duck(_)
+            | EntityRef::RackModLink { .. }
+            | EntityRef::Modulation(_) => Ok(strip),
+            EntityRef::Song
+            | EntityRef::Section(_)
+            | EntityRef::Instance(_)
+            | EntityRef::Node(_)
+            | EntityRef::Lane(_)
+            | EntityRef::Placement(_)
+            | EntityRef::Macro(_) => return None,
         };
         Some(Self {
             rack,
@@ -115,7 +126,7 @@ impl RackItem {
             module,
         };
         item(match ui.tab {
-            RackTab::Zones => this_zone,
+            RackTab::Zones => channel_row.unwrap_or(this_zone),
             RackTab::Patchbay => ui
                 .patchbay_cable_id
                 .filter(|&cable| zone.cable(cable).is_some())
@@ -183,7 +194,19 @@ impl App {
             | EntityRef::Module { rack, .. }
             | EntityRef::Cable { rack, .. } => RackRef::Rack(rack),
             EntityRef::Effect(id) => self.effect(id)?.0,
-            _ => return None,
+            EntityRef::RackMod { rack, .. } => rack,
+            EntityRef::Song
+            | EntityRef::Section(_)
+            | EntityRef::Instance(_)
+            | EntityRef::Node(_)
+            | EntityRef::Lane(_)
+            | EntityRef::Placement(_)
+            | EntityRef::Rack(_)
+            | EntityRef::RackModLink { .. }
+            | EntityRef::Send { .. }
+            | EntityRef::Duck(_)
+            | EntityRef::Modulation(_)
+            | EntityRef::Macro(_) => return None,
         };
         RackItem::new(self.project(), rack, object)
     }

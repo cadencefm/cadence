@@ -1164,12 +1164,16 @@ pub(super) fn build_hovered_context(
                 RackHit::ChainEffect(device_id) | RackHit::ChainEffectBypass(device_id) => frame
                     .effect_owner(device_id)
                     .map(|rack| HoveredEntity::Effect { rack, device_id }),
+                RackHit::ModulatorPill(modulator)
+                | RackHit::ModulatorBypass(modulator)
+                | RackHit::ModulatorTriggerLane(modulator) => find_rack_view_for_tile(frame, tile)
+                    .map(|r| HoveredEntity::RackModulator {
+                        rack: r.rack_ref,
+                        modulator,
+                    }),
                 RackHit::ChainOverview
                 | RackHit::ChainOut
                 | RackHit::AddChainEffect
-                | RackHit::ModulatorPill(_)
-                | RackHit::ModulatorBypass(_)
-                | RackHit::ModulatorTriggerLane(_)
                 | RackHit::AddModulator
                 | RackHit::AddModLink(_)
                 | RackHit::RemoveModLink(_)

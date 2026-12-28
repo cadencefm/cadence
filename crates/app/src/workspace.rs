@@ -429,6 +429,9 @@ impl App {
             Some(HoveredEntity::Effect { device_id, .. }) => {
                 ctx.entity = Some(EntityRef::Effect(device_id));
             }
+            Some(HoveredEntity::RackModulator { rack, modulator }) => {
+                ctx.entity = Some(EntityRef::RackMod { rack, modulator });
+            }
             Some(HoveredEntity::Lens(hit)) => {
                 ctx.entity = hov
                     .tile

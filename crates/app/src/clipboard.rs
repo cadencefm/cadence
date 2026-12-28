@@ -62,7 +62,7 @@ impl App {
     }
 
     pub(crate) fn cut_selection(&mut self) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
+        if self.sync_pointed_object().is_none() {
             return Ok(Outcome::default());
         }
         if self.on_placements() && self.has_arrange_multi_selection() {
@@ -84,14 +84,14 @@ impl App {
     }
 
     pub fn copy_span(&mut self, count: usize) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
+        if self.sync_pointed_object().is_none() {
             return Ok(Outcome::default());
         }
         self.yank(count.max(1))
     }
 
     pub(crate) fn copy_selection(&mut self) -> Result<Outcome> {
-        if self.sync_hovered_selection_for_action().is_none() {
+        if self.sync_pointed_object().is_none() {
             return Ok(Outcome::default());
         }
         if self.on_placements() && self.arrange_selection().has_placements() {

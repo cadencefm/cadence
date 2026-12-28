@@ -79,6 +79,10 @@ pub enum HoveredEntity {
         rack: RackRef,
         device_id: Id,
     },
+    RackModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
     BankSection {
         index: usize,
     },

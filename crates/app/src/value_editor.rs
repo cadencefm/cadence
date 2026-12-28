@@ -7,6 +7,7 @@
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
 use crate::pointer::LensSource;
+use crate::verbs::ObjectVerb;
 use cadence_core::dsp::{MAX_TRANSIENT_GAP_MS, MIN_TRANSIENT_GAP_MS};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS, MAX_DERIVED_OFFSET};
 use cadence_core::music::{note_name, TimeSignature};
@@ -545,6 +546,28 @@ impl App {
         )
     }
 
+    /// Asks for a new name. [`ObjectVerb::Rename`] decides first what can be renamed here.
+    pub(crate) fn open_name_input(
+        &mut self,
+        entity: EntityRef,
+        kind: &str,
+        subtitle: String,
+        current: String,
+        units_hint: &str,
+    ) -> Result<Outcome> {
+        self.open_value_input_state(
+            ValueInputTarget::RenameEntity(entity),
+            ValueInputPrompt {
+                title: format!("RENAME · {kind}"),
+                subtitle,
+                units_hint: units_hint.into(),
+                current_display: current.clone(),
+            },
+            current.clone(),
+            format!("Rename {kind} '{current}'"),
+        )
+    }
+
     pub(crate) fn begin_zone_field_value_input(
         &mut self,
         rack: Id,
@@ -553,7 +576,7 @@ impl App {
     ) -> Result<Outcome> {
         if field == ZoneControl::Name {
             let zone = self.active_rack_zone(rack).context("Rack zone missing")?.id;
-            return self.begin_rename_entity(EntityRef::Zone { rack, zone });
+            return self.run_object_command(ObjectVerb::Rename.on(EntityRef::Zone { rack, zone }));
         }
         let Some(units_hint) = field.units_hint() else {
             return Ok(Outcome::default());
@@ -1121,143 +1144,6 @@ impl App {
             },
             String::new(),
             format!("Rename Quick Pin '{current_label}'"),
-        )
-    }
-
-    pub(crate) fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
-        let project = self.doc().project();
-        let (kind_label, subtitle, current_name, units_hint) = match entity {
-            EntityRef::Placement(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let phrase = block.as_play().context("Silence has no name")?.node;
-                return self.begin_rename_entity(EntityRef::Node(phrase));
-            }
-            EntityRef::Rack(RackRef::Rack(id)) => {
-                let rack = project.rack(id).context("Rack missing")?;
-                (
-                    "Rack",
-                    format!(
-                        "{} RACK  ·  {}",
-                        rack.role().label().to_ascii_uppercase(),
-                        rack.name
-                    ),
-                    rack.name.clone(),
-                    "1–80 printable characters (unique rack name)",
-                )
-            }
-            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be renamed"),
-            EntityRef::Lane(id) => {
-                let lane = project.lane(id).context("Lane missing")?;
-                (
-                    "Lane",
-                    format!("ARRANGEMENT LANE  ·  {}", lane.name),
-                    lane.name.clone(),
-                    "1–120 printable characters (unique lane name)",
-                )
-            }
-            EntityRef::Effect(id) => {
-                let (owner, dev) = project.device(id).context("Effect device missing")?;
-                (
-                    "Effect",
-                    format!("{}  ·  {}", self.rack_name(owner), dev.kind.label()),
-                    dev.name.clone(),
-                    "1–80 printable characters",
-                )
-            }
-            EntityRef::Macro(index) => {
-                let owners = self.owners();
-                owners
-                    .workspace
-                    .focus_macro(owners.doc.project(), usize::from(index), None);
-                let cur = owners
-                    .doc
-                    .project()
-                    .macro_control(index)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
-                (
-                    "Macro",
-                    format!("PROJECT MACRO M{}", usize::from(index) + 1),
-                    cur,
-                    "1–32 printable characters",
-                )
-            }
-            EntityRef::Section(id) => {
-                let sec = project.section(id).context("Section missing")?;
-                (
-                    "Section",
-                    format!("SONG SECTION  ·  {}", sec.name),
-                    sec.name.clone(),
-                    "1–120 printable characters (unique section name)",
-                )
-            }
-            EntityRef::Node(id) => {
-                if self.focused_deck_kind() == Some(DeckKind::Pattern) {
-                    self.workspace()
-                        .material_state()
-                        .edit_scope
-                        .ensure_stage_editable()?;
-                }
-                let node = project.node(id).context("Material node missing")?;
-                let uses = match project.pointer_counts().get(&id).copied().unwrap_or(0) {
-                    1 => "1 use".into(),
-                    uses => format!("{uses} uses"),
-                };
-                (
-                    "Material",
-                    format!("MATERIAL  ·  {}  ·  {uses}", node.body.summary()),
-                    node.display_name(),
-                    "1–120 printable characters",
-                )
-            }
-            EntityRef::Zone { rack, zone } => {
-                let item = project
-                    .voice_patch(rack)
-                    .and_then(|p| p.zone(zone))
-                    .context("Rack zone missing")?;
-                (
-                    "Zone",
-                    format!("{} · z{zone}", self.rack_name(RackRef::Rack(rack))),
-                    item.name.clone(),
-                    "1–32 printable characters",
-                )
-            }
-            EntityRef::RackMod { rack, modulator } => {
-                let item = project
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .context("Rack modulator missing")?;
-                (
-                    "Modulator",
-                    format!("{} · {}", self.rack_name(rack), item.kind.label()),
-                    item.name.clone(),
-                    "1–80 printable characters",
-                )
-            }
-            EntityRef::Module { rack, zone, module } => {
-                let rack_obj = project.rack(rack).context("Rack missing")?;
-                let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
-                let z = voice.zone(zone).context("Rack zone missing")?;
-                let m = z.module(module).context("Rack module missing")?;
-                (
-                    "Module",
-                    format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label()),
-                    m.name.clone(),
-                    "1–32 printable characters",
-                )
-            }
-            other => bail!("{} entities cannot be renamed here", other.badge()),
-        };
-        self.open_value_input_state(
-            ValueInputTarget::RenameEntity(entity),
-            ValueInputPrompt {
-                title: format!("RENAME · {kind_label}"),
-                subtitle,
-                units_hint: units_hint.into(),
-                current_display: current_name.clone(),
-            },
-            current_name.clone(),
-            format!("Rename {kind_label} '{current_name}'"),
         )
     }
 
@@ -2851,7 +2737,8 @@ mod tests {
             ),
         ] {
             let before = app.project().entity_name(entity);
-            app.begin_rename_entity(entity).unwrap();
+            app.run_object_command(ObjectVerb::Rename.on(entity))
+                .unwrap();
             let input = app.value_input_view().unwrap();
             assert_eq!(input.title, title);
             assert!(input.select_all);
@@ -2874,15 +2761,15 @@ mod tests {
 
         // Master rack rename is rejected cleanly via EntityRef::Rack(RackRef::Master).
         assert!(app
-            .begin_rename_entity(EntityRef::Rack(RackRef::Master))
+            .run_object_command(ObjectVerb::Rename.on(EntityRef::Rack(RackRef::Master)))
             .is_err());
 
         // Module rename routes through ValueInputTarget::RenameEntity(EntityRef::Module { .. }).
-        app.begin_rename_entity(EntityRef::Module {
+        app.run_object_command(ObjectVerb::Rename.on(EntityRef::Module {
             rack: rack_id,
             zone: zone_id,
             module: mod_id,
-        })
+        }))
         .unwrap();
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys([KeyStep::text("LeadOsc"), KeyStep::stroke("Enter")])
