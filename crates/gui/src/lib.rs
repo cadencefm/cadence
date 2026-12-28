@@ -707,7 +707,7 @@ struct GuiApp<'a> {
     /// Next ~60 Hz display-paced frame deadline during active audio playback/metering.
     next_frame_at: Option<Instant>,
     /// Latest cached [`AudioSnapshot`] shared across `RedrawRequested` and `about_to_wait`
-    /// so each frame queries `host.snapshot()` at most once.
+    /// so a frame queries `host.snapshot()` again only when the host has changed since.
     cached_snapshot: Option<AudioSnapshot>,
     snapshot_phase: SnapshotCachePhase,
     /// Tracks previous `about_to_wait` active-audio state so every `true -> false` falling edge
@@ -1834,7 +1834,10 @@ mod tests {
         let mut runner = windowless(&mut app, &mut bridge, &opts);
         redraw(&mut runner);
         assert!(runner.app.playing());
+        let deadline = Instant::now() + Duration::from_secs(30);
         while runner.app.audition().is_some() {
+            let status = runner.app.status();
+            assert!(Instant::now() < deadline, "never loaded: {status}");
             wait(&mut runner);
             std::thread::sleep(Duration::from_millis(5));
             redraw(&mut runner);
