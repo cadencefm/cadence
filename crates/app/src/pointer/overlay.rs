@@ -462,11 +462,11 @@ impl SheetOp {
                 Ok(Outcome::default())
             }
             Some(ActiveOverlay::PresetBrowser(_)) => {
-                if tab >= preset_browser::PRESET_CATEGORIES.len() {
+                let Some(&tab) = preset_browser::PresetTab::ALL.get(tab) else {
                     return Ok(Outcome::default());
-                }
+                };
                 if let Some(pb) = app.overlays_mut().preset_browser_mut() {
-                    pb.category_idx = tab;
+                    pb.tab = tab;
                     pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
