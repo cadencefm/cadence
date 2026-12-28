@@ -1,82 +1,127 @@
 //! The text form of a controller performance. `cadence-midi-log` writes it from a
 //! physical controller and `cadence-midi` plays it through a virtual one.
 use anyhow::{bail, ensure, Context, Result};
-use cadence_engine::midi::{DriverTime, MidiMessage, ReceivedMidi};
+use cadence_core::store::{expand_tilde, read_bounded};
+use cadence_engine::midi::{DriverTime, HeldKeys, MidiMessage, ReceivedMidi};
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
+/// Room for `play` with the longest path a system accepts.
+pub const MAX_LINE: usize = 5_000;
+const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_WAIT: Duration = Duration::from_secs(60);
-const MAX_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// One thing a performance does.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Command {
+pub enum Step {
     Send {
         /// Position in the performance. Without one, the message goes out immediately.
         at: Option<Duration>,
         message: MidiMessage,
     },
     Wait(Duration),
+}
+
+/// One line typed into `cadence-midi`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Step(Step),
+    Play(PathBuf),
     Quit,
 }
 
+fn number<T>(token: &str) -> Result<T>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    token
+        .parse()
+        .with_context(|| format!("{token:?} is not a valid number"))
+}
+
 fn channel(token: &str) -> Result<u8> {
-    let channel: u8 = token.parse().context("Expected MIDI channel 1–16")?;
+    let channel: u8 = number(token)?;
     ensure!((1..=16).contains(&channel), "Expected MIDI channel 1–16");
     Ok(channel - 1)
 }
 
 fn position(token: &str) -> Result<Duration> {
-    let ms: f64 = token.parse().context("Expected a time in milliseconds")?;
+    let ms: f64 = number(token)?;
     ensure!(
-        (0.0..=MAX_TIME.as_secs_f64() * 1e3).contains(&ms),
-        "Expected a time from 0 ms to 24 hours"
+        ms.is_finite() && ms >= 0.0,
+        "Expected a time of 0 ms or more"
     );
     Ok(Duration::from_micros((ms * 1e3).round() as u64))
 }
 
 fn message(words: &[&str]) -> Result<MidiMessage> {
-    Ok(match words {
+    let message = match words {
         ["on", ch, note, velocity] => MidiMessage::NoteOn {
             channel: channel(ch)?,
-            note: note.parse()?,
-            velocity: velocity.parse()?,
+            note: number(note)?,
+            velocity: number(velocity)?,
         },
         ["off", ch, note] => MidiMessage::NoteOff {
             channel: channel(ch)?,
-            note: note.parse()?,
+            note: number(note)?,
         },
-        ["cc", ch, number, value] => MidiMessage::Control {
+        ["cc", ch, controller, value] => MidiMessage::Control {
             channel: channel(ch)?,
-            controller: number.parse()?,
-            value: value.parse()?,
+            controller: number(controller)?,
+            value: number(value)?,
         },
-        ["program", ch, number] => MidiMessage::ProgramChange {
+        ["program", ch, program] => MidiMessage::ProgramChange {
             channel: channel(ch)?,
-            program: number.parse()?,
+            program: number(program)?,
         },
         ["bend", ch, value] => MidiMessage::PitchBend {
             channel: channel(ch)?,
-            value: value.parse()?,
+            value: number(value)?,
         },
         ["mmc", command] => MidiMessage::Mmc {
-            command: command.parse()?,
+            command: number(command)?,
         },
         _ => bail!("Invalid command. See cadence-midi --help"),
-    })
+    };
+    ensure!(
+        message.encode(&mut [0; MidiMessage::MAX_BYTES]).is_some(),
+        "A value is out of range. See cadence-midi --help"
+    );
+    Ok(message)
 }
 
-impl FromStr for Command {
+/// Reads a path the way a terminal shows it. It may be quoted, start at `~`, or have the
+/// escaped spaces of a file dragged into the window.
+fn path(text: &str) -> Result<PathBuf> {
+    ensure!(!text.is_empty(), "Expected play FILE");
+    let quoted = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote));
+    if let Some(inside) = quoted {
+        return Ok(expand_tilde(inside));
+    }
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        plain.extend(if c == '\\' { rest.next() } else { Some(c) });
+    }
+    Ok(expand_tilde(&plain))
+}
+
+impl FromStr for Step {
     type Err = anyhow::Error;
 
     fn from_str(line: &str) -> Result<Self> {
         let words: Vec<_> = line.split_ascii_whitespace().collect();
         Ok(match words.as_slice() {
-            ["quit"] => Self::Quit,
             ["wait", ms] => {
-                let delay = Duration::from_millis(ms.parse()?);
+                let delay = Duration::from_millis(number(ms)?);
                 ensure!(delay <= MAX_WAIT, "Maximum wait is 60,000 ms");
                 Self::Wait(delay)
             }
@@ -92,10 +137,9 @@ impl FromStr for Command {
     }
 }
 
-impl fmt::Display for Command {
+impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (at, message) = match *self {
-            Self::Quit => return f.write_str("quit"),
             Self::Wait(delay) => return write!(f, "wait {}", delay.as_millis()),
             Self::Send { at, message } => (at, message),
         };
@@ -123,6 +167,125 @@ impl fmt::Display for Command {
             }
             MidiMessage::Mmc { command } => write!(f, "mmc {command}"),
         }
+    }
+}
+
+impl Command {
+    /// `None` is a blank line or a comment.
+    pub fn read(line: &str) -> Result<Option<Self>> {
+        ensure!(line.len() <= MAX_LINE, "Line exceeds {MAX_LINE} bytes");
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(None);
+        }
+        let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        Ok(Some(match verb {
+            "play" => Self::Play(path(rest.trim_start())?),
+            "quit" if rest.is_empty() => Self::Quit,
+            _ => Self::Step(line.parse()?),
+        }))
+    }
+}
+
+/// Keeps timed steps at their distance from the first one, which goes out at once.
+/// A time earlier than the one before it starts a new count from there.
+#[derive(Debug, Default)]
+pub struct Clock {
+    first: Option<(Instant, Duration)>,
+    last: Duration,
+}
+
+impl Clock {
+    pub fn perform(
+        &mut self,
+        step: Step,
+        send: impl FnOnce(MidiMessage) -> Result<()>,
+    ) -> Result<()> {
+        match step {
+            Step::Wait(delay) => {
+                thread::sleep(delay);
+                Ok(())
+            }
+            Step::Send { at, message } => {
+                if let Some(at) = at {
+                    self.wait_for(at);
+                }
+                send(message)
+            }
+        }
+    }
+
+    fn wait_for(&mut self, at: Duration) {
+        // One long sleep can overrun by milliseconds, so approach the deadline in steps.
+        const MARGIN: Duration = Duration::from_millis(5);
+        const STEP: Duration = Duration::from_micros(200);
+        if at < self.last {
+            self.first = None;
+        }
+        self.last = at;
+        let (start, first) = *self.first.get_or_insert_with(|| (Instant::now(), at));
+        let deadline = start + (at - first);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            thread::sleep(if left > MARGIN {
+                left - MARGIN
+            } else {
+                left.min(STEP)
+            });
+        }
+    }
+}
+
+/// A file of steps that has been read and checked in full before any of it sounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Performance {
+    steps: Vec<Step>,
+}
+
+impl FromStr for Performance {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let mut steps = Vec::new();
+        for (number, line) in (1..).zip(text.lines()) {
+            match Command::read(line).with_context(|| format!("Line {number}"))? {
+                None => {}
+                Some(Command::Step(step)) => steps.push(step),
+                Some(Command::Play(_) | Command::Quit) => {
+                    bail!("Line {number}: play and quit belong at the cadence-midi prompt")
+                }
+            }
+        }
+        Ok(Self { steps })
+    }
+}
+
+impl Performance {
+    pub fn read(path: &Path) -> Result<Self> {
+        String::from_utf8(read_bounded(path, MAX_FILE)?)
+            .context("Expected a text file")
+            .and_then(|text| text.parse())
+            .with_context(|| path.display().to_string())
+    }
+
+    /// Sends every step in time, then releases the keys it pressed, even after an error.
+    pub fn play(&self, mut send: impl FnMut(MidiMessage) -> Result<()>) -> Result<()> {
+        let mut clock = Clock::default();
+        let mut held = HeldKeys::default();
+        let mut played = self.steps.iter().try_for_each(|&step| {
+            clock.perform(step, |message| {
+                send(message)?;
+                held.observe(message);
+                Ok(())
+            })
+        });
+        for release in held.release() {
+            played = played.and(send(release));
+        }
+        played
     }
 }
 
@@ -166,17 +329,18 @@ impl<W: Write> Log<W> {
     /// Positions never go back. A message without one happened at the last known moment.
     fn message(&mut self, at: Option<Duration>, message: MidiMessage) -> io::Result<()> {
         self.length = self.length.max(at.unwrap_or_default());
-        let command = Command::Send {
-            at: Some(self.length),
-            message,
-        };
         self.messages += 1;
-        writeln!(self.out, "{command}")
+        self.write(message)
     }
 
     fn gap(&mut self, count: NonZeroU64) -> io::Result<()> {
         self.lost += count.get();
         writeln!(self.out, "# {count} messages lost here")
+    }
+
+    fn write(&mut self, message: MidiMessage) -> io::Result<()> {
+        let at = Some(self.length);
+        writeln!(self.out, "{}", Step::Send { at, message })
     }
 
     pub fn messages(&self) -> usize {
@@ -196,57 +360,158 @@ impl<W: Write> Log<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
 
-    fn send(at: Option<Duration>, message: MidiMessage) -> Command {
-        Command::Send { at, message }
+    const fn press(note: u8) -> MidiMessage {
+        MidiMessage::NoteOn {
+            channel: 2,
+            note,
+            velocity: 100,
+        }
+    }
+
+    const fn release(note: u8) -> MidiMessage {
+        MidiMessage::NoteOff { channel: 2, note }
+    }
+
+    fn send(at_ms: u64, message: MidiMessage) -> Step {
+        Step::Send {
+            at: Some(Duration::from_millis(at_ms)),
+            message,
+        }
+    }
+
+    fn read(line: &str) -> Command {
+        Command::read(line).unwrap().unwrap()
     }
 
     #[test]
     fn commands_use_human_channels_signed_bend_and_performance_time() {
-        let key = MidiMessage::NoteOn {
-            channel: 9,
-            note: 36,
-            velocity: 100,
-        };
+        let step = |at, message| Command::Step(Step::Send { at, message });
         let bend = MidiMessage::PitchBend {
             channel: 15,
             value: -128,
         };
-        assert_eq!("on 10 36 100".parse::<Command>().unwrap(), send(None, key));
-        assert_eq!("bend 16 -128".parse::<Command>().unwrap(), send(None, bend));
-        assert_eq!(
-            "at 1250.5 on 10 36 100".parse::<Command>().unwrap(),
-            send(Some(Duration::from_micros(1_250_500)), key)
-        );
+        assert_eq!(read("on 3 36 100"), step(None, press(36)));
+        assert_eq!(read(" bend 16 -128 "), step(None, bend));
+        let at = Some(Duration::from_micros(1_250_500));
+        assert_eq!(read("at 1250.5 on 3 36 100"), step(at, press(36)));
+        assert_eq!(read("quit"), Command::Quit);
+        for skipped in ["", "  ", "# on 3 36 100"] {
+            assert_eq!(Command::read(skipped).unwrap(), None);
+        }
         for invalid in [
             "on 0 60 123",
+            "on 1 60 0",
+            "on 1 128 90",
             "off 17 60",
             "program 2",
+            "program 1 200",
             "cc 1 32 -1",
+            "cc 1 32 256",
+            "bend 1 8192",
             "wait 60001",
             "quit now",
+            "play",
+            "player one",
             "at",
             "at 10",
             "at -1 off 1 60",
             "at NaN off 1 60",
             "at inf off 1 60",
-            "at 86400001 off 1 60",
             "at 10 wait 10",
             "at 10 at 20 off 1 60",
         ] {
-            assert!(invalid.parse::<Command>().is_err(), "{invalid}");
+            assert!(Command::read(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_file_to_play_can_be_plain_quoted_dragged_or_at_home() {
+        let play = |line| match read(line) {
+            Command::Play(path) => path,
+            other => panic!("{other:?}"),
+        };
+        for line in [
+            "play my idea.txt",
+            "play   \"my idea.txt\"",
+            "play 'my idea.txt'",
+            r"play my\ idea.txt",
+        ] {
+            assert_eq!(play(line), Path::new("my idea.txt"), "{line}");
+        }
+        assert_eq!(play("play Eve's idea.txt"), Path::new("Eve's idea.txt"));
+        assert_eq!(play("play ~/idea.txt"), expand_tilde("~/idea.txt"));
+    }
+
+    #[test]
+    fn a_file_is_checked_in_full_and_names_the_line_to_correct() {
+        let problem = |text: &str| format!("{:#}", text.parse::<Performance>().unwrap_err());
+        let silent = "# take one\n\nat 0 on 1 60 96\nat 100 on 1 64 0\n";
+        assert!(
+            problem(silent).starts_with("Line 4: "),
+            "{}",
+            problem(silent)
+        );
+        for unplayable in ["quit", "play other.txt"] {
+            assert!(problem(unplayable).starts_with("Line 1: "));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("idea.txt");
+        std::fs::write(&file, "at 0 on 3 60 100\r\nat 5 off 3 60\r\n").unwrap();
+        let steps = vec![send(0, press(60)), send(5, release(60))];
+        assert_eq!(Performance::read(&file).unwrap(), Performance { steps });
+        std::fs::write(&file, [0xff, 0x00]).unwrap();
+        let problem = format!("{:#}", Performance::read(&file).unwrap_err());
+        assert!(problem.contains("idea.txt"), "{problem}");
+    }
+
+    #[test]
+    fn the_clock_keeps_distances_and_counts_again_when_time_goes_back() {
+        let mut clock = Clock::default();
+        let mut started = Instant::now();
+        // The second pass is what pasting the same performance again looks like.
+        for _ in 0..2 {
+            for (at, expected) in [(70, 0), (70, 0), (95, 25), (110, 40)] {
+                clock.perform(send(at, press(60)), |_| Ok(())).unwrap();
+                let played = started.elapsed();
+                assert!(played >= Duration::from_millis(expected), "{played:?}");
+                assert!(played < Duration::from_secs(1), "{played:?}");
+            }
+            started = Instant::now();
+        }
+    }
+
+    #[test]
+    fn a_performance_releases_only_the_keys_it_left_down() {
+        let performance: Performance = "on 3 60 100\non 3 64 100\noff 3 60".parse().unwrap();
+        let mut sent = Vec::new();
+        performance
+            .play(|message| {
+                sent.push(message);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(sent, [press(60), press(64), release(60), release(64)]);
+
+        let mut sent = Vec::new();
+        let failed = performance.play(|message| {
+            sent.push(message);
+            if message == press(64) {
+                return Err(anyhow!("port closed"));
+            }
+            Ok(())
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "port closed");
+        assert_eq!(sent, [press(60), press(64), release(60)]);
     }
 
     #[test]
     fn a_logged_performance_reads_back_with_its_timing_and_gaps() {
         let channel = 2;
         let messages = [
-            MidiMessage::NoteOn {
-                channel,
-                note: 60,
-                velocity: 1,
-            },
+            press(60),
             MidiMessage::Control {
                 channel,
                 controller: 64,
@@ -261,9 +526,10 @@ mod tests {
                 program: 7,
             },
             MidiMessage::Mmc { command: 2 },
-            MidiMessage::NoteOff { channel, note: 60 },
+            release(60),
         ];
-        let time = |index: usize| Duration::from_micros(index as u64 * 333_333);
+        // Nothing stops a recording that runs for days from being played.
+        let time = |index: usize| Duration::from_micros(index as u64 * 40_000_333_333);
         let mut text = Vec::new();
         let mut log = Log::new(&mut text);
         for (index, message) in messages.into_iter().enumerate() {
@@ -277,16 +543,26 @@ mod tests {
 
         let text = String::from_utf8(text).unwrap();
         assert_eq!(text.lines().nth(3), Some("# 4 messages lost here"));
-        let read: Vec<Command> = text
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .map(|line| line.parse().unwrap())
+        let steps = (0..)
+            .zip(messages)
+            .map(|(index, message)| Step::Send {
+                at: Some(time(index)),
+                message,
+            })
             .collect();
-        let expected: Vec<_> = messages
-            .iter()
-            .enumerate()
-            .map(|(index, &message)| send(Some(time(index)), message))
-            .collect();
-        assert_eq!(read, expected);
+        assert_eq!(text.parse::<Performance>().unwrap(), Performance { steps });
+    }
+
+    #[test]
+    fn logged_time_never_runs_backwards() {
+        let mut text = Vec::new();
+        let mut log = Log::new(&mut text);
+        for at in [Some(0), Some(20), Some(10), None, Some(30)] {
+            log.message(at.map(Duration::from_millis), press(60))
+                .unwrap();
+        }
+        let steps = [0, 20, 20, 20, 30].map(|at| send(at, press(60))).to_vec();
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(text.parse::<Performance>().unwrap(), Performance { steps });
     }
 }

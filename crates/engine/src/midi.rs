@@ -12,6 +12,8 @@ use std::time::Duration;
 mod controller;
 #[cfg(all(feature = "midi", unix))]
 pub use controller::VirtualController;
+mod held;
+pub use held::HeldKeys;
 
 /// Input in the order the driver delivered it, before any musical meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -679,7 +681,14 @@ mod device {
         /// These need the operating system's own MIDI service.
         #[cfg(target_os = "macos")]
         mod virtual_ports {
-            use crate::midi::{connect_exact, VirtualController};
+            use crate::midi::{connect_exact, MidiMessage, ReceivedMidi, VirtualController};
+            use std::sync::{Mutex, MutexGuard, PoisonError};
+
+            /// Connecting reads the name of every port, which fails if one closes meanwhile.
+            fn take_turns() -> MutexGuard<'static, ()> {
+                static TURN: Mutex<()> = Mutex::new(());
+                TURN.lock().unwrap_or_else(PoisonError::into_inner)
+            }
 
             /// Other tests and programs share the system's port names.
             fn unique(name: &str) -> String {
@@ -688,6 +697,7 @@ mod device {
 
             #[test]
             fn an_input_stays_connected_until_its_own_port_closes() {
+                let _turn = take_turns();
                 let (keys, pads) = (unique("keys"), unique("pads"));
                 let source = VirtualController::open(&keys, |_| {}).unwrap();
                 let unrelated = VirtualController::open(&pads, |_| {}).unwrap();
@@ -700,7 +710,36 @@ mod device {
             }
 
             #[test]
+            fn a_controller_releases_its_keys_before_its_port_closes() {
+                let _turn = take_turns();
+                let name = unique("held");
+                let mut source = VirtualController::open(&name, |_| {}).unwrap();
+                let input = connect_exact(&name).unwrap();
+                let press = |note| MidiMessage::NoteOn {
+                    channel: 3,
+                    note,
+                    velocity: 80,
+                };
+                let release = |note| MidiMessage::NoteOff { channel: 3, note };
+                source.send(press(60)).unwrap();
+                source.send(press(67)).unwrap();
+                source.send(release(60)).unwrap();
+                assert!(source.send(press(128)).is_err());
+                drop(source);
+                // Delivery runs on a thread of the system's own.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let heard: Vec<_> = input
+                    .close_and_drain()
+                    .into_iter()
+                    .map(ReceivedMidi::without_time)
+                    .collect();
+                let expected = [press(60), press(67), release(60), release(67)];
+                assert_eq!(heard, expected.map(Into::into));
+            }
+
+            #[test]
             fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
+                let _turn = take_turns();
                 let name = unique("usb");
                 let client = coremidi::Client::new(&name).unwrap();
                 let device = client.virtual_source(&name).unwrap();

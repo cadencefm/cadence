@@ -1,5 +1,5 @@
 //! Paired virtual MIDI endpoints for driving a workstation through its OS ports.
-use super::MidiMessage;
+use super::{HeldKeys, MidiMessage};
 use anyhow::{anyhow, ensure, Context, Result};
 use midir::os::unix::{VirtualInput, VirtualOutput};
 
@@ -8,7 +8,7 @@ use midir::os::unix::{VirtualInput, VirtualOutput};
 pub struct VirtualController {
     source: midir::MidiOutputConnection,
     _destination: midir::MidiInputConnection<()>,
-    held: [u128; 16],
+    held: HeldKeys,
 }
 
 impl VirtualController {
@@ -31,7 +31,7 @@ impl VirtualController {
         Ok(Self {
             source,
             _destination: destination,
-            held: [0; 16],
+            held: HeldKeys::default(),
         })
     }
 
@@ -41,40 +41,15 @@ impl VirtualController {
             .encode(&mut buffer)
             .with_context(|| format!("Invalid MIDI message {message:?}"))?;
         self.source.send(packet).context("Sending virtual MIDI")?;
-        match message {
-            MidiMessage::NoteOn { channel, note, .. } => {
-                self.held[usize::from(channel)] |= 1u128 << note;
-            }
-            MidiMessage::NoteOff { channel, note } => {
-                self.held[usize::from(channel)] &= !(1u128 << note);
-            }
-            MidiMessage::Control { .. }
-            | MidiMessage::ProgramChange { .. }
-            | MidiMessage::PitchBend { .. }
-            | MidiMessage::Mmc { .. } => {}
-        }
+        self.held.observe(message);
         Ok(())
-    }
-
-    /// Release every key that is still down. Reports the first failure after trying them all.
-    pub fn release_held(&mut self) -> Result<()> {
-        let mut result = Ok(());
-        for (channel, mut notes) in self.held.into_iter().enumerate() {
-            while notes != 0 {
-                let released = self.send(MidiMessage::NoteOff {
-                    channel: channel as u8,
-                    note: notes.trailing_zeros() as u8,
-                });
-                result = result.and(released);
-                notes &= notes - 1;
-            }
-        }
-        result
     }
 }
 
 impl Drop for VirtualController {
     fn drop(&mut self) {
-        let _ = self.release_held();
+        for release in self.held.release() {
+            let _ = self.send(release);
+        }
     }
 }
