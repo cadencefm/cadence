@@ -1,6 +1,8 @@
 //! Create / Workflow / Pattern Authoring draft, Value Input, and Confirm modal overlays.
-use super::{draw_vertical_scrollbar, OverlaySheet, SCROLLBAR_RESERVE_PX};
-use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
+use super::{centered, draw_vertical_scrollbar, OverlaySheet, SCROLLBAR_RESERVE_PX};
+use crate::display::{
+    centered_window_start, trim_label, wrap_mono_lines, DisplayList, Rect, TextAlign,
+};
 use crate::hit::{HitTarget, OverlayHit};
 use crate::theme::{Color, Theme};
 use cadence_app::authoring::{DraftField, DraftInput, DraftView};
@@ -405,50 +407,42 @@ pub(super) fn draw_value_input(
     });
 }
 
+/// Draws a question with its answers. The sheet grows with what the question has to say.
 pub(super) fn draw_confirm(
     dl: &mut DisplayList,
-    rect: Rect,
+    viewport: Rect,
     title: &str,
     message: &str,
     confirm_label: &str,
     save_label: Option<&str>,
     theme: &Theme,
 ) {
+    const WIDTH: f32 = 560.0;
+    const HEIGHT: f32 = 168.0;
+    const LINE: f32 = 20.0;
+    const LINES_AT_HEIGHT: usize = 2;
+    let short = OverlaySheet::measure(centered(viewport, WIDTH, HEIGHT, theme), theme).body;
+    let columns = |font: f32| ((short.w - 4.0) / theme.char_width(font)).max(16.0) as usize;
+    let (question, details) = message.split_once('\n').unwrap_or((message, ""));
+    let question = wrap_mono_lines(question, columns(theme.font.body), 4);
+    let details = wrap_mono_lines(details, columns(theme.font.small), 12);
+    let extra = (question.len().saturating_sub(1) + details.len()).saturating_sub(LINES_AT_HEIGHT);
+    let rect = centered(viewport, WIDTH, HEIGHT + LINE * extra as f32, theme);
     let inner = OverlaySheet::open(dl, rect, title, theme.accent.alert, theme).body;
     dl.with_clip(inner, |dl| {
-        let max_body_chars = ((inner.w - 4.0) / theme.char_width(theme.font.body))
-            .floor()
-            .max(16.0) as usize;
-        let max_small_chars = ((inner.w - 4.0) / theme.char_width(theme.font.small))
-            .floor()
-            .max(20.0) as usize;
-        let line0_h = theme.scale_px(24.0).max(20.0);
-        let line_step = theme.scale_px(20.0).max(16.0);
-        let lines: Vec<&str> = message.lines().collect();
-        if let Some(first) = lines.first() {
-            dl.text(
-                Rect::new(inner.x, inner.y + 4.0, inner.w, line0_h),
-                trim_label(first, max_body_chars),
-                theme.font.body,
-                lines.len() > 1,
-                theme.text.primary,
-                TextAlign::Left,
-            );
+        let (mut text, step) = (inner.inset(0.0, 4.0), theme.scale_px(LINE));
+        for line in question {
+            let (row, rest) = text.split_top(step);
+            let (font, color) = (theme.font.body, theme.text.primary);
+            dl.text(row, line, font, !details.is_empty(), color, TextAlign::Left);
+            text = rest;
         }
-        for (idx, line) in lines.iter().skip(1).take(2).enumerate() {
-            dl.text(
-                Rect::new(
-                    inner.x,
-                    inner.y + 8.0 + line0_h + idx as f32 * line_step,
-                    inner.w,
-                    line_step,
-                ),
-                trim_label(line, max_small_chars),
-                theme.font.small,
-                false,
-                theme.text.secondary,
-                TextAlign::Left,
-            );
+        text = text.split_top(4.0).1;
+        for line in details {
+            let (row, rest) = text.split_top(step);
+            let (font, color) = (theme.font.small, theme.text.secondary);
+            dl.text(row, line, font, false, color, TextAlign::Left);
+            text = rest;
         }
 
         // Bottom action row: [Save & …] (optional emerald primary), [Discard / Delete] (alert), [Cancel] (neutral).
@@ -603,6 +597,8 @@ fn draw_sheet_footer_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::font::global_slug_atlas;
+    use crate::metrics::FontTokens;
     use cadence_app::authoring::{DraftCandidate, DraftFieldView};
 
     fn sample_draft(with_fields: bool) -> DraftView {
@@ -697,5 +693,44 @@ mod tests {
             .hits()
             .find_target(HitTarget::Overlay(OverlayHit::ActionButton(1)))
             .is_some());
+    }
+
+    #[test]
+    fn a_long_question_is_shown_whole_above_its_answers() {
+        let name = ["Wide Chorus Strings"; 6].join(" and ");
+        let message = &format!(
+            "Delete effect '{name}' on Rack 'Strings for the Last Chorus of the Song'?\n\
+            Also removes 12 placements, 3 launch slots, 2 ducks, 4 modulations, 6 macro bindings, \
+            5 section values, 7 visit values.\n\
+            3 racks will play through Master.\n\
+            1 modulator will start on any note.\n\
+            2 placements will play different notes.\n\
+            The tempo will change."
+        );
+        for scale in [0.85, 1.0, 1.5] {
+            let metrics = global_slug_atlas().metrics(false);
+            let fonts = FontTokens::from_metrics(metrics, scale);
+            let theme = Theme::cadence_dark().with_font_tokens(fonts);
+            let mut dl = DisplayList::new(1280.0, 800.0, 1.0);
+            let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+            draw_confirm(
+                &mut dl,
+                viewport,
+                "DELETE LANE",
+                message,
+                "Delete",
+                None,
+                &theme,
+            );
+            let runs: Vec<_> = dl.text_runs().collect();
+            let answers = runs.iter().find(|run| run.text == "Cancel").unwrap().rect;
+            let above = runs.iter().filter(|run| run.rect.bottom() <= answers.y);
+            let shown: Vec<_> = above.map(|run| run.text.as_str()).collect();
+            let shown = shown.join(" ");
+            assert!(
+                shown.ends_with(&message.replace('\n', " ")),
+                "{scale}: {shown}"
+            );
+        }
     }
 }
