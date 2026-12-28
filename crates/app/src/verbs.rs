@@ -42,6 +42,13 @@ impl ObjectCommand {
     pub(crate) fn object(self) -> EntityRef {
         self.object
     }
+
+    pub(crate) fn stage_mut(&mut self) -> Option<&mut cadence_core::material::Id> {
+        match &mut self.object {
+            EntityRef::Node(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 impl App {

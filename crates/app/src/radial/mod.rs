@@ -710,6 +710,40 @@ pub enum RadialCommand {
     DevicesSaveConfig,
 }
 
+impl RadialCommand {
+    /// The stage this command reads or changes, for a menu to aim at the copy in scope.
+    pub(super) fn stage_mut(&mut self) -> Option<&mut Id> {
+        match self {
+            Self::Object(command) => command.stage_mut(),
+            Self::QuantizePatternNotes { node_id, .. }
+            | Self::OpenMaterialInPattern { node_id }
+            | Self::PlaceMaterialOnSelectedLane { node_id }
+            | Self::AddMaterialToLaunch { node_id }
+            | Self::EditNodeDefinition { node_id }
+            | Self::PatternTransform { node_id, .. }
+            | Self::DerivePattern { node_id }
+            | Self::ForkNode { node_id }
+            | Self::ToggleRhythmStep { node_id, .. }
+            | Self::ClearRhythmStep { node_id, .. }
+            | Self::SetNodeValueMode { node_id, .. }
+            | Self::DeleteValuePoint { node_id, .. }
+            | Self::AssignValueToParam { node_id }
+            | Self::FreezeNode { node_id }
+            | Self::InspectNode { node_id }
+            | Self::BranchPattern { node_id, .. }
+            | Self::ClearPattern { node_id }
+            | Self::ClearPatternPitchRow { node_id, .. }
+            | Self::ResetParamDefault {
+                address: ParamRef::Node { node: node_id, .. },
+            }
+            | Self::ExactParamInput {
+                address: ParamRef::Node { node: node_id, .. },
+            } => Some(node_id),
+            _ => None,
+        }
+    }
+}
+
 /// Semantic kind of one petal on a [`RadialRing`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialPetalKind {

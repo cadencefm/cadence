@@ -94,7 +94,7 @@ impl App {
         }
     }
 
-    fn commit_edit_by_id(&mut self, edit: Edit) -> Result<Outcome> {
+    pub(crate) fn commit_edit_by_id(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
         self.commit_by_id(vec![edit], label)
     }

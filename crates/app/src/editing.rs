@@ -2009,9 +2009,7 @@ impl App {
         op: crate::radial::PatternQuickTransform,
     ) -> Result<Outcome> {
         match op.prepare(self.project(), node, self.editing_key())? {
-            transform::Change::Wrap(op) => {
-                self.apply_wrap(ChainSite::Node(node), op, Vec::new(), None)
-            }
+            transform::Change::Wrap(op) => self.wrap_stage(node, op),
             transform::Change::Replace { node, label } => {
                 let out = self.commit(vec![Edit::PutNode { node }], label)?;
                 if matches!(op, crate::radial::PatternQuickTransform::HalveLength) {

@@ -759,6 +759,82 @@ fn quantizing_a_visit_leaves_the_shared_phrase_alone() {
     assert_eq!(events[0].gate, NoteGate::new(1.5).unwrap());
 }
 
+/// A dial gives the visit its own copy while the menu stays open. What the menu does next
+/// builds on that copy.
+#[test]
+fn a_menu_keeps_what_its_own_dial_just_changed() {
+    let mut project = shared_chord_two_visit_project();
+    let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+        unreachable!()
+    };
+    events[0].gate = NoteGate::new(1.3).unwrap();
+    for keys in [["s", "q", "q"].as_slice(), &["t", "f"]] {
+        let mut app = App::new_in_memory(project.clone(), "build.json".into()).unwrap();
+        app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::ApplyWorkspacePreset(
+            WorkspacePreset::Compose,
+        ))
+        .unwrap();
+        edit_second_visit(&mut app);
+        app.press_keys(["q"]).unwrap();
+        // The first dial of a note's menu is its velocity.
+        app.apply_pointer_op(cadence_app::pointer::DragOp::ScrubRadialPetal {
+            stamp: app.overlay_stamp().unwrap(),
+            index: 0,
+            norm: 0.25,
+        })
+        .unwrap();
+        let visit = material_rack(&app).focused_stage_id;
+        let before = app.node(visit).unwrap().clone();
+        app.press_keys(keys.iter().copied()).unwrap();
+        let after = app.node(visit).unwrap();
+        assert_ne!(after.body, before.body, "{keys:?} {}", app.status());
+        let NodeBody::Notes { events, .. } = &after.body else {
+            unreachable!()
+        };
+        assert_eq!(events[0].velocity, Velocity::new(0.25).unwrap(), "{keys:?}");
+        assert_eq!(app.node(1), project.node(1));
+    }
+}
+
+/// An octave shift on a derived stage adds a transform. It follows the Edit scope as a shift of
+/// the notes themselves does.
+#[test]
+fn an_octave_shift_on_a_transform_changes_only_the_chosen_visit() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::ScoreOp::OpenArrangePlacement {
+        lane_id: 21,
+        placement_id: 101,
+        start_step: 32,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 4,
+        step: None,
+    })
+    .unwrap();
+    let heard = |app: &App| {
+        [0, 32].map(|step| {
+            let trace = app.project().trace_step(21, step, &[]).unwrap();
+            trace.sounding_notes[0].midi
+        })
+    };
+    let [first, second] = heard(&app);
+    for (scope, expected) in [
+        (MaterialEditScope::PlacementLocal(101), [first, second]),
+        (MaterialEditScope::ThisVisit(41), [first, second + 12]),
+    ] {
+        app.apply_pointer_op(cadence_app::pointer::MaterialOp::SetMaterialEditScope {
+            tile,
+            scope,
+        })
+        .unwrap();
+        let _ = app.press_keys(["q", "t", "e"]);
+        assert_eq!(heard(&app), expected, "{scope:?} {}", app.status());
+    }
+}
+
 #[test]
 fn a_recorded_key_lands_in_the_visit_being_edited() {
     let mut app = two_visit_app();
@@ -777,14 +853,7 @@ fn a_recorded_key_lands_in_the_visit_being_edited() {
     assert_ne!(app.node(visit).unwrap().body, shared.body);
 }
 
-#[test]
-fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
-    let mut app = two_visit_app();
-    edit_second_visit(&mut app);
-    let shared = app.node(1).unwrap().clone();
-    app.apply(cadence_app::Action::Play { playing: true })
-        .unwrap();
-    app.toggle_midi_record();
+fn play_chord(app: &mut App) {
     for note in [60, 64, 67] {
         app.handle_midi(MidiMessage::NoteOn {
             channel: 0,
@@ -793,6 +862,17 @@ fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
         })
         .unwrap();
     }
+}
+
+#[test]
+fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    let shared = app.node(1).unwrap().clone();
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    play_chord(&mut app);
     assert_eq!(app.node(1), Some(&shared));
     let NodeBody::Notes { events, .. } =
         &app.node(material_rack(&app).focused_stage_id).unwrap().body
@@ -801,6 +881,49 @@ fn a_chord_recorded_during_playback_stays_together_in_the_visit() {
     };
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].chord.len(), 2);
+}
+
+/// "From here" starts a new phrase for the rest of the song. The whole chord joins it, so every
+/// later repeat plays all of it.
+#[test]
+fn a_chord_recorded_from_here_stays_together_in_every_later_repeat() {
+    let mut app = two_visit_app();
+    edit_second_visit(&mut app);
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    app.set_from_here(true);
+    play_chord(&mut app);
+    let whole = |node: &Node| match &node.body {
+        NodeBody::Notes { events, .. } => events.iter().all(|event| event.chord.len() == 2),
+        _ => true,
+    };
+    assert!(app.project().nodes.iter().all(whole));
+}
+
+/// Recording can also start from another lens, where the edit may move the selection.
+#[test]
+fn a_key_recorded_with_the_score_focused_says_where_it_went() {
+    let mut app = two_visit_app();
+    let tile = app.layout().find_kind(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::MaterialOp::SelectMaterialStage {
+        tile,
+        node_id: 1,
+        step: Some(0),
+    })
+    .unwrap();
+    let score = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(cadence_app::pointer::WorkspaceOp::FocusTile(score))
+        .unwrap();
+    app.apply(cadence_app::Action::Play { playing: true })
+        .unwrap();
+    app.toggle_midi_record();
+    play_chord(&mut app);
+    let NodeBody::Notes { events, .. } = &app.node(1).unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(events[0].chord.len(), 2);
+    assert!(app.status().contains("Rec step 1"), "{}", app.status());
 }
 
 #[test]

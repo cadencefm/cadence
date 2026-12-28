@@ -745,6 +745,23 @@ impl App {
         side: Vec<Id>,
         name: Option<String>,
     ) -> Result<Outcome> {
+        self.wrap_with(App::commit_by_id, site, transform, side, name)
+    }
+
+    /// Feed `stage` through `transform`, in the scope the Material Rack shows.
+    pub(crate) fn wrap_stage(&mut self, stage: Id, transform: TransformOp) -> Result<Outcome> {
+        let site = ChainSite::Node(stage);
+        self.wrap_with(App::commit, site, transform, Vec::new(), None)
+    }
+
+    fn wrap_with(
+        &mut self,
+        commit: fn(&mut App, Vec<Edit>, String) -> Result<Outcome>,
+        site: ChainSite,
+        transform: TransformOp,
+        side: Vec<Id>,
+        name: Option<String>,
+    ) -> Result<Outcome> {
         let (input, reader) = self.chain_site_reads(site)?;
         let validated_name = match name {
             Some(raw) if !raw.trim().is_empty() => {
@@ -772,7 +789,8 @@ impl App {
         let display = validated_name.clone().unwrap_or_else(|| body.summary());
         let label = format!("{reader} now plays {display}");
         let redirect = self.chain_site_edit(site, id)?;
-        let out = self.commit_by_id(
+        let out = commit(
+            self,
             vec![
                 Edit::PutNode {
                     node: Node {

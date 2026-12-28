@@ -315,19 +315,18 @@ impl App {
             .map(|p| self.in_scope(p.kind.clone()))
     }
 
-    /// A menu names the stage it was opened on. Its dials read and change the copy that a visit
-    /// or section has of that stage at the moment they are used.
+    /// A menu names the stage it was opened on. Its dials and commands use the copy that a visit
+    /// or section has of that stage at that moment, which an earlier dial can have made.
     fn in_scope(&self, mut kind: RadialPetalKind) -> RadialPetalKind {
         match &mut kind {
-            RadialPetalKind::Sculpt { address, .. }
-            | RadialPetalKind::Action {
-                command:
-                    RadialCommand::ResetParamDefault { address }
-                    | RadialCommand::ExactParamInput { address },
-                ..
-            } => *address = self.control_in_scope(*address),
+            RadialPetalKind::Sculpt { address, .. } => *address = self.control_in_scope(*address),
             RadialPetalKind::NoteSculpt { node_id, .. } => *node_id = self.stage_in_scope(*node_id),
-            RadialPetalKind::Action { .. } | RadialPetalKind::SubRing { .. } => {}
+            RadialPetalKind::Action { command, .. } => {
+                if let Some(stage) = command.stage_mut() {
+                    *stage = self.stage_in_scope(*stage);
+                }
+            }
+            RadialPetalKind::SubRing { .. } => {}
         }
         kind
     }
