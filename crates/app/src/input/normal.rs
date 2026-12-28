@@ -4,7 +4,7 @@
 //! resolve hover-first against [`crate::pointer::HoveredContext`] before falling back to the
 //! focused deck's active selection.
 use super::*;
-use crate::commands::{self as keymap, NormalScope, NormalVerb};
+use crate::commands::{self as keymap, LensSubject, NormalScope, NormalVerb};
 use crate::layout::ScoreInlineFocus;
 use crate::pointer::{HoveredContext, HoveredEntity};
 use crate::verbs::{ObjectCommand, ObjectVerb};
@@ -497,45 +497,36 @@ impl App {
     /// pass from an object that cannot answer to what plays it: the lane of a placement, the rack
     /// of a phrase or insert.
     fn addressed_command(&self, verb: ObjectVerb) -> Result<ObjectCommand, String> {
-        let word = match verb {
-            ObjectVerb::Switch => "mute",
-            ObjectVerb::Solo => "solo",
-            ObjectVerb::Audition => "audition",
-            ObjectVerb::Rename => "rename",
-            ObjectVerb::Delete | ObjectVerb::DeleteContainer => "delete",
+        let (word, passes_on) = match verb {
+            ObjectVerb::Switch => ("mute", true),
+            ObjectVerb::Solo => ("solo", true),
+            ObjectVerb::Audition => ("audition", true),
+            ObjectVerb::Rename => ("rename", false),
+            ObjectVerb::Delete | ObjectVerb::DeleteContainer => ("delete", false),
         };
         let object = self.addressed_object();
-        let own = object.filter(|object| match (verb, object) {
-            (ObjectVerb::Switch, &EntityRef::Node(id)) => self
-                .node(id)
-                .is_some_and(|node| matches!(node.body, NodeBody::Apply { .. })),
-            (ObjectVerb::Switch, EntityRef::Effect(_)) => true,
-            (ObjectVerb::Audition, EntityRef::Node(_) | EntityRef::Placement(_)) => true,
-            (ObjectVerb::Switch | ObjectVerb::Solo | ObjectVerb::Audition, object) => {
-                matches!(object, EntityRef::Lane(_) | EntityRef::Rack(_))
-            }
-            _ => true,
-        });
-        let target = match (verb, own) {
-            (_, Some(object)) => object,
-            (ObjectVerb::Switch | ObjectVerb::Solo | ObjectVerb::Audition, None) => {
-                let plays_on_a_lane = match self.normal_scope() {
-                    NormalScope::ArrangePlacements
-                    | NormalScope::ArrangeEvaluated
-                    | NormalScope::Orbit => true,
-                    NormalScope::Bank => !self.bank_target_is_material(),
-                    _ => false,
-                };
-                if plays_on_a_lane {
-                    let lane = self.addressed_lane();
-                    let lane = lane.ok_or(format!("Choose a placement or lane to {word}"))?;
-                    EntityRef::Lane(lane)
-                } else {
-                    let rack = self.active_track_rack();
-                    EntityRef::Rack(rack.ok_or(format!("Choose a lane or rack to {word}"))?)
-                }
-            }
-            (_, None) => return Err(format!("Choose something to {word}")),
+        let answers = |object: &EntityRef| match verb {
+            ObjectVerb::Switch => match *object {
+                EntityRef::Node(id) => self
+                    .node(id)
+                    .is_some_and(|node| matches!(node.body, NodeBody::Apply { .. })),
+                EntityRef::Lane(_) | EntityRef::Rack(_) | EntityRef::Effect(_) => true,
+                _ => false,
+            },
+            ObjectVerb::Solo => matches!(object, EntityRef::Lane(_) | EntityRef::Rack(_)),
+            ObjectVerb::Audition => matches!(
+                object,
+                EntityRef::Node(_)
+                    | EntityRef::Placement(_)
+                    | EntityRef::Lane(_)
+                    | EntityRef::Rack(_)
+            ),
+            ObjectVerb::Rename | ObjectVerb::Delete | ObjectVerb::DeleteContainer => true,
+        };
+        let target = match object {
+            Some(object) if answers(&object) => object,
+            _ if passes_on => self.played_through(verb, object, word)?,
+            _ => return Err(format!("Choose something to {word}")),
         };
         if verb == ObjectVerb::Solo && target == EntityRef::Rack(RackRef::Master) {
             return Err("Master cannot be soloed".into());
@@ -543,10 +534,48 @@ impl App {
         Ok(verb.on(target))
     }
 
+    /// The lane or rack that plays `object`, or the lens's own when nothing is addressed.
+    fn played_through(
+        &self,
+        verb: ObjectVerb,
+        object: Option<EntityRef>,
+        word: &str,
+    ) -> Result<EntityRef, String> {
+        if let Some(EntityRef::Node(id)) = object {
+            let rack = self.rack_that_plays(id).map(RackRef::Rack);
+            let name = self.project().node_name(id);
+            return Ok(EntityRef::Rack(
+                rack.ok_or(format!("No lane plays {name} yet"))?,
+            ));
+        }
+        let scope = self.normal_scope();
+        let choice = match (scope.subject(), scope) {
+            (LensSubject::Lane, NormalScope::Bank) => {
+                (!self.bank_target_is_material()).then_some("launch slot")
+            }
+            (LensSubject::Lane, _) => Some("placement or lane"),
+            (LensSubject::RackItem | LensSubject::Track, _) => None,
+        };
+        if let Some(choice) = choice {
+            let lane = self.addressed_lane();
+            let lane = lane.ok_or(format!("Choose a {choice} to {word}"))?;
+            return Ok(EntityRef::Lane(lane));
+        }
+        // An insert sounds through its rack. Otherwise audition plays what the keyboard plays.
+        let insert = matches!(object, Some(EntityRef::Effect(_)));
+        let rack = if verb == ObjectVerb::Audition && !insert {
+            self.active_voice_rack_id().map(RackRef::Rack)
+        } else {
+            self.active_track_rack()
+        };
+        let rack = rack.ok_or(format!("Choose a lane or rack to {word}"))?;
+        Ok(EntityRef::Rack(rack))
+    }
+
     /// Runs `verb` on the object under the pointer, otherwise the selected one, or says why it
     /// does nothing. Call it once focus is where the pointer is.
     fn run_addressed_verb(&mut self, verb: ObjectVerb) -> Option<Result<Outcome>> {
-        if self.normal_scope().shows_rack() {
+        if self.normal_scope().subject() == LensSubject::RackItem {
             return self.run_rack_verb(verb);
         }
         Some(match self.addressed_command(verb) {
@@ -716,7 +745,10 @@ impl App {
         }
         self.sync_pointed_object()?;
         match self.normal_scope() {
-            scope if scope.shows_rack() && self.hovered_rack_item().is_none() => {
+            scope
+                if scope.subject() == LensSubject::RackItem
+                    && self.hovered_rack_item().is_none() =>
+            {
                 if let Some((rack, pin)) = self.selected_quick_pin() {
                     return Some(self.begin_rack_rename_pin(rack, pin));
                 }
@@ -1236,6 +1268,61 @@ mod tests {
         app.press_keys(["a"]).unwrap();
         assert!(app.is_any_auditioning(), "{}", app.status());
         assert_eq!(app.audition_node(), None);
+    }
+
+    /// A lane written only in a section still has a phrase to play, and a silence has none.
+    #[test]
+    fn auditioning_finds_what_a_section_writes_on_a_lane() {
+        let (mut app, verse, lanes, _) = verse_song();
+        let phrase = app.project().sheet_items().next().unwrap();
+        let phrase = phrase.as_play().unwrap().node;
+        let launch = app.project().lane(lanes[0]).unwrap().launch.clone();
+        for entry in launch {
+            app.apply(Action::DropLaunchable {
+                lane: lanes[0],
+                node: entry.node,
+            })
+            .unwrap();
+        }
+        click(
+            &mut app,
+            crate::pointer::ScoreOp::SelectArrangeLane { lane_id: lanes[0] },
+        );
+        app.press_keys(["a"]).unwrap();
+        assert_eq!(app.audition_node(), Some(phrase));
+        app.press_keys(["a"]).unwrap();
+
+        app.apply(Action::SilenceLane {
+            lane: lanes[0],
+            start_step: 0,
+            length_steps: 64,
+            section: Some(verse),
+            instance: None,
+        })
+        .unwrap();
+        let silence = app.project().sheets().at(lanes[0], 0).unwrap().id();
+        click_clip(&mut app, lanes[0], silence);
+        let said = app
+            .press_keys(["a"])
+            .map_or_else(|error| format!("{error:#}"), |_| app.status().to_string());
+        assert!(said.contains("Silence"), "{said}");
+        assert!(!app.is_any_auditioning());
+    }
+
+    /// Where a lens shows nothing that can play, `A` plays the instrument the keyboard plays.
+    #[test]
+    fn audition_without_a_selection_plays_the_chosen_strip() {
+        let mut app = App::new_in_memory(Project::demo(), "strips.json".into()).unwrap();
+        let chosen = app.project().lanes[1].rack;
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.apply_pointer_op(crate::pointer::MixerOp::SelectMixerRack(RackRef::Rack(
+            chosen,
+        )))
+        .unwrap();
+        app.open_deck(DeckKind::Macros).unwrap();
+        assert_eq!(app.jam_rack(), Some(chosen));
+        app.press_keys(["a"]).unwrap();
+        assert_eq!(app.preview_audition_rack(), Some(chosen));
     }
 
     #[test]

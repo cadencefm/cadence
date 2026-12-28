@@ -337,10 +337,14 @@ impl App {
     fn audition_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Node(id) if self.audition_node() == Some(id) => self.stop_audition(),
-            EntityRef::Node(id) => self.start_audition(id, None),
+            EntityRef::Node(id) => match self.rack_that_plays(id) {
+                Some(rack) => self.start_audition_on(id, rack, None),
+                None => self.start_audition(id, None),
+            },
             EntityRef::Placement(id) => {
-                let (lane, placement) = self.placement(id).context("Placement missing")?;
-                let (node, rack) = (placement.node, lane.rack);
+                let block = self.block(id).context("Placement missing")?;
+                let node = block.as_play().context("Silence has nothing to play")?.node;
+                let rack = self.lane(block.lane).context("Lane missing")?.rack;
                 self.audition_on_rack(node, rack)
             }
             EntityRef::Lane(id) => {
@@ -350,7 +354,12 @@ impl App {
                     .filter(|(owner, _)| owner.id == id)
                     .map(|(_, placement)| placement.node)
                     .or_else(|| lane.placements.first().map(|placement| placement.node))
-                    .or_else(|| lane.launch.first().map(|entry| entry.node));
+                    .or_else(|| lane.launch.first().map(|entry| entry.node))
+                    .or_else(|| {
+                        let written = self.project().sheet_items();
+                        let mut played = written.filter(|item| item.lane() == id);
+                        played.find_map(|item| item.as_play().map(|placement| placement.node))
+                    });
                 let rack = lane.rack;
                 match phrase {
                     Some(node) => self.audition_on_rack(node, rack),
@@ -373,7 +382,7 @@ impl App {
         }
     }
 
-    fn audition_on_rack(&mut self, node: Id, rack: Id) -> Result<Outcome> {
+    pub(crate) fn audition_on_rack(&mut self, node: Id, rack: Id) -> Result<Outcome> {
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {

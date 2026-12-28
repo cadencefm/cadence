@@ -272,14 +272,11 @@ impl App {
         else {
             return Ok(Outcome::default());
         };
-        if let Some(entry) = slot {
-            let node = entry.node;
-            if self.audition_node() == Some(node) {
-                return self.stop_audition();
-            }
-            return self.start_audition_on(node, rack_id, None);
-        }
-        Ok(Outcome::default())
+        let Some(node) = slot.map(|entry| entry.node) else {
+            self.set_status("No launch slot on this lane to audition");
+            return Ok(Outcome::default());
+        };
+        self.audition_on_rack(node, rack_id)
     }
 
     pub(super) fn bank_parts_release_lane(&mut self) -> Result<Outcome> {
