@@ -196,9 +196,9 @@ impl GraphPage {
         }
     }
 
-    /// Take over the cell this graph drew while it followed a choice made elsewhere. The
-    /// picture stays as it was.
-    fn keep_followed(&mut self, shown: (usize, usize)) {
+    /// Take over the cell this graph draws where that isn't its own cursor: it followed a
+    /// choice made elsewhere, or an edit removed the cursor's cell. The picture stays.
+    fn adopt(&mut self, shown: (usize, usize)) {
         self.viewport = self.viewport_showing(shown);
         (self.col, self.row) = shown;
     }
@@ -256,7 +256,12 @@ impl GraphPage {
     }
 
     pub fn resolve<T>(&self, columns: &[Vec<T>]) -> (usize, usize) {
-        let (col, last) = self.visible_column(columns.len(), |i| columns[i].len());
+        self.drawn_cell(columns.len(), |i| columns[i].len())
+    }
+
+    /// The cell drawn as the cursor: its own, or the nearest that still exists.
+    fn drawn_cell(&self, count: usize, rows: impl Fn(usize) -> usize) -> (usize, usize) {
+        let (col, last) = self.visible_column(count, rows);
         (col, self.row.min(last))
     }
 
@@ -308,6 +313,17 @@ impl GraphLensState {
             GraphMode::Signal => &mut self.signal,
             GraphMode::Composition => &mut self.composition,
         }
+    }
+}
+
+impl GraphLensState {
+    /// Show `mode` for a gesture on it, with its cursor on the cell it draws.
+    fn show(&mut self, project: &Project, mode: GraphMode) -> &mut GraphPage {
+        self.mode = mode;
+        let lengths = mode.lengths(project);
+        let page = self.current_mut();
+        page.adopt(page.drawn_cell(lengths.len(), |i| lengths[i]));
+        page
     }
 }
 
@@ -373,10 +389,10 @@ impl Workspace {
             return;
         };
         if let Some(shown) = signal {
-            graph.signal.keep_followed(shown);
+            graph.signal.adopt(shown);
         }
         if let Some(shown) = composition {
-            graph.composition.keep_followed(shown);
+            graph.composition.adopt(shown);
         }
     }
 
@@ -393,9 +409,9 @@ impl Workspace {
 
     pub(crate) fn point_at_signal_source(
         &mut self,
+        project: &Project,
         tile: Option<TileId>,
-        col: usize,
-        row: usize,
+        cell: (usize, usize),
     ) -> bool {
         let Some(graph) = self.graph_for_gesture(tile) else {
             return false;
@@ -403,8 +419,8 @@ impl Workspace {
         if tile.is_some() && graph.mode != GraphMode::Signal {
             return false;
         }
-        graph.mode = GraphMode::Signal;
-        graph.signal.go_to((col, row), GraphView::Still);
+        let page = graph.show(project, GraphMode::Signal);
+        page.go_to(cell, GraphView::Still);
         true
     }
 
@@ -422,12 +438,12 @@ impl Workspace {
             return None;
         }
         let target = mode.target(project, col, row)?;
-        graph.mode = mode;
+        let page = graph.show(project, mode);
         match pick {
-            GraphPick::Open => graph.current_mut().go_to((col, row), GraphView::Centered),
-            GraphPick::Point => graph.current_mut().go_to((col, row), GraphView::Still),
+            GraphPick::Open => page.go_to((col, row), GraphView::Centered),
+            GraphPick::Point => page.go_to((col, row), GraphView::Still),
             GraphPick::Select => {
-                graph.current_mut().go_to((col, row), GraphView::Still);
+                page.go_to((col, row), GraphView::Still);
                 match target {
                     GraphTarget::Node(id) => self.select_node(Some(id)),
                     GraphTarget::Lane(id) => {

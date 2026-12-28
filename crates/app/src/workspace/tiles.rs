@@ -592,10 +592,10 @@ impl App {
     pub(crate) fn focus_tile(&mut self, tile_id: TileId) -> bool {
         let prev = self.workspace().layout.focus();
         // An unpinned graph shows the chosen stage until it has focus, then its own cursor.
-        // Start that cursor where the graph is, so taking focus moves nothing.
+        // Start that cursor where the graph is, so a click that takes focus moves nothing.
         let follows = |t: &crate::layout::Tile| !t.pinned && t.deck.kind == DeckKind::Graph;
         if tile_id != prev && self.layout().tile(tile_id).is_some_and(follows) {
-            self.sync_graph_cursors_from_selection(tile_id);
+            self.adopt_followed_graph_cell(tile_id);
         }
         if !self.workspace_mut().layout.set_focus(tile_id) {
             return false;
@@ -629,7 +629,7 @@ impl App {
         let tile = self.layout().tile(tile_id).context("Nothing to pin")?;
         let live_target = (!tile.pinned).then(|| self.displayed_target(&tile.deck));
         if !tile.pinned && tile.deck.kind == DeckKind::Graph && self.layout().focus() != tile_id {
-            self.sync_graph_cursors_from_selection(tile_id);
+            self.adopt_followed_graph_cell(tile_id);
         }
         let pinned = self
             .workspace_mut()

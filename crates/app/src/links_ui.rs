@@ -1625,9 +1625,11 @@ impl App {
         let Some(edge) = topology.edges.get(index) else {
             return;
         };
-        if !self
-            .workspace_mut()
-            .point_at_signal_source(tile, edge.from_col, edge.from_row)
+        let source = (edge.from_col, edge.from_row);
+        let owners = self.owners();
+        if !owners
+            .workspace
+            .point_at_signal_source(owners.doc.project(), tile, source)
         {
             return;
         }

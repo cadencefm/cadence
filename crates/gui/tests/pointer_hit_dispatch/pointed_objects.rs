@@ -2,6 +2,7 @@
 //! is over a place that is not an object.
 use super::*;
 use cadence_app::pointer::ScoreOp;
+use cadence_core::material::TransformOp;
 use cadence_core::mixer::{RackModKindTag, RackModTarget};
 
 fn point(app: &mut App, pointer: &mut PointerController, target: HitTarget) {
@@ -356,8 +357,8 @@ fn under(app: &App, [x, y]: [f32; 2]) -> Option<HitTarget> {
     dl.hits().hit_test(x, y).map(|entry| entry.target)
 }
 
-/// Whether the graph draws the cell its cursor is on.
-fn shows_its_cursor(app: &App) -> bool {
+/// The card the graph draws as chosen.
+fn graph_cursor(app: &App) -> HitTarget {
     let (frame, _) = render_frame(app);
     let mut views = frame.decks.iter().map(|slot| &slot.view);
     let cursor = views.find_map(|view| match view {
@@ -371,7 +372,11 @@ fn shows_its_cursor(app: &App) -> bool {
         }),
         _ => None,
     });
-    let cursor = HitTarget::Graph(cursor.unwrap());
+    HitTarget::Graph(cursor.unwrap())
+}
+
+fn shows_its_cursor(app: &App) -> bool {
+    let cursor = graph_cursor(app);
     reachable(app).iter().any(|(card, _)| *card == cursor)
 }
 
@@ -441,6 +446,58 @@ fn a_graph_shows_its_selection_after_a_zoom_or_a_choice_made_elsewhere() {
             assert!(shows_its_cursor(&app), "{mode:?} {card:?}, then another");
         }
     }
+}
+
+#[test]
+fn undoing_the_stage_a_graph_is_on_leaves_the_next_click_in_place() {
+    let undone = || {
+        let mut project = Project::empty();
+        let steps = vec![true; 16];
+        project.nodes.extend((1..=60).map(|id| {
+            let steps = steps.clone();
+            Node::named(id, format!("Gate {id}"), NodeBody::Rhythm { steps })
+        }));
+        let mut app = App::new_in_memory(project, "sources.json".into()).unwrap();
+        app.apply(Action::SelectNode { node: 30 }).unwrap();
+        app.press_keys(["z", "d", "4"]).unwrap();
+        app.set_graph_mode(GraphMode::Signal);
+        let shift = NodeBody::Apply {
+            op: TransformOp::Shift { steps: 1 },
+            main: 30,
+            side: Vec::new(),
+            bypassed: false,
+        };
+        let node = Node::named(61, "Late", shift);
+        let edits = vec![Edit::PutNode { node }];
+        app.apply(Action::Transaction { edits }).unwrap();
+        let late = HitTarget::Graph(GraphHit::SignalNode { col: 1, row: 0 });
+        click(&mut app, &mut PointerController::new(), late);
+        app.apply(Action::Undo).unwrap();
+        app
+    };
+    let still = undone();
+    let cards = card_places(&still);
+    for (hit, _) in reachable(&still) {
+        let mut app = undone();
+        click(&mut app, &mut PointerController::new(), hit);
+        assert_eq!(card_places(&app), cards, "{hit:?}");
+    }
+}
+
+#[test]
+fn clicking_one_graph_leaves_the_card_chosen_in_the_other() {
+    let mut app = crowded_graph(GraphMode::Composition, true);
+    let tile = app.layout().focus();
+    let (card, _) = reachable(&app)[3];
+    click(&mut app, &mut PointerController::new(), card);
+    app.set_graph_mode(GraphMode::Signal);
+    app.press_keys(["2"]).unwrap();
+    let node = app.project().nodes.last().unwrap().id;
+    app.apply(Action::SelectNode { node }).unwrap();
+    let header = HitTarget::Chrome(ChromeHit::TileHeader(tile));
+    click(&mut app, &mut PointerController::new(), header);
+    app.set_graph_mode(GraphMode::Composition);
+    assert_eq!(graph_cursor(&app), card);
 }
 
 #[test]

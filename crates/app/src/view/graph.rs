@@ -532,6 +532,27 @@ impl App {
             .seed_graph_cursors(tile, signal, composition);
     }
 
+    /// Start the graph an unpinned tile shows from the cell it draws. Its other graph keeps
+    /// the cursor it was left with.
+    pub(crate) fn adopt_followed_graph_cell(&mut self, tile: crate::layout::TileId) {
+        let project = self.project();
+        let Some(deck) = self.layout().deck(tile) else {
+            return;
+        };
+        let (signal, composition) = match deck.state.graph.mode() {
+            crate::GraphMode::Signal => (
+                self.resolve_signal_follow_cell(&GraphTarget::columns(project)),
+                None,
+            ),
+            crate::GraphMode::Composition => (
+                None,
+                self.resolve_composition_follow_cell(&super::CompositionTarget::columns(project)),
+            ),
+        };
+        self.workspace_mut()
+            .seed_graph_cursors(tile, signal, composition);
+    }
+
     fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
         let find_target = |needle| crate::workspace::GraphPage::locate(raw_cols, needle);
         let focused_kind = self.layout().focused().map(|d| d.kind);
