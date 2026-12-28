@@ -8,7 +8,8 @@ use crate::view::{compute_placement_density_bins, PlacementDensityBins};
 use crate::{ArrangeView, Document, Id, LiveFlags, Project, RackRef};
 use anyhow::{Context, Result};
 use cadence_core::arrangement_view::{self, ArrangementInspection, ArrangementNote, EventKey};
-use cadence_core::material::Block;
+use cadence_core::material::{Block, Lane, Section, SectionInstance};
+use cadence_core::params::EntityRef;
 pub use marquee::ArrangeSelection;
 pub(crate) use marquee::ScoreRange;
 use std::{
@@ -69,11 +70,88 @@ pub(super) fn block_at(project: &Project, lane: Option<Id>, step: u32, id: Id) -
 
 impl crate::App {
     pub(crate) fn active_orbit_instance_id(&self) -> Option<Id> {
-        self.workspace.score_state().orbit_visit(self.project())
+        self.workspace().score_state().orbit_visit(self.project())
     }
 }
 
 impl ScoreLensState {
+    /// The clip, lane or section this Score addresses. Its bar describes this object and
+    /// its verbs act on it.
+    pub(crate) fn addressed(&self, project: &Project) -> Option<EntityRef> {
+        let clip = || {
+            self.block_in_view(project)
+                .map(|b| EntityRef::Placement(b.id()))
+        };
+        let lane = || self.lane_in_view(project).map(|l| EntityRef::Lane(l.id));
+        let section = || {
+            self.visit_in_view(project)
+                .map(|(_, section)| EntityRef::Section(section.id))
+        };
+        match self.inline_focus {
+            ScoreInlineFocus::Section(_) => section(),
+            ScoreInlineFocus::Lane(_) => lane(),
+            ScoreInlineFocus::Placement(_) | ScoreInlineFocus::Auto => None,
+        }
+        .or_else(clip)
+        .or_else(lane)
+        .or_else(section)
+    }
+
+    pub(crate) fn lane_in_view<'a>(&self, project: &'a Project) -> Option<&'a Lane> {
+        self.position
+            .lane
+            .and_then(|id| project.lane(id))
+            .or_else(|| project.lanes.first())
+    }
+
+    pub(crate) fn block_in_view(&self, project: &Project) -> Option<Block> {
+        let position = &self.position;
+        position
+            .placement
+            .and_then(|id| position.block(project, id))
+            .or_else(|| {
+                let lane = self.lane_in_view(project)?.id;
+                let sheets = project.sheets();
+                let id = sheets.at(lane, u64::from(position.step))?.id();
+                position.block(project, id)
+            })
+    }
+
+    /// The visit under the cursor. Elsewhere, the first visit of the section last chosen,
+    /// or of the song.
+    pub(crate) fn visit_in_view<'a>(
+        &self,
+        project: &'a Project,
+    ) -> Option<(&'a SectionInstance, &'a Section)> {
+        let first = |chosen: Option<Id>| {
+            project
+                .placed_sections()
+                .filter(|(_, section)| chosen.is_none_or(|id| section.id == id))
+                .min_by_key(|(visit, _)| visit.start_step)
+        };
+        let chosen = match self.inline_focus {
+            ScoreInlineFocus::Section(id) => Some(id),
+            _ => None,
+        };
+        project
+            .instance_at(u64::from(self.position.step))
+            .or_else(|| first(chosen))
+            .or_else(|| first(None))
+    }
+
+    fn repair(&mut self, project: &Project, last: u32) {
+        self.position.repair(project, last);
+        let exists = match self.inline_focus {
+            ScoreInlineFocus::Auto => true,
+            ScoreInlineFocus::Placement(id) => project.block(id, None).is_some(),
+            ScoreInlineFocus::Section(id) => project.section(id).is_some(),
+            ScoreInlineFocus::Lane(id) => project.lane(id).is_some(),
+        };
+        if !exists {
+            self.inline_focus = ScoreInlineFocus::Auto;
+        }
+    }
+
     /// Section focus follows its visit. A pickup belongs to the placement's
     /// visit even when the cursor is still inside the preceding section.
     pub(super) fn orbit_visit(&self, project: &Project) -> Option<Id> {
@@ -409,9 +487,9 @@ impl Workspace {
 
     pub(super) fn repair_scores(&mut self, project: &Project) {
         let last = project.arrangement_steps().saturating_sub(1) as u32;
-        self.fallback_score_state.position.repair(project, last);
+        self.fallback_score_state.repair(project, last);
         self.layout
-            .for_each_score_mut(|score| score.position.repair(project, last));
+            .for_each_score_mut(|score| score.repair(project, last));
     }
 
     pub(super) fn activate_score(&mut self, project: &Project) {

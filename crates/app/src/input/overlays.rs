@@ -10,31 +10,32 @@ impl App {
     }
 
     pub(crate) fn open_settings_row(&mut self, row: SettingsCoreRow) {
-        self.overlays.open_settings(row);
-        self.feedback.show("Settings".into());
+        self.overlays_mut().open_settings(row);
+        self.set_status("Settings");
     }
 
     pub(super) fn handle_help_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self.overlays.handle_help_key(key) {
+        match self.overlays_mut().handle_help_key(key) {
             crate::state::HelpAction::Handled => Ok(Outcome::default()),
             crate::state::HelpAction::ToggleTransport => {
-                self.apply_play(!self.session.performance().playing)
+                self.apply_play(!self.session().performance().playing)
             }
         }
     }
 
     pub(super) fn handle_settings_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        match self
+        let owners = self.owners();
+        match owners
             .overlays
-            .handle_settings_key(self.preferences.get(), key)
+            .handle_settings_key(owners.preferences.get(), key)
         {
             SettingsAction::Handled => {}
             SettingsAction::Submit(kind, path) => {
                 if let Err(error) = self.add_config_dir(kind, path) {
-                    self.feedback.show(format!("{error:#}"));
+                    self.set_status(format!("{error:#}"));
                     return Ok(Outcome::default());
                 }
-                self.overlays.finish_directory();
+                self.overlays_mut().finish_directory();
                 return Ok(Outcome {
                     samples_changed: kind == SettingsDirKind::SampleDirs,
                     ..Outcome::default()
@@ -48,7 +49,7 @@ impl App {
                 });
             }
             SettingsAction::PickFolder(request) => {
-                self.feedback.show("Opening native folder picker…".into());
+                self.set_status("Opening native folder picker…");
                 return Ok(Outcome {
                     file_dialog: Some(request),
                     ..Outcome::default()
@@ -81,8 +82,8 @@ impl App {
                 return self.adjust_setting(1, false);
             }
             SettingsRowTarget::AddDir(kind) => {
-                self.overlays.edit_directory(kind);
-                self.feedback.show("Enter a directory path".into());
+                self.overlays_mut().edit_directory(kind);
+                self.set_status("Enter a directory path");
             }
             SettingsRowTarget::DirEntry(_, _) => {
                 self.save_config()?;
@@ -98,7 +99,7 @@ impl App {
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        let page = self.overlays.inspection_viewport().page();
+        let page = self.overlays().inspection_viewport().page();
         let motion = match binding.verb {
             InspectVerb::ReloadSamples => {
                 return Ok(if self.show_assets() {
@@ -119,9 +120,9 @@ impl App {
     }
 
     pub(crate) fn navigate_card(&mut self, motion: CardMove) {
-        if let Some(ActiveOverlay::Card { kind, .. }) = self.overlays.top() {
+        if let Some(ActiveOverlay::Card { kind, .. }) = self.overlays().top() {
             let last = self.card_last_start(*kind);
-            self.overlays.move_card(motion, last);
+            self.overlays_mut().move_card(motion, last);
         }
     }
 
@@ -148,7 +149,7 @@ mod tests {
         assert_eq!(app.status(), "Settings");
         app.press_keys(["a", "x", "Esc"]).unwrap();
         assert!(app.show_settings());
-        assert!(app.overlays.settings().editing().is_none());
+        assert!(app.overlays().settings().editing().is_none());
         assert_eq!(app.status(), "Directory entry cancelled");
         app.press_keys(["Esc"]).unwrap();
         assert!(!app.show_settings());
@@ -159,9 +160,9 @@ mod tests {
     fn cards_start_at_their_own_position_and_dismiss_without_stale_prompts() {
         let mut app = App::new_in_memory(Project::demo(), "cards.json".into()).unwrap();
         app.open_help_view(None, 3);
-        assert_eq!(app.overlays.card_scroll(), Some(3));
+        assert_eq!(app.overlays().card_scroll(), Some(3));
         app.open_card_overlay(OverlayCard::Inspect, 0);
-        assert_eq!(app.overlays.card_scroll(), Some(0));
+        assert_eq!(app.overlays().card_scroll(), Some(0));
         app.apply_pointer_op(
             app.overlay_stamp()
                 .unwrap()
@@ -169,6 +170,6 @@ mod tests {
         )
         .unwrap();
         assert!(app.status().is_empty());
-        assert!(app.overlays.card_scroll().is_none());
+        assert!(app.overlays().card_scroll().is_none());
     }
 }

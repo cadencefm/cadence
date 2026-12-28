@@ -100,7 +100,7 @@ pub enum ScoreControl {
 impl App {
     /// The written value to edit. An unpinned instance starts at its section's pin.
     pub(crate) fn score_pin_native(&self, pin: ScorePin) -> Result<f32> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         if let Some(value) = pin.value(project)? {
             return Ok(value);
         }
@@ -123,7 +123,7 @@ impl App {
         value: Option<f32>,
         coalesce: Option<bool>,
     ) -> Result<Outcome> {
-        let project = self.doc.project();
+        let project = self.doc().project();
         let ScorePin { scope, address } = pin;
         project.validate_address(address)?;
         let owner = scope.label(project)?;
@@ -180,7 +180,7 @@ impl App {
         if direction == 0 {
             return Ok(Outcome::default());
         }
-        let project = self.doc.project();
+        let project = self.doc().project();
         let sign = direction.signum();
         match target {
             ScoreControl::Pin(pin) => {
@@ -264,7 +264,10 @@ impl App {
                 let next = (index as isize + isize::from(sign))
                     .rem_euclid(candidates.len() as isize) as usize;
                 placement.context = candidates[next];
-                let label = format!("Updated {}", self.block_name(block.home, placement.node));
+                let label = format!(
+                    "Updated {}",
+                    self.song_form().block_name(block.home, placement.node)
+                );
                 let edit = self.put_placement(block.lane, placement)?;
                 self.commit_coalesced(
                     vec![edit],

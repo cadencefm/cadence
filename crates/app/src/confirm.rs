@@ -60,7 +60,7 @@ pub(crate) struct Confirmation {
 
 impl App {
     pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
-        let sheet = self.confirmation(self.overlays.confirm()?);
+        let sheet = self.confirmation(self.overlays().confirm()?);
         Some((sheet.title, sheet.message))
     }
 
@@ -79,7 +79,7 @@ impl App {
             if !self.dirty() {
                 return clean;
             }
-            let (message, primary) = if self.doc.is_untitled() {
+            let (message, primary) = if self.doc().is_untitled() {
                 (
                     format!("This project has unsaved changes.\nChoose Save As… before {before}."),
                     Choice::SaveAs,
@@ -125,7 +125,7 @@ impl App {
                 "Save & Open",
             ),
             ConfirmAction::Project(ProjectRequest::ImportExternal(path)) => {
-                let label = find_import_format_for_path(self.io.as_ref(), path)
+                let label = find_import_format_for_path(self.io().as_ref(), path)
                     .map_or("external song", |spec| spec.label);
                 project(
                     plain(
@@ -138,7 +138,7 @@ impl App {
                     "Save & Import",
                 )
             }
-            ConfirmAction::LoadTake { .. } if self.session.takes().needs_confirmation() => {
+            ConfirmAction::LoadTake { .. } if self.session().takes().needs_confirmation() => {
                 Confirmation {
                     title: "UNSAVED TAKE",
                     message:
@@ -180,7 +180,8 @@ impl App {
             ConfirmAction::DeleteSection(id) => plain(
                 "Delete",
                 "DELETE SECTION",
-                self.section_delete_summary(*id)
+                self.song_form()
+                    .delete_question(*id)
                     .unwrap_or_else(|_| "Delete section?".into()),
             ),
             ConfirmAction::DiscardTake { .. } => plain(
@@ -227,20 +228,20 @@ impl App {
 
     pub(crate) fn respond_to_confirm(&mut self, verb: ConfirmVerb) -> Result<Outcome> {
         let Some(choice) = self
-            .overlays
+            .overlays()
             .confirm()
             .and_then(|action| self.confirmation(action).buttons.resolve(verb))
         else {
             return Ok(Outcome::default());
         };
-        let Some(action) = self.overlays.take_confirm() else {
+        let Some(action) = self.overlays_mut().take_confirm() else {
             return Ok(Outcome::default());
         };
         if let ConfirmAction::LoadTake { generation, .. }
         | ConfirmAction::DiscardTake { generation } = &action
         {
             ensure!(
-                *generation == self.session.takes().generation,
+                *generation == self.session().takes().generation,
                 "Take changed. Choose the take action again."
             );
         }
@@ -250,7 +251,7 @@ impl App {
                 self.open_save_before(action);
                 return Ok(Outcome::default());
             }
-            Choice::SaveProject(_) => self.apply_save(self.doc.save_path().clone())?,
+            Choice::SaveProject(_) => self.apply_save(self.doc().save_path().clone())?,
             Choice::SaveTake => {
                 self.finish_active_take()?;
                 self.save_take_action(None)?
@@ -273,7 +274,7 @@ impl App {
             ConfirmAction::Project(request) => self.install_project(request),
             ConfirmAction::LoadTake { path, .. } => {
                 let out = self.load_take_action(path)?;
-                self.overlays.take_file_hub();
+                self.overlays_mut().take_file_hub();
                 Ok(out)
             }
             ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),

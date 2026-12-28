@@ -290,6 +290,7 @@ impl MaterialEditScope {
     pub(crate) fn authored_stage_id(self, project: &cadence_core::material::Project, id: Id) -> Id {
         // A visit inherits the section's replacements. New overrides are keyed by
         // the original authored stage, even when the editor shows an inherited copy.
+        // A control may still name the section's copy after the visit has its own.
         let (visit, section) = match self {
             Self::ThisVisit(iid) => {
                 let visit = project.instance(iid);
@@ -302,14 +303,15 @@ impl MaterialEditScope {
             .into_iter()
             .flat_map(|i| &i.node_overrides)
             .chain(section.into_iter().flat_map(|s| &s.node_overrides));
+        let is_effective_for = |source| {
+            let (effective, _) = project.resolve_node_override(self.override_scope(), source);
+            effective == id
+        };
         let mut current = id;
         for _ in 0..cadence_core::material::MAX_DEPTH {
             let Some(&(source, _)) = bindings.clone().find(|&&(source, replacement)| {
                 replacement == current
-                    && project
-                        .resolve_node_override(self.override_scope(), source)
-                        .0
-                        == id
+                    && (is_effective_for(source) || is_only_a_copy(project, current))
             }) else {
                 break;
             };
@@ -347,6 +349,14 @@ impl MaterialEditScope {
             Self::SharedSource | Self::PlacementLocal(_) => None,
         }
     }
+}
+
+/// Whether sections and visits use `id` in place of another stage and nothing plays it directly.
+fn is_only_a_copy(project: &cadence_core::material::Project, id: Id) -> bool {
+    let sections = project.sections.iter().flat_map(|s| &s.node_overrides);
+    let visits = project.instances.iter().flat_map(|i| &i.node_overrides);
+    let copies = sections.chain(visits).filter(|(_, copy)| *copy == id);
+    project.pointer_counts().get(&id).copied().unwrap_or(0) == copies.count()
 }
 
 /// A placement may recur on any number of section visits. Its identity and
@@ -1772,6 +1782,71 @@ mod tests {
             Deck::new(DeckKind::Pattern, Target::Node(10)),
             Some(Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(20)))),
         )
+    }
+
+    #[test]
+    fn a_sections_copy_stands_for_its_stage_until_something_plays_it_directly() {
+        let mut project = cadence_core::material::Project::demo();
+        let placement = project.lanes[0].placements[0].clone();
+        let stage = project.node(placement.node).unwrap().clone();
+        let [section_copy, visit_copy] = [9001, 9002];
+        for id in [section_copy, visit_copy] {
+            project.nodes.push(cadence_core::material::Node {
+                id,
+                ..stage.clone()
+            });
+        }
+        let (visit, section) = (project.instances[0].id, project.instances[0].section);
+        let owner = project.sections.iter_mut().find(|s| s.id == section);
+        owner.unwrap().node_overrides.push((stage.id, section_copy));
+        let visits = &mut project.instances[0].node_overrides;
+        visits.push((stage.id, visit_copy));
+
+        let scope = MaterialEditScope::ThisVisit(visit);
+        assert_eq!(scope.authored_stage_id(&project, visit_copy), stage.id);
+        assert_eq!(scope.authored_stage_id(&project, section_copy), stage.id);
+
+        project.lanes[0].placements[0].node = section_copy;
+        assert_eq!(
+            scope.authored_stage_id(&project, section_copy),
+            section_copy
+        );
+    }
+
+    #[test]
+    fn a_stage_under_one_added_for_a_visit_keeps_its_own_identity() {
+        use cadence_core::material::{Node, NodeBody, Project, TransformOp};
+        let mut project = Project::demo();
+        let stage = project
+            .node(project.lanes[0].placements[0].node)
+            .unwrap()
+            .clone();
+        let [section_copy, visit_copy, added] = [9001, 9002, 9003];
+        for id in [section_copy, visit_copy] {
+            project.nodes.push(Node {
+                id,
+                ..stage.clone()
+            });
+        }
+        project.nodes.push(Node {
+            id: added,
+            body: NodeBody::Apply {
+                op: TransformOp::Reverse,
+                bypassed: false,
+                main: section_copy,
+                side: vec![],
+            },
+            ..stage.clone()
+        });
+        let (visit, section) = (project.instances[0].id, project.instances[0].section);
+        let owner = project.sections.iter_mut().find(|s| s.id == section);
+        owner.unwrap().node_overrides.push((stage.id, section_copy));
+        let own = &mut project.instances[0].node_overrides;
+        own.extend([(stage.id, added), (section_copy, visit_copy)]);
+
+        let scope = MaterialEditScope::ThisVisit(visit);
+        assert_eq!(scope.authored_stage_id(&project, visit_copy), section_copy);
+        assert_eq!(scope.authored_stage_id(&project, added), stage.id);
     }
 
     #[test]

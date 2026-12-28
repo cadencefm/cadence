@@ -163,7 +163,7 @@ impl App {
     }
 
     fn build_transport_leader_ring(&self) -> RadialRing {
-        let take_label = if self.session.takes().armed {
+        let take_label = if self.session().takes().armed {
             "Disarm Take"
         } else {
             "Arm Take"
@@ -435,7 +435,7 @@ impl App {
                 )
             }
             DeckKind::Arrange => {
-                let cur = self.workspace.arrange().view;
+                let cur = self.workspace().arrange().view;
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -466,7 +466,7 @@ impl App {
                 )
             }
             DeckKind::Graph => {
-                let cur = self.workspace.graph().mode();
+                let cur = self.workspace().graph().mode();
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -514,7 +514,7 @@ impl App {
                 )
             }
             DeckKind::Midi => {
-                let cur = self.capture.devices().tab;
+                let cur = self.capture().devices().tab;
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -563,13 +563,13 @@ impl App {
 
     pub(super) fn next_pattern_scope(&self) -> Option<crate::EditScope> {
         use crate::EditScope;
-        match self.workspace.pattern_scope() {
+        match self.workspace().pattern_scope() {
             EditScope::Placement(_) => Some(EditScope::Definition),
             EditScope::Definition => self
                 .available_pattern_placement(
                     self.selected_node()?,
                     EditScope::Definition,
-                    self.workspace.material_state(),
+                    self.workspace().material_state(),
                 )
                 .map(EditScope::Placement),
         }
@@ -587,7 +587,7 @@ impl App {
                         'w',
                         "Phrase Bloom Halo",
                         RadialCommand::TogglePhraseBloom,
-                        self.workspace.bloom().active().then(|| "ON".into()),
+                        self.workspace().bloom().active().then(|| "ON".into()),
                         false,
                     ));
                 }
@@ -595,7 +595,10 @@ impl App {
                     'e',
                     "Sibling Ghosts",
                     RadialCommand::TogglePatternGhosts,
-                    self.workspace.bloom().ghosts_visible().then(|| "ON".into()),
+                    self.workspace()
+                        .bloom()
+                        .ghosts_visible()
+                        .then(|| "ON".into()),
                     false,
                 ));
                 if let Some(next) = self.next_pattern_scope() {
@@ -633,7 +636,7 @@ impl App {
     }
 
     fn build_stage_leader_ring(&self) -> RadialRing {
-        let count = self.session.staging().map_or(0, <[_]>::len);
+        let count = self.session().staging().map_or(0, <[_]>::len);
         let petals = vec![
             RadialPetal::action(
                 'f',
@@ -807,8 +810,8 @@ mod tests {
         let id = app.project().lanes[0].placements[0].id;
         app.apply_open_local_scope(Some(id)).unwrap();
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.workspace.pattern_scope(), EditScope::Definition);
+        assert_eq!(app.workspace().pattern_scope(), EditScope::Definition);
         app.press_keys(["v", "r"]).unwrap();
-        assert_eq!(app.workspace.pattern_scope(), EditScope::Placement(id));
+        assert_eq!(app.workspace().pattern_scope(), EditScope::Placement(id));
     }
 }

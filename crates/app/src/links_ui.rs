@@ -145,7 +145,7 @@ impl App {
     /// Human-readable short parameter label for a Voice Rack's `InstrumentParam`
     /// using actual zone/module/cable names instead of raw IDs.
     pub(crate) fn format_voice_param_short(&self, rack: Id, param: InstrumentParam) -> String {
-        format_voice_param_short(self.doc.project(), rack, param)
+        format_voice_param_short(self.doc().project(), rack, param)
     }
 
     /// Enumerate every automatable `ParamRef` across Sound and Score addresses
@@ -353,9 +353,11 @@ impl App {
             }
             ParamRef::Zone { rack, zone, .. } => {
                 self.open_rack(RackRef::Rack(rack))?;
-                self.workspace
+                let owners = self.owners();
+                owners
+                    .workspace
                     .select_zone(
-                        self.doc.project(),
+                        owners.doc.project(),
                         rack,
                         crate::workspace::ZoneChoice::Id(zone),
                         Some(RackTab::Zones),
@@ -381,9 +383,11 @@ impl App {
                 rack, zone, module, ..
             } => {
                 self.open_rack(RackRef::Rack(rack))?;
-                self.workspace
+                let owners = self.owners();
+                owners
+                    .workspace
                     .select_zone(
-                        self.doc.project(),
+                        owners.doc.project(),
                         rack,
                         crate::workspace::ZoneChoice::Id(zone),
                         None,
@@ -394,9 +398,11 @@ impl App {
             }
             ParamRef::Cable { rack, zone, cable } => {
                 self.open_rack(RackRef::Rack(rack))?;
+                let owners = self.owners();
                 ensure!(
-                    self.workspace
-                        .reveal_cable(self.doc.project(), rack, zone, cable),
+                    owners
+                        .workspace
+                        .reveal_cable(owners.doc.project(), rack, zone, cable),
                     "Cable missing"
                 );
                 self.update_patchbay_status(rack);
@@ -429,8 +435,10 @@ impl App {
             }
             ParamRef::Macro { index } => {
                 self.push_back();
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), None);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
             }
             ParamRef::Node { node, .. } => {
@@ -452,7 +460,7 @@ impl App {
                 self.open_song_properties(row, false);
             }
             ParamRef::Section { section, .. } => {
-                if self.resolve_placed_section_for_id(section).is_some() {
+                if self.song_form().resolve(section).is_some() {
                     self.open_section_detail(section, true);
                     self.focus_control_for_param(target);
                 } else {
@@ -537,7 +545,7 @@ impl App {
             }
             let rack_name = self.rack(lane.rack).map_or("?", |r| r.name.as_str());
             for (slot, entry) in lane.launch.iter().enumerate() {
-                let nname = self.node_name(entry.node);
+                let nname = self.project().node_name(entry.node);
                 out.push((
                     ChainSite::Launch {
                         lane: lane.id,
@@ -549,7 +557,7 @@ impl App {
             }
             let bar_map = project.bar_map();
             for pl in &lane.placements {
-                let nname = self.node_name(pl.node);
+                let nname = self.project().node_name(pl.node);
                 let bar = bar_map.bar_at_step(pl.start_step.max(0) as u64).bar + 1;
                 out.push((
                     ChainSite::Placement(pl.id),
@@ -560,7 +568,7 @@ impl App {
             for item in project.sheet_items() {
                 if item.lane() == lane.id {
                     if let Some(pl) = item.as_play() {
-                        let nname = self.node_name(pl.node);
+                        let nname = self.project().node_name(pl.node);
                         out.push((
                             ChainSite::Placement(pl.id),
                             format!("{} · § {nname}", lane.name),
@@ -598,8 +606,7 @@ impl App {
                         if let Some(address) = patchbay.cable() {
                             return self.open_param_links_menu(address);
                         }
-                        self.feedback
-                            .show("Click a cable or open a module Panel to manage links".into());
+                        self.set_status("Click a cable or open a module Panel to manage links");
                         return Ok(Outcome::default());
                     }
                     if let Some(ctrl) = self.selected_control() {
@@ -616,39 +623,9 @@ impl App {
         }
 
         if self.mixer_canvas_focused() {
-            self.clamp_mixer_slot();
-            return match self.mixer_ui().slot() {
-                MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Send(_) => {
-                    match self.focused_mixer_parameter() {
-                        Some(address) => self.open_param_links_menu(address),
-                        None => Ok(Outcome::default()),
-                    }
-                }
-                MixerSlot::Insert(idx) => {
-                    if let Some(dev_id) = self.mixer_focused_insert(idx) {
-                        self.open_effect_links_overview_menu(dev_id)
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Duck(idx) => {
-                    if let Some(id) = self.mixer_focused_duck(idx) {
-                        self.begin_workflow(WorkflowKind::EditDuck(id))
-                    } else {
-                        Ok(Outcome::default())
-                    }
-                }
-                MixerSlot::Output => {
-                    let select = "Select a fader, pan, send or effect to manage links";
-                    self.feedback.show(
-                        self.shortcut_hint(crate::commands::NormalVerb::ActivateOrOpen)
-                            .map_or_else(
-                                || select.into(),
-                                |key| format!("{key} opens bus routing · {select}"),
-                            ),
-                    );
-                    Ok(Outcome::default())
-                }
+            return match self.focused_control() {
+                Some(target) => self.open_control_target_links_menu(target),
+                None => Ok(Outcome::default()),
             };
         }
 
@@ -664,9 +641,8 @@ impl App {
             }
         }
 
-        self.feedback.show(
-            "Select a continuous parameter, transform, macro slot or Values node to manage links"
-                .into(),
+        self.set_status(
+            "Select a continuous parameter, transform, macro slot or Values node to manage links",
         );
         Ok(Outcome::default())
     }
@@ -699,8 +675,7 @@ impl App {
                 if let Some(site) = self.outer_chain_site_for_detail() {
                     return self.begin_wrap_control(site, None);
                 }
-                self.feedback
-                    .show("This stage has no automatable parameter".into());
+                self.set_status("This stage has no automatable parameter");
                 Ok(Outcome::default())
             }
             ControlTarget::Score(ScoreControl::Pin(pin)) => {
@@ -740,9 +715,19 @@ impl App {
             | ControlTarget::DuckDepth(id)
             | ControlTarget::DuckRecovery(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
             ControlTarget::Effect(dev_id) => self.open_effect_links_overview_menu(dev_id),
+            ControlTarget::RackOutput(_) => {
+                let select = "Select a fader, pan, send or effect to manage links";
+                self.set_status(
+                    self.shortcut_hint(crate::commands::NormalVerb::ActivateOrOpen)
+                        .map_or_else(
+                            || select.into(),
+                            |key| format!("{key} opens bus routing · {select}"),
+                        ),
+                );
+                Ok(Outcome::default())
+            }
             _ => {
-                self.feedback
-                    .show("Select a continuous parameter or link row to manage links".into());
+                self.set_status("Select a continuous parameter or link row to manage links");
                 Ok(Outcome::default())
             }
         }
@@ -760,7 +745,7 @@ impl App {
             } => (target.clone(), *bypassed),
             _ => bail!("Node is not a Control transform"),
         };
-        let curve_name = self.node_name(curve);
+        let curve_name = self.project().node_name(curve);
         let mut entries = vec![
             (
                 LinkMenuAction::JumpToNode(curve),
@@ -843,7 +828,7 @@ impl App {
     pub(crate) fn open_param_links_menu(&mut self, address: ParamRef) -> Result<Outcome> {
         let (_, label) = self.format_macro_target(address);
         if !address.is_automatable() {
-            self.feedback.show(format!(
+            self.set_status(format!(
                 "{label} is a discrete/structural parameter and cannot be modulated or macro-bound"
             ));
             return Ok(Outcome::default());
@@ -914,7 +899,7 @@ impl App {
                     let curve_id = stage.curve_id;
                     let bypassed = stage.bypassed;
                     if resolve_control_for_rack(&target_name, patch).ok() == Some(voice_param) {
-                        let cname = self.node_name(curve_id);
+                        let cname = self.project().node_name(curve_id);
                         entries.push((
                             LinkMenuAction::JumpToNode(curve_id),
                             format!("Jump to Control curve: {cname}"),
@@ -979,7 +964,7 @@ impl App {
                 "section value override".into(),
             ));
             let sec_bar = self
-                .doc
+                .doc()
                 .project()
                 .bar_map()
                 .bar_at_step(u64::from(sec.start_step))
@@ -1030,7 +1015,7 @@ impl App {
             .find(|m| m.id == mod_id)
             .context("Modulation missing")?
             .clone();
-        let nname = self.node_name(m.node);
+        let nname = self.project().node_name(m.node);
         let entries = vec![
             (
                 LinkMenuAction::JumpToNode(m.node),
@@ -1060,7 +1045,7 @@ impl App {
         };
         let mut entries = Vec::new();
         if let Some(nid) = env_node {
-            let nname = self.node_name(nid);
+            let nname = self.project().node_name(nid);
             entries.push((
                 LinkMenuAction::JumpToNode(nid),
                 format!("Jump to Filter Env node: {nname}"),
@@ -1072,7 +1057,7 @@ impl App {
                 "revert to Groove Bank".into(),
             ));
         } else {
-            self.feedback.show("Filter Env uses Groove Bank".into());
+            self.set_status("Filter Env uses Groove Bank");
             return Ok(Outcome::default());
         }
         self.open_link_menu_picker(format!("FILTER ENV · {dev_name}"), entries)
@@ -1117,7 +1102,7 @@ impl App {
             .iter()
             .filter(|m| matches!(m.target, ParamRef::Effect { device: d, .. } if d == device))
         {
-            let nname = self.node_name(m.node);
+            let nname = self.project().node_name(m.node);
             entries.push((
                 LinkMenuAction::JumpToNode(m.node),
                 format!("Jump to Mod node: {nname}"),
@@ -1136,7 +1121,7 @@ impl App {
         }
         if let EffectKind::Filter(fp) = dev.kind {
             if let Some(nid) = fp.env_node_id {
-                let nname = self.node_name(nid);
+                let nname = self.project().node_name(nid);
                 entries.push((
                     LinkMenuAction::JumpToNode(nid),
                     format!("Jump to Filter Env: {nname}"),
@@ -1276,8 +1261,7 @@ impl App {
         }
 
         if entries.is_empty() {
-            self.feedback
-                .show(format!("'{node_name}' has no downstream consumers"));
+            self.set_status(format!("'{node_name}' has no downstream consumers"));
             return Ok(Outcome::default());
         }
         self.open_link_menu_picker(format!("CONSUMERS · {node_name}"), entries)
@@ -1288,8 +1272,10 @@ impl App {
         match action {
             LinkMenuAction::JumpToMacro { index, binding } => {
                 self.push_back();
-                self.workspace
-                    .focus_macro(self.doc.project(), usize::from(index), binding);
+                let owners = self.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), binding);
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros))?;
                 Ok(Outcome::default())
             }
@@ -1419,7 +1405,7 @@ impl App {
                     None => {
                         // Create a new unnamed 16-step Ramp Values curve + wrap atomically via WrapControl.
                         let (input, _reader) = self.chain_site_input_and_reader(site)?;
-                        let ids = self.doc.fresh_ids(2)?;
+                        let ids = self.doc().fresh_ids(2)?;
                         let (curve_id, stage_id) = (ids[0], ids[1]);
                         let curve_node = Node::new(
                             curve_id,
@@ -1479,7 +1465,7 @@ impl App {
             }
             LinkMenuAction::UnlinkSectionHarmony(section) => {
                 let mut updated = self
-                    .doc
+                    .doc()
                     .project()
                     .section(section)
                     .context("Section missing")?
@@ -1500,7 +1486,7 @@ impl App {
             }
             LinkMenuAction::PickSiteForCurveControl(curve_id) => {
                 let sites = self.candidate_control_sites(None);
-                let cname = self.node_name(curve_id);
+                let cname = self.project().node_name(curve_id);
                 let entries: Vec<_> = sites
                     .into_iter()
                     .map(|(site, name, detail)| {
@@ -1517,7 +1503,7 @@ impl App {
                 self.open_link_menu_picker(format!("CONTROL CHAIN · {cname}"), entries)
             }
             LinkMenuAction::PickTargetForCurveControl { site, curve } => {
-                let cname = self.node_name(curve);
+                let cname = self.project().node_name(curve);
                 let rack_id = match site {
                     ChainSite::Launch { lane, .. } => self.lane(lane).map(|l| l.rack),
                     ChainSite::Placement(id) => self.placement(id).map(|(l, _)| l.rack),
@@ -1532,7 +1518,7 @@ impl App {
                         if !seen.contains(&vp) && patch.supports_automatable_param(vp) {
                             seen.push(vp);
                             let target_name = canonical_control_target_name(patch, vp);
-                            let label = format_voice_param_short(self.doc.project(), rid, vp);
+                            let label = format_voice_param_short(self.doc().project(), rid, vp);
                             entries.push((
                                 LinkMenuAction::WrapControlAtSite {
                                     site,
@@ -1622,8 +1608,8 @@ impl App {
                 if has_custom {
                     Some(self.set_filter_env_source(device, None))
                 } else {
-                    self.feedback.show(
-                        "Filter already uses the Groove Bank · choose a node to replace it".into(),
+                    self.set_status(
+                        "Filter already uses the Groove Bank · choose a node to replace it",
                     );
                     Some(Ok(Outcome::default()))
                 }
@@ -1644,14 +1630,14 @@ impl App {
             return;
         };
         if !self
-            .workspace
+            .workspace_mut()
             .reveal_signal_source(tile, edge.from_col, edge.from_row)
         {
             return;
         }
         let from_name = self.graph_target_label(edge.from);
         let to_name = self.graph_target_label(edge.to);
-        self.feedback.show(format!(
+        self.set_status(format!(
             "{} cable · {from_name} → {to_name}",
             edge.kind.label()
         ));
@@ -1682,8 +1668,7 @@ impl App {
 
         let cables = self.graph_removable_cables(target);
         if cables.is_empty() {
-            self.feedback
-                .show("No removable cables attached to selected node".into());
+            self.set_status("No removable cables attached to selected node");
             return Ok(Outcome::default());
         }
         if cables.len() == 1 {

@@ -140,7 +140,7 @@ impl App {
     /// Publish bounded growing recording peaks from the off-RT host drainer (`HostRecorder`)
     /// so `DeckKind::Sample` renders the captured waveform in real time while recording.
     pub fn set_recording_preview_peaks(&mut self, peaks: Vec<(f32, f32)>) {
-        self.capture.update_recording_peaks(peaks);
+        self.capture_mut().update_recording_peaks(peaks);
     }
 
     /// Default recording destination matching `default_bounce_target()` 1:1:
@@ -154,7 +154,7 @@ impl App {
     /// arms/starts with smart defaults (`t A → Enter`).
     pub(crate) fn open_record_dialog(&mut self) -> Result<Outcome> {
         let target = self.default_record_target();
-        let bar_map = self.doc.project().bar_map();
+        let bar_map = self.doc().project().bar_map();
         let default_bars = self.playing_loop().filter(|(s, e)| e > s).map(|(s, e)| {
             let b0 = bar_map.bar_at_step(u64::from(s)).bar;
             let b1 = bar_map.bars_covering(u64::from(e)).max(b0 + 1);
@@ -164,7 +164,7 @@ impl App {
         let origin = Some(self.navigation());
         let ctx = self.workflow_context();
         let draft = drafts::WorkflowDraft::record(
-            self.doc.project(),
+            self.doc().project(),
             ctx,
             RecordingMode::Quantized,
             default_bars,
@@ -180,10 +180,10 @@ impl App {
     /// - `Armed` → disarm cleanly
     /// - `Recording` → stop & finalize into a 24-bit WAV
     pub(crate) fn toggle_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording().phase {
+        match self.capture().recording().phase {
             CapturePhase::Idle => {
                 if self.config().audio_input_device.is_none() {
-                    self.feedback.show(INPUT_REQUIRED.into());
+                    self.set_status(INPUT_REQUIRED);
                     return Ok(Outcome::default());
                 }
                 self.start_audio_recording(StartRecordingOpts::default())
@@ -191,7 +191,7 @@ impl App {
             CapturePhase::Armed => self.cancel_audio_recording(),
             CapturePhase::Recording => self.stop_audio_recording(),
             CapturePhase::Finishing => {
-                self.feedback.show("Finalizing audio recording…".into());
+                self.set_status("Finalizing audio recording…");
                 Ok(Outcome::default())
             }
         }
@@ -200,9 +200,9 @@ impl App {
     /// Arm or start live audio input recording with explicit or smart-default options.
     pub(crate) fn start_audio_recording(&mut self, opts: StartRecordingOpts) -> Result<Outcome> {
         ensure!(
-            !self.capture.recording().is_active(),
+            !self.capture().recording().is_active(),
             "Audio recording is already {} · stop or cancel it first",
-            self.capture.recording().phase.label()
+            self.capture().recording().phase.label()
         );
         ensure!(
             self.config().audio_input_device.is_some(),
@@ -226,32 +226,38 @@ impl App {
             matches!(target, BounceTarget::NewSampler) && mode != RecordingMode::Free
         });
 
-        let destination = SampleDestination::bind(target, &self.doc)?;
+        let destination = SampleDestination::bind(target, self.doc())?;
         let (relative_path, output_path) =
             self.unique_sample_paths("samples/recordings", &file_slug_base, "rec")?;
-        let starts_transport = mode != RecordingMode::Free && !self.session.performance().playing;
+        let starts_transport = mode != RecordingMode::Free && !self.session().performance().playing;
         let mut out = Outcome::default();
         let (punch_in_abs_step, punch_in_song_step, punch_out_abs_step, quantized) = match mode {
             RecordingMode::Free => {
-                let song_step = self.workspace.arrange().step;
-                (self.session.performance().next_step, song_step, None, false)
+                let song_step = self.workspace().arrange().step;
+                (
+                    self.session().performance().next_step,
+                    song_step,
+                    None,
+                    false,
+                )
             }
             RecordingMode::Quantized | RecordingMode::CountIn => {
-                let bar_map = self.doc.project().bar_map();
+                let bar_map = self.doc().project().bar_map();
                 let loop_region = self.playing_loop().filter(|(s, e)| e > s);
-                if self.session.performance().playing {
-                    let base_punch_in =
-                        if let Some((ls, _)) = loop_region.filter(|_| opts.bars.is_none()) {
-                            self.next_abs_step_at_song_step(u64::from(ls))
-                        } else {
-                            self.session
-                                .performance()
-                                .boundary(self.doc.project(), self.doc.project().timing.launch)?
-                        };
+                if self.session().performance().playing {
+                    let base_punch_in = if let Some((ls, _)) =
+                        loop_region.filter(|_| opts.bars.is_none())
+                    {
+                        self.next_abs_step_at_song_step(u64::from(ls))
+                    } else {
+                        self.session()
+                            .performance()
+                            .boundary(self.doc().project(), self.doc().project().timing.launch)?
+                    };
                     let count_in_steps: u64 = if mode == RecordingMode::CountIn {
                         let base_song = self
                             .song_position_opt(base_punch_in)
-                            .unwrap_or(u64::from(self.workspace.arrange().step));
+                            .unwrap_or(u64::from(self.workspace().arrange().step));
                         let bar_idx = bar_map.bar_at_step(base_song).bar;
                         u64::from(bar_map.bar_span(bar_idx).length_steps)
                     } else {
@@ -260,7 +266,7 @@ impl App {
                     let punch_in = base_punch_in + count_in_steps;
                     let punch_in_song = self
                         .song_position_opt(punch_in)
-                        .unwrap_or(u64::from(self.workspace.arrange().step))
+                        .unwrap_or(u64::from(self.workspace().arrange().step))
                         as u32;
                     let punch_out = if let Some(bars) = opts.bars {
                         let start_bar = bar_map.bar_at_step(u64::from(punch_in_song)).bar;
@@ -280,7 +286,7 @@ impl App {
                     let target_song_step = if let Some((ls, _)) = loop_region {
                         ls
                     } else {
-                        bar_map.snap_bar_down(u64::from(self.workspace.arrange().step)) as u32
+                        bar_map.snap_bar_down(u64::from(self.workspace().arrange().step)) as u32
                     };
                     let target_bar = bar_map.bar_at_step(u64::from(target_song_step)).bar;
                     let lead_in_steps = if mode == RecordingMode::CountIn {
@@ -312,7 +318,7 @@ impl App {
                     let cue_out =
                         self.cue_song_with_region(cue_step as usize, true, preserve_region)?;
                     out.merge(cue_out);
-                    let start_abs = self.session.performance().next_step;
+                    let start_abs = self.session().performance().next_step;
                     let punch_in = start_abs + lead_in_steps;
                     let punch_in_song =
                         self.song_position_opt(punch_in)
@@ -331,10 +337,10 @@ impl App {
             }
         };
 
-        let inv = &self.capture.devices().inventory;
+        let inv = &self.capture().devices().inventory;
         let in_sr = inv
             .active_input_sample_rate
-            .max(self.capture.recording().input_sample_rate)
+            .max(self.capture().recording().input_sample_rate)
             .max(self.effective_audio_sample_rate(0));
         let in_ms = if inv.active_input_buffer_frames > 0 && in_sr > 0 {
             inv.active_input_buffer_frames as f32 * 1000.0 / in_sr as f32
@@ -373,7 +379,7 @@ impl App {
             arm_spec,
         };
 
-        self.feedback.show(match mode {
+        self.set_status(match mode {
             RecordingMode::Free => {
                 format!("● Recording {rack_name} (free)")
             }
@@ -386,7 +392,7 @@ impl App {
                     let bars = if let Some(b) = opts.bars {
                         b as u64
                     } else {
-                        let bar_map = self.doc.project().bar_map();
+                        let bar_map = self.doc().project().bar_map();
                         let start_bar = bar_map.bar_at_step(u64::from(punch_in_song_step)).bar;
                         let span = end.saturating_sub(punch_in_abs_step).max(1);
                         let end_song = u64::from(punch_in_song_step).saturating_add(span);
@@ -407,22 +413,22 @@ impl App {
             }
         });
 
-        out.recording_command = Some(self.capture.begin_recording(request));
+        out.recording_command = Some(self.capture_mut().begin_recording(request));
         Ok(out)
     }
 
     /// Stop an active recording cleanly (finalizing into WAV) or disarm if armed.
     pub(crate) fn stop_audio_recording(&mut self) -> Result<Outcome> {
-        match self.capture.recording().phase {
+        match self.capture().recording().phase {
             CapturePhase::Idle => {
-                self.feedback.show("No audio recording is active".into());
+                self.set_status("No audio recording is active");
                 Ok(Outcome::default())
             }
             CapturePhase::Armed => self.cancel_audio_recording(),
             CapturePhase::Recording | CapturePhase::Finishing => {
-                self.feedback.show("Finalizing audio recording…".into());
+                self.set_status("Finalizing audio recording…");
                 Ok(Outcome {
-                    recording_command: Some(self.capture.finish_recording()),
+                    recording_command: Some(self.capture_mut().finish_recording()),
                     ..Outcome::default()
                 })
             }
@@ -431,12 +437,12 @@ impl App {
 
     /// Cancel an armed or active recording immediately without writing a WAV.
     pub(crate) fn cancel_audio_recording(&mut self) -> Result<Outcome> {
-        let was_active = self.capture.recording().is_active();
-        self.capture.reset_recording();
-        self.feedback.show(if was_active {
-            "Audio recording cancelled".into()
+        let was_active = self.capture().recording().is_active();
+        self.capture_mut().reset_recording();
+        self.set_status(if was_active {
+            "Audio recording cancelled"
         } else {
-            "No audio recording to cancel".into()
+            "No audio recording to cancel"
         });
         Ok(Outcome {
             recording_command: was_active.then_some(RecordingHostCommand::Cancel),
@@ -447,7 +453,7 @@ impl App {
     /// Hook called by `apply_stop` and `apply_play(false)` so stopping transport cleanly
     /// finalizes an active recording (or disarms an armed quantized recording).
     pub(crate) fn handle_recording_on_transport_stop(&mut self, out: &mut Outcome) {
-        if let Some(command) = self.capture.stop_synced_recording() {
+        if let Some(command) = self.capture_mut().stop_synced_recording() {
             out.recording_command = Some(command);
         }
     }
@@ -457,8 +463,8 @@ impl App {
     /// arranged `Placement`) or target `RackZone` in ONE atomic undoable commit.
     pub fn complete_recording(&mut self, completed: CompletedRecording) -> Result<Outcome> {
         let req = &completed.request;
-        self.capture.complete_recording(req)?;
-        let step_secs = self.doc.compiled().step_seconds().max(0.01);
+        self.capture_mut().complete_recording(req)?;
+        let step_secs = self.doc().compiled().step_seconds().max(0.01);
         let recorded_steps = if let Some(end) = req.punch_out_abs_step {
             end.saturating_sub(req.punch_in_abs_step).max(1)
         } else if completed.actual_end_abs_step > completed.actual_start_abs_step {
@@ -528,7 +534,7 @@ impl App {
     pub fn reject_recording_arm(&mut self, request: &Arc<RecordingRequest>, message: String) {
         if self.recording().owns(request) {
             if request.starts_transport {
-                self.session.set_playing(false);
+                self.session_mut().set_playing(false);
             }
             self.fail_recording(message);
         }
@@ -537,14 +543,14 @@ impl App {
     /// Clear active recording state and report an actionable status if the host fails
     /// to finalize or write the recorded WAV.
     pub fn fail_recording(&mut self, message: impl Into<String>) {
-        self.capture.fail_recording(message.into());
-        self.feedback.clear();
+        self.capture_mut().fail_recording(message.into());
+        self.feedback_mut().clear();
     }
 
     /// Sync live `RecordingState` with [`AudioSnapshot::input`] each frame.
     pub fn observe_audio_recording(&mut self, snapshot: &AudioSnapshot) {
-        if let Some(message) = self.capture.observe_input(snapshot.input) {
-            self.feedback.show(message);
+        if let Some(message) = self.capture_mut().observe_input(snapshot.input) {
+            self.set_status(message);
         }
     }
 
@@ -557,8 +563,8 @@ impl App {
     /// Compute the next monotonic absolute step at or after `live.next_step` whose song
     /// position aligns with `target_song_step` (used for Loop Region punch-in).
     fn next_abs_step_at_song_step(&self, target_song_step: u64) -> u64 {
-        let now = self.session.performance().next_step;
-        let seg = self.session.performance().heard_segment();
+        let now = self.session().performance().next_step;
+        let seg = self.session().performance().heard_segment();
         if let Some((_, loop_len)) = seg.region {
             if loop_len > 0 {
                 let cur_song = self.song_position_opt(now).unwrap_or(0);
@@ -573,7 +579,7 @@ impl App {
                 return now.saturating_add(delta);
             }
         }
-        let song_len = (self.doc.project().arrangement_steps().max(1)) as u64;
+        let song_len = (self.doc().project().arrangement_steps().max(1)) as u64;
         let cur_song = self.song_position_opt(now).unwrap_or(0);
         if cur_song == target_song_step {
             now

@@ -153,7 +153,7 @@ impl App {
         bank: &'a crate::BankUiState,
         focused: bool,
     ) -> &'a crate::input::MaterialQuery {
-        self.overlays
+        self.overlays()
             .search_query()
             .filter(|_| focused)
             .unwrap_or_else(|| bank.query())
@@ -177,9 +177,9 @@ impl App {
     pub fn bank_sections_view(&self) -> Vec<BankSectionItem> {
         let project = self.project();
         let heard = self.song_step_heard();
-        let heard_section = self.section_heard_at(heard);
+        let heard_section = self.song_form().at(heard).map(|placed| placed.section);
         let queued_section_start: Option<u64> = self
-            .session
+            .session()
             .performance()
             .pending()
             .iter()
@@ -187,7 +187,8 @@ impl App {
                 Change::Timeline { segment } => Some(segment.song),
                 _ => None,
             });
-        let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
+        let queued_section =
+            queued_section_start.and_then(|start| self.song_form().section_starting_at(start));
         let staged_section = self.staged_section();
         let bar_map = project.bar_map();
         self.effective_bank_sections()
@@ -202,9 +203,7 @@ impl App {
                     .unwrap_or(project.time_signature)
                     .steps_per_bar();
                 Some(BankSectionItem {
-                    instance: self
-                        .resolve_placed_section_for_id(id)
-                        .map(|placed| placed.instance),
+                    instance: self.song_form().resolve(id).map(|placed| placed.instance),
                     key_char: SECTION_KEYS.get(i).copied(),
                     name: s.name.clone(),
                     start_bar: instances.first().map(|instance| {
@@ -240,7 +239,7 @@ impl App {
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
             let overriding = self
-                .session
+                .session()
                 .performance()
                 .lane_state(lane_id)
                 .map(|s| s.entry);
@@ -262,7 +261,7 @@ impl App {
                     .min(total_launches - window)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.session.performance().pending().iter().any(|p| {
+                    self.session().performance().pending().iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -284,7 +283,7 @@ impl App {
                 .skip(launch_window_start)
                 .take(window)
                 .map(|(n, slot)| {
-                    let pending = self.session.performance().pending().iter().find(|p| {
+                    let pending = self.session().performance().pending().iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {
@@ -388,7 +387,7 @@ impl App {
             material_follow_selection: bank.follows_material(),
             lane_scroll: bank.lane_scroll(),
             lane_follow_selection: bank.follows_lanes(),
-            search_query: (focused && self.overlays.search_query().is_some()
+            search_query: (focused && self.overlays().search_query().is_some()
                 || !query.as_str().is_empty())
             .then(|| query.as_str().to_owned()),
             section_bank,

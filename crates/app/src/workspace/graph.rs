@@ -460,8 +460,10 @@ mod tests {
         )
         .unwrap();
         app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.25, None);
-        app.workspace
-            .pan_graph(app.doc.project(), Some(signal), 2, 0, None);
+        let owners = app.owners();
+        owners
+            .workspace
+            .pan_graph(owners.doc.project(), Some(signal), 2, 0, None);
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let DeckView::Graph(view) = &frame
             .decks
@@ -477,7 +479,7 @@ mod tests {
         assert_eq!(frame.focused, composition);
         assert_eq!(app.graph_mode(), GraphMode::Composition);
         assert_eq!(
-            app.workspace.graph().current().viewport(),
+            app.workspace().graph().current().viewport(),
             GraphViewport::default()
         );
         app.apply_pointer_op(WorkspaceOp::SetTileKind {
@@ -487,12 +489,14 @@ mod tests {
         .unwrap();
         app.apply_pointer_op(WorkspaceOp::FocusTile(composition))
             .unwrap();
-        let fallback = app.workspace.fallback_graph;
-        let before = *app.workspace.graph();
+        let fallback = app.workspace().fallback_graph;
+        let before = *app.workspace().graph();
         app.zoom_horizontal_at(DeckKind::Graph, Some(signal), 1.5, None);
-        app.workspace
-            .pan_graph(app.doc.project(), Some(signal), 2, 1, None);
-        assert_eq!(app.workspace.graph(), &before);
-        assert_eq!(app.workspace.fallback_graph, fallback);
+        let owners = app.owners();
+        owners
+            .workspace
+            .pan_graph(owners.doc.project(), Some(signal), 2, 1, None);
+        assert_eq!(app.workspace().graph(), &before);
+        assert_eq!(app.workspace().fallback_graph, fallback);
     }
 }

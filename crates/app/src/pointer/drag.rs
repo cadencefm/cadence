@@ -91,7 +91,7 @@ impl DragOp {
             } => {
                 let block = app.block(placement_id).context("Placement missing")?;
                 let key = app
-                    .input
+                    .input()
                     .drag()
                     .key(CoalesceKey::PlacementShape(placement_id));
                 app.set_placement_span_with_lane_and_key(
@@ -118,7 +118,7 @@ impl DragOp {
                     .max(4);
                 let length = new_length_steps.max(min_len);
                 let key = app
-                    .input
+                    .input()
                     .drag()
                     .key(CoalesceKey::PlacementShape(placement_id));
                 app.set_placement_span_with_lane_and_key(
@@ -137,7 +137,7 @@ impl DragOp {
                 delta_lane,
                 delta_steps,
             } => {
-                let key = app.input.drag().group_key();
+                let key = app.input().drag().group_key();
                 app.move_or_duplicate_arrange_group(
                     &items,
                     delta_lane,
@@ -151,7 +151,7 @@ impl DragOp {
                 delta_midi,
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(None);
-                let key = app.input.drag().group_key();
+                let key = app.input().drag().group_key();
                 app.move_or_duplicate_selected_pattern_notes(
                     delta_step,
                     delta_midi,
@@ -163,9 +163,9 @@ impl DragOp {
                 app.lock_pattern_pitch_viewport_for_edit(Some(midi));
                 let node = app.selected_node().unwrap_or(0);
                 let max_step = app.current_length().saturating_sub(1);
-                let key = app.input.drag().key(CoalesceKey::NodeStep {
+                let key = app.input().drag().key(CoalesceKey::NodeStep {
                     node,
-                    scope: app.workspace.pattern_scope(),
+                    scope: app.workspace().pattern_scope(),
                     step: step.min(max_step),
                 });
                 app.paint_step_note_with_gate_and_key(step, midi, gate, key)
@@ -177,9 +177,9 @@ impl DragOp {
             } => {
                 app.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
                 let node = app.selected_node().unwrap_or(0);
-                let key = app.input.drag().key(CoalesceKey::NodeStep {
+                let key = app.input().drag().key(CoalesceKey::NodeStep {
                     node,
-                    scope: app.workspace.pattern_scope(),
+                    scope: app.workspace().pattern_scope(),
                     step: to_step,
                 });
                 app.move_or_duplicate_step_note(from, to_step, to_midi, false, Some(key))
@@ -203,14 +203,17 @@ impl DragOp {
             Self::SetValuePoint { index, value } => Self::set_value_point(app, index, value),
             Self::NudgeControlRow { row, delta } => {
                 app.set_control_cursor(row);
-                app.nudge_control(delta, false, app.input.drag().is_active())
+                app.nudge_control(delta, false, app.input().drag().is_active())
             }
             Self::SetParamNormalized { address, norm } => {
                 app.pointer_set_param_normalized(address, norm)
             }
             Self::SetParamPairNormalized { a, b } => Self::set_param_pair_normalized(app, a, b),
             Self::SetRackFader { rack, norm } => {
-                app.workspace.select_mixer_strip(app.doc.project(), rack);
+                let owners = app.owners();
+                owners
+                    .workspace
+                    .select_mixer_strip(owners.doc.project(), rack);
                 app.pointer_set_param_normalized(
                     ParamRef::Out {
                         rack,
@@ -220,7 +223,10 @@ impl DragOp {
                 )
             }
             Self::SetRackPan { rack, norm } => {
-                app.workspace.select_mixer_strip(app.doc.project(), rack);
+                let owners = app.owners();
+                owners
+                    .workspace
+                    .select_mixer_strip(owners.doc.project(), rack);
                 app.pointer_set_param_normalized(
                     ParamRef::Out {
                         rack,
@@ -230,10 +236,12 @@ impl DragOp {
                 )
             }
             Self::SetMacroValue { index, value } => {
-                app.workspace
-                    .focus_macro(app.doc.project(), usize::from(index), None);
+                let owners = app.owners();
+                owners
+                    .workspace
+                    .focus_macro(owners.doc.project(), usize::from(index), None);
                 let target = ParamRef::Macro { index };
-                let key = app.input.drag().param_key(target);
+                let key = app.input().drag().param_key(target);
                 app.set_macro_normalized_with_key(index, value, Some(key))
             }
             Self::ScrubRadialPetal { stamp, index, norm } => {
@@ -249,7 +257,7 @@ impl DragOp {
                 offset_steps,
             } => {
                 let key = app
-                    .input
+                    .input()
                     .drag()
                     .key(CoalesceKey::PlacementOffset(placement_id));
                 app.set_score_offset(placement_id, offset_steps, Some((key, true)))
@@ -265,9 +273,9 @@ impl DragOp {
         let Some(node) = app.selected_node() else {
             return Ok(Outcome::default());
         };
-        let key = app.input.drag().key(CoalesceKey::NodeStep {
+        let key = app.input().drag().key(CoalesceKey::NodeStep {
             node,
-            scope: app.workspace.pattern_scope(),
+            scope: app.workspace().pattern_scope(),
             step,
         });
         app.adjust_pattern_voices(step, voice, adjustment, key)
@@ -286,7 +294,7 @@ impl DragOp {
             })
             .unwrap_or(1);
         let step = index.min(period.saturating_sub(1));
-        let key = app.input.drag().key(CoalesceKey::NodeValue {
+        let key = app.input().drag().key(CoalesceKey::NodeValue {
             node: node_id,
             step,
         });
@@ -298,7 +306,7 @@ impl DragOp {
         a: (ParamRef, f32),
         b: (ParamRef, f32),
     ) -> Result<Outcome> {
-        let key = app.input.drag().pair_key(a.0, b.0);
+        let key = app.input().drag().pair_key(a.0, b.0);
         app.set_param_pair_normalized_with_key(a, b, key)
     }
 }

@@ -803,7 +803,7 @@ fn visit_property_edit_clones_the_inherited_section_stage_and_keeps_the_authored
     assert_eq!(material_rack(&app).focused_stage_id, section_stage);
     set_scope(&mut app, MaterialEditScope::ThisVisit(41));
     assert_eq!(material_rack(&app).focused_stage_id, section_stage);
-    app.press_keys(["r"]).unwrap();
+    app.press_keys(["q", "t", "c", "e"]).unwrap();
     let sheet = app.authoring_view().expect("properties of inherited stage");
     assert_eq!(sheet.text, "Build chord");
     app.press_keys([

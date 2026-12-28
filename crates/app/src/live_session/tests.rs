@@ -39,7 +39,7 @@ fn launch(app: &App) -> Action {
 fn reject_window(app: &mut App, action: impl FnOnce(&mut App) -> anyhow::Result<()>) {
     let clock = (app.transport_step(), app.transport_next(), app.playing());
     let next = u64::MAX - 256;
-    app.session.set_clock(next - 1, next, true);
+    app.session_mut().set_clock(next - 1, next, true);
     let before = app.live_state();
     let project = app.project().clone();
     let heard = app.live().heard_snapshot();
@@ -65,7 +65,7 @@ fn reject_window(app: &mut App, action: impl FnOnce(&mut App) -> anyhow::Result<
     assert_eq!(app.revision(), revision);
     assert_eq!(app.dirty(), dirty);
     assert_eq!(app.staging(), stage.as_deref());
-    app.session.set_clock(clock.0, clock.1, clock.2);
+    app.session_mut().set_clock(clock.0, clock.1, clock.2);
 }
 
 #[test]

@@ -76,12 +76,12 @@ impl SampleOp {
                 Self::move_sample_slice(app, target, index, frame)
             }
             Self::NudgeSampleToolbar { field_idx, delta } => {
-                if app.workspace.select_sample_field(field_idx).is_some() {
+                if app.workspace_mut().select_sample_field(field_idx).is_some() {
                     return app.nudge_sample_deck(
                         target,
                         delta,
                         false,
-                        app.input.drag().is_active(),
+                        app.input().drag().is_active(),
                     );
                 }
                 Ok(Outcome::default())
@@ -95,20 +95,19 @@ impl SampleOp {
                 Ok(Outcome::default())
             }
             Self::SelectSampleToolbar(index) => {
-                if let Some(field) = app.workspace.select_sample_field(index) {
-                    app.feedback
-                        .show(format!("Sample toolbar · {}", field.label()));
+                if let Some(field) = app.workspace_mut().select_sample_field(index) {
+                    app.set_status(format!("Sample toolbar · {}", field.label()));
                 }
                 Ok(Outcome::default())
             }
             Self::ResetSampleToolbar { field_idx } => {
-                if app.workspace.select_sample_field(field_idx).is_some() {
+                if app.workspace_mut().select_sample_field(field_idx).is_some() {
                     return app.reset_sample_deck(target);
                 }
                 Ok(Outcome::default())
             }
             Self::OpenSampleToolbarValueInput { field_idx } => {
-                if let Some(field) = app.workspace.select_sample_field(field_idx) {
+                if let Some(field) = app.workspace_mut().select_sample_field(field_idx) {
                     return app.begin_sample_toolbar_value_input(field);
                 }
                 Ok(Outcome::default())
@@ -153,7 +152,7 @@ impl SampleOp {
         end: Option<usize>,
     ) -> Result<Outcome> {
         let key = app
-            .input
+            .input()
             .drag()
             .key(CoalesceKey::SampleRegion { rack, zone, module });
         app.adjust_sample_region((rack, zone, module), region, start, end, key)
@@ -165,8 +164,8 @@ impl SampleOp {
         index: usize,
         frame: usize,
     ) -> Result<Outcome> {
-        let snap_zero = !app.input.drag().is_active();
-        let key = app.input.drag().key(CoalesceKey::SampleSliceMove {
+        let snap_zero = !app.input().drag().is_active();
+        let key = app.input().drag().key(CoalesceKey::SampleSliceMove {
             rack,
             zone,
             module,

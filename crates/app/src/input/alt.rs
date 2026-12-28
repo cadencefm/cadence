@@ -55,7 +55,7 @@ impl App {
 
     /// In the Mixer, mute acts on the selected Rack until a lane is named.
     fn mixer_rack_target(&self) -> bool {
-        self.mixer_canvas_focused() && self.input.focused_lane().is_none()
+        self.mixer_canvas_focused() && self.input().focused_lane().is_none()
     }
 
     fn toggle_focused_mute(&mut self) -> Result<Outcome> {
@@ -66,7 +66,7 @@ impl App {
             );
             return self.set_rack_muted(
                 self.selected_rack(),
-                !self.doc.flags().rack_muted(self.selected_rack()),
+                !self.doc().flags().rack_muted(self.selected_rack()),
             );
         }
         let lane = self.focused_lane().context("Name a lane to mute")?;
@@ -83,7 +83,7 @@ impl App {
             );
             return self.set_rack_solo(
                 self.selected_rack(),
-                !self.doc.flags().rack_solo(self.selected_rack()),
+                !self.doc().flags().rack_solo(self.selected_rack()),
             );
         }
         let lane = self.focused_lane().context("Name a lane to solo")?;
@@ -98,14 +98,14 @@ impl App {
         let in_stage_radial = self
             .radial()
             .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage));
-        match self.session.staging() {
+        match self.session().staging() {
             None => self.start_staging(),
             Some([]) => {
                 if in_stage_radial {
                     self.close_radial();
                 }
                 let out = self.finish_staging(StageChoice::Discard)?;
-                self.feedback.show("Exited staging".into());
+                self.set_status("Exited staging");
                 Ok(out)
             }
             Some(_) if in_stage_radial => {

@@ -10,11 +10,11 @@ impl App {
     }
 
     pub(crate) fn apply_reload_samples(&mut self) -> Outcome {
-        self.assets.invalidate_samples();
+        self.assets_mut().invalidate_samples();
         self.sync_loaded_samples();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Reloaded samples · {} unavailable",
-            self.assets.issues().len()
+            self.assets().issues().len()
         ));
         Outcome {
             samples_changed: true,
@@ -86,8 +86,7 @@ impl App {
             bars.unwrap_or_default(),
             self.effective_audio_sample_rate(0),
         )?;
-        self.feedback
-            .show(format!("Exporting {}...", export.path.display()));
+        self.set_status(format!("Exporting {}...", export.path.display()));
         Ok(Outcome {
             export: Some(export),
             ..Outcome::default()
@@ -102,9 +101,9 @@ impl App {
     ) -> Result<Outcome> {
         if let Some(revision) = expected_revision {
             ensure!(
-                revision == self.doc.revision(),
+                revision == self.doc().revision(),
                 "Revision conflict: expected {revision}, current {}",
-                self.doc.revision()
+                self.doc().revision()
             );
         }
         self.apply(action)

@@ -2,7 +2,7 @@
 use super::{zoom::ListZoomChange, DeckKind, ListZoom, Target, TileId, Workspace};
 use crate::layout::Tile;
 use crate::view::{mixer_bank_scroll_window, mixer_detail_scroll_window, MixerCapacity};
-use crate::{Id, MixerSlot, ParamRef, Project, RackRef, RackRole};
+use crate::{ControlTarget, Id, MixerSlot, OutParam, ParamRef, Project, RackRef, RackRole};
 
 pub(crate) fn racks(project: &Project) -> Vec<RackRef> {
     let mut out = Vec::with_capacity(project.racks.len() + 1);
@@ -77,6 +77,32 @@ pub(crate) fn slots(project: &Project, rack: RackRef) -> Vec<MixerSlot> {
     let mut rows = details(project, rack);
     rows.extend([MixerSlot::Fader, MixerSlot::Pan]);
     rows
+}
+
+/// The control a strip shows at `slot`. A slot is a position. The control names the
+/// insert, send or duck there, as the same row does in the rack's own channel.
+pub(crate) fn control(project: &Project, rack: RackRef, slot: MixerSlot) -> Option<ControlTarget> {
+    project.rack_ref(rack)?;
+    Some(match slot {
+        MixerSlot::Fader => ControlTarget::Param(ParamRef::Out {
+            rack,
+            param: OutParam::Gain,
+        }),
+        MixerSlot::Pan => ControlTarget::Param(ParamRef::Out {
+            rack,
+            param: OutParam::Pan,
+        }),
+        MixerSlot::Insert(index) => ControlTarget::Effect(project.rack_chain(rack)?.get(index)?.id),
+        MixerSlot::Send(index) => {
+            let &(target, _) = send_targets(project, rack.id()?).get(index)?;
+            ControlTarget::Param(ParamRef::Send { rack, target })
+        }
+        MixerSlot::Output => ControlTarget::RackOutput(rack.id()?),
+        MixerSlot::Duck(index) => {
+            let mut ducks = project.ducks.iter().filter(|duck| duck.target == rack);
+            ControlTarget::DuckDepth(ducks.nth(index)?.id)
+        }
+    })
 }
 
 fn resolve_slot(wanted: MixerSlot, rows: &[MixerSlot]) -> MixerSlot {

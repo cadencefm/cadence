@@ -28,15 +28,15 @@ enum Effect {
 impl App {
     pub(crate) fn add_config_dir(&mut self, kind: SettingsDirKind, raw: String) -> Result<()> {
         let trimmed = raw.trim();
-        self.preferences.add_directory(kind, trimmed)?;
+        self.preferences_mut().add_directory(kind, trimmed)?;
         self.maybe_persist_config();
         match kind {
             SettingsDirKind::SampleDirs => {
                 self.reload_sample_library_from_config();
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Added sample dir '{trimmed}' · {} sample{} indexed",
-                    self.assets.sample_count(),
-                    if self.assets.sample_count() == 1 {
+                    self.assets().sample_count(),
+                    if self.assets().sample_count() == 1 {
                         ""
                     } else {
                         "s"
@@ -45,7 +45,7 @@ impl App {
             }
             SettingsDirKind::PresetDirs => {
                 let count = self.reload_presets_with_status();
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Added preset dir '{trimmed}' · {count} presets discovered"
                 ));
             }
@@ -54,22 +54,23 @@ impl App {
     }
 
     pub(crate) fn remove_config_dir(&mut self, kind: SettingsDirKind, idx: usize) -> bool {
-        let Some(removed) = self.preferences.remove_directory(kind, idx) else {
+        let Some(removed) = self.preferences_mut().remove_directory(kind, idx) else {
             return false;
         };
         self.maybe_persist_config();
-        self.overlays.repair_settings(self.preferences.get());
+        let owners = self.owners();
+        owners.overlays.repair_settings(owners.preferences.get());
         match kind {
             SettingsDirKind::SampleDirs => {
                 self.reload_sample_library_from_config();
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Removed sample dir '{removed}' · {} samples indexed",
-                    self.assets.sample_count()
+                    self.assets().sample_count()
                 ));
             }
             SettingsDirKind::PresetDirs => {
                 let count = self.reload_presets_with_status();
-                self.feedback.show(format!(
+                self.set_status(format!(
                     "Removed preset dir '{removed}' · {count} presets discovered"
                 ));
             }
@@ -84,21 +85,23 @@ impl App {
     fn activate_config(&mut self, preferences: Preferences) -> Result<()> {
         let cfg = preferences.get();
         let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
-        self.session
-            .arm_take(cfg.auto_record_takes, self.io.as_ref())?;
-        let prev_status = self.feedback.suspend();
+        let owners = self.owners();
+        owners
+            .session
+            .arm_take(cfg.auto_record_takes, owners.io.as_ref())?;
+        let prev_status = self.feedback_mut().suspend();
         self.apply_config_layout(layout);
-        self.preferences = preferences;
+        *self.preferences_mut() = preferences;
         let profile = self
             .config()
             .midi_profile_path
             .as_deref()
-            .and_then(|path| self.io.load_midi_profile(path).ok());
+            .and_then(|path| self.io().load_midi_profile(path).ok());
         self.activate_midi_profile(profile);
         self.refresh_catalogs(state::CatalogRefresh::Settings);
-        self.session
-            .enable_follow(self.config().default_follow == FollowMode::Active);
-        self.feedback.restore(prev_status);
+        let follow = self.config().default_follow == FollowMode::Active;
+        self.session_mut().enable_follow(follow);
+        self.feedback_mut().restore(prev_status);
         Ok(())
     }
 
@@ -106,22 +109,22 @@ impl App {
     /// Disabled by the host when an existing `config.json` failed to parse on startup so
     /// background state persistence never overwrites a user's recoverable file until explicit save.
     pub fn set_config_persist_on_change(&mut self, persist: bool) {
-        self.preferences.automatic(persist);
+        self.preferences_mut().automatic(persist);
     }
 
     pub(crate) fn cycle_top_bar_meter(&mut self, delta: i32) {
-        self.preferences.cycle_meter(delta);
+        self.preferences_mut().cycle_meter(delta);
         self.maybe_persist_config();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Top-bar stereo meter → {}",
             self.config().top_bar_meter.label()
         ));
     }
 
     pub(crate) fn set_arrange_lane_meters_visible(&mut self, visible: bool) {
-        self.preferences.show_lane_meters(visible);
+        self.preferences_mut().show_lane_meters(visible);
         self.maybe_persist_config();
-        self.feedback.show(format!(
+        self.set_status(format!(
             "Score lane meters → {}",
             if visible { "On" } else { "Off" }
         ));
@@ -129,7 +132,8 @@ impl App {
 
     pub(crate) fn maybe_persist_config(&mut self) {
         // Unsuccessful background saves keep the sheet dirty for explicit retry.
-        let _ = self.preferences.persist_if_enabled(self.io.as_ref());
+        let owners = self.owners();
+        let _ = owners.preferences.persist_if_enabled(owners.io);
     }
 
     /// Record and persist GUI window dimensions & maximized/fullscreen state cleanly on shutdown.
@@ -141,7 +145,7 @@ impl App {
         fullscreen: bool,
     ) {
         if self
-            .preferences
+            .preferences_mut()
             .remember_window(width, height, maximized, fullscreen)
         {
             self.maybe_persist_config();
@@ -160,30 +164,30 @@ impl App {
     }
 
     fn edit_setting(&mut self, edit: Adjustment) -> Result<Outcome> {
-        let Some(row) = self.overlays.settings().selected_core() else {
+        let Some(row) = self.overlays().settings().selected_core() else {
             return Ok(Outcome::default());
         };
         let mut out = Outcome::default();
-        match self.preferences.edit(row, edit, self.monitor_visible())? {
+        let monitor_visible = self.monitor_visible();
+        match self.preferences_mut().edit(row, edit, monitor_visible)? {
             Effect::ProjectTiming(field) => return self.edit_project_timing(field, edit),
-            Effect::Message(label) => self.feedback.show(label),
+            Effect::Message(label) => self.set_status(label),
             Effect::Preset(index) => self.apply_layout_preset(index),
             Effect::Monitor(visible) => {
                 out = self.set_monitor_visible(visible)?;
-                self.preferences.show_output(visible);
+                self.preferences_mut().show_output(visible);
             }
             Effect::Follow(mode) => {
-                self.session.enable_follow(mode == FollowMode::Active);
-                self.feedback
-                    .show(format!("Default follow: {}", mode.label()));
+                self.session_mut().enable_follow(mode == FollowMode::Active);
+                self.set_status(format!("Default follow: {}", mode.label()));
             }
             Effect::RecordTakes(armed) => {
                 out = self.set_take_armed(armed)?;
-                self.preferences.record_takes(armed);
-                self.feedback.show(format!(
+                self.preferences_mut().record_takes(armed);
+                self.set_status(format!(
                     "Auto-record takes: {} (live take {})",
                     if armed { "on" } else { "off" },
-                    if self.session.takes().armed {
+                    if self.session().takes().armed {
                         "armed"
                     } else {
                         "disarmed"
@@ -202,14 +206,14 @@ impl App {
                 Timing::Tolerance => self.adjust_late_tolerance(direction as isize),
             };
         }
-        let mut timing = self.doc.project().timing;
+        let mut timing = self.doc().project().timing;
         let defaults = cadence_core::material::LiveTiming::default();
         let label = match field {
             Timing::Launch => {
                 timing.launch = defaults.launch;
                 format!(
                     "Reset Launch quantize → {}",
-                    timing.launch.label(self.doc.project())
+                    timing.launch.label(self.doc().project())
                 )
             }
             Timing::Edits => {
@@ -228,24 +232,26 @@ impl App {
     }
 
     pub(crate) fn reset_config(&mut self) -> Result<()> {
-        self.activate_config(self.preferences.defaults_for_reset())?;
+        self.activate_config(self.preferences().defaults_for_reset())?;
         self.reload_sample_library_from_config();
-        self.overlays.repair_settings(self.preferences.get());
-        self.feedback.show("Settings reset to defaults".into());
+        let owners = self.owners();
+        owners.overlays.repair_settings(owners.preferences.get());
+        self.set_status("Settings reset to defaults");
         if let Some(key) = self.shortcut_hint(crate::commands::ChordVerb::SaveConfig) {
-            self.feedback.append(&format!(" · {key} saves config.json"));
+            self.feedback_mut()
+                .append(&format!(" · {key} saves config.json"));
         }
         Ok(())
     }
 
     pub fn config_dirty(&self) -> bool {
-        self.preferences.dirty()
+        self.preferences().dirty()
     }
 
     pub fn save_config(&mut self) -> Result<()> {
-        let path = self.preferences.save(self.io.as_ref())?;
-        self.feedback
-            .show(format!("Saved settings to {}", path.display()));
+        let owners = self.owners();
+        let path = owners.preferences.save(owners.io)?;
+        self.set_status(format!("Saved settings to {}", path.display()));
         Ok(())
     }
 }

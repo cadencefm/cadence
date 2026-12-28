@@ -153,7 +153,7 @@ impl App {
     pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
         let origin = Some(self.navigation());
         self.clear_browser();
-        self.input.enter_studio();
+        self.input_mut().enter_studio();
         self.open_sheet_overlay(ActiveOverlay::Properties(PropertySheet::material(
             draft, origin,
         )));
@@ -163,7 +163,8 @@ impl App {
     /// Keep the same sheet on the stack through validation and sample selection.
     /// Only acceptance or cancellation consumes its navigation origin.
     pub(crate) fn handle_property_sheet(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let sheet = self
+        let owners = self.owners();
+        let sheet = owners
             .overlays
             .properties_mut()
             .context("Property sheet missing")?;
@@ -203,10 +204,10 @@ impl App {
                 Ok(Outcome::default())
             }
             Fields::Workflow(draft) => {
-                let outcome = draft.handle_key(self.doc.project(), key);
+                let outcome = draft.handle_key(owners.doc.project(), key);
                 self.apply_workflow_outcome(outcome)
             }
-            Fields::Material(draft) => match draft.handle_key(self.doc.project(), key) {
+            Fields::Material(draft) => match draft.handle_key(owners.doc.project(), key) {
                 DraftOutcome::Continue => Ok(Outcome::default()),
                 DraftOutcome::Cancel => {
                     self.cancel_workflow_origin();
@@ -216,11 +217,12 @@ impl App {
                     let target = submission.target;
                     match self.commit_authoring(submission) {
                         Ok(outcome) => {
-                            self.overlays.close_properties();
+                            self.overlays_mut().close_properties();
                             if let Some(id) = target {
                                 if self.focused_deck_kind() != Some(DeckKind::Pattern)
                                     && !(self.graph_focused()
-                                        && self.workspace.graph().mode() == GraphMode::Composition)
+                                        && self.workspace().graph().mode()
+                                            == GraphMode::Composition)
                                 {
                                     self.select_node(id)?;
                                 }
@@ -232,11 +234,11 @@ impl App {
                             if let Some(PropertySheet {
                                 fields: Fields::Material(draft),
                                 ..
-                            }) = self.overlays.properties_mut()
+                            }) = self.overlays_mut().properties_mut()
                             {
                                 draft.set_error(message.clone());
                             }
-                            self.feedback.show(message);
+                            self.set_status(message);
                             Ok(Outcome::default())
                         }
                     }

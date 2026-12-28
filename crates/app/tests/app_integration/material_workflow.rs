@@ -530,7 +530,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let lead = app.project().racks[0].id;
     app.press_keys(["3", "z", "z", "4"]).unwrap();
-    assert_eq!(app.workspace(), Workspace::Mixer);
+    assert_eq!(app.active_canvas(), Workspace::Mixer);
     assert!(!app.deck_focused());
     assert!(!app.deck_zoomed());
     assert_eq!(app.focus(), Focus::Canvas);

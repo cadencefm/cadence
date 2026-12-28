@@ -9,10 +9,11 @@ mod leaders;
 
 use crate::drafts::WorkflowKind;
 use crate::layout::{DeckKind, TileId};
+use crate::verbs::ObjectCommand;
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKindTag, RackRef};
-use cadence_core::params::{EntityRef, ParamRef, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::ModuleKindTag;
 
 /// Hard maximum capsule petals rendered on any single radial ring.
@@ -156,6 +157,9 @@ pub enum RadialTarget {
         rack_id: Id,
         zone_id: u16,
         cable_id: u16,
+    },
+    VoiceRack {
+        rack_id: Id,
     },
     RackZone {
         rack_id: Id,
@@ -306,12 +310,7 @@ pub enum PatternQuickTransform {
 /// Executable semantic action attached to a [`RadialPetalKind::Action`] petal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialCommand {
-    // ── Shared Entity Verbs ──
-    RenameEntity(EntityRef),
-    DeleteEntity(EntityRef),
-    ToggleEntityBypass(EntityRef),
-    ToggleEntityMute(EntityRef),
-    ToggleEntitySolo(EntityRef),
+    Object(ObjectCommand),
 
     // ── Arrange Placement ──
     OpenArrangePlacement {
@@ -367,9 +366,11 @@ pub enum RadialCommand {
     /// Quick-place or create material directly on an Arrange lane.
     CreateAndPlacePatternOnLane {
         lane_id: Id,
+        step: u32,
     },
     PlaceExistingOnLane {
         lane_id: Id,
+        step: u32,
     },
     AuditionLane {
         lane_id: Id,
@@ -489,6 +490,9 @@ pub enum RadialCommand {
         zone_id: u16,
         module_id: u16,
     },
+    BrowseRackSamples {
+        rack_id: Id,
+    },
     OpenPresetBrowser {
         rack_id: Id,
     },
@@ -560,6 +564,7 @@ pub enum RadialCommand {
         rack_id: Id,
         zone_id: u16,
         module_id: u16,
+        slice_index: Option<usize>,
     },
     SampleDetectTransients {
         rack_id: Id,
