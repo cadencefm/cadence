@@ -179,12 +179,16 @@ fn a_recording_of_nothing_leaves_its_name_free_for_the_next_one() {
     assert!(said.starts_with("Nothing was played"), "{said}");
     assert!(!file.exists());
 
-    let recorder = record(&name, &file);
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(&file, "another take").unwrap();
-    assert!(press_enter(recorder).status.success());
-    assert_eq!(std::fs::read(&file).unwrap(), b"another take");
-    std::fs::remove_file(&file).unwrap();
+    for replaced in [true, false] {
+        let recorder = record(&name, &file);
+        if replaced {
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::write(&file, "another take").unwrap();
+        assert!(press_enter(recorder).status.success());
+        assert_eq!(std::fs::read(&file).unwrap(), b"another take");
+        std::fs::remove_file(&file).unwrap();
+    }
 
     let recorder = record(&name, &file);
     keys.send(KEY).unwrap();

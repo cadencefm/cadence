@@ -39,15 +39,20 @@ struct Args {
     midi_in: String,
 }
 
-/// Whether `path` still leads to the file with this metadata. Someone may have replaced it.
+/// Whether `path` still leads to the empty file this recorder created. Someone may have
+/// replaced it or written to it.
+fn is_untouched(path: &Path, created: &Metadata) -> bool {
+    fs::metadata(path).is_ok_and(|now| now.len() == 0 && is_same_file(&now, created))
+}
+
 #[cfg(unix)]
-fn is_at(path: &Path, file: &Metadata) -> bool {
+fn is_same_file(a: &Metadata, b: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (file.dev(), file.ino()))
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 #[cfg(not(unix))]
-fn is_at(_path: &Path, _file: &Metadata) -> bool {
+fn is_same_file(_: &Metadata, _: &Metadata) -> bool {
     true
 }
 
@@ -93,7 +98,7 @@ fn main() -> Result<()> {
     let recording = log.finish(heard.elapsed()).with_context(writing)?;
 
     if recording.is_empty() {
-        if is_at(&args.file, &created) {
+        if is_untouched(&args.file, &created) {
             let removing = || format!("Removing {}", args.file.display());
             fs::remove_file(&args.file).with_context(removing)?;
         }
