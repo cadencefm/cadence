@@ -2,6 +2,7 @@
 //! open with Enter, and single keys act on the placement, lane, or chain. Every verb is one
 //! undoable edit with explicit scope.
 use super::*;
+use crate::removal::Removal;
 
 /// What the replace picker swaps on a placement or lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +71,10 @@ impl App {
     fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         match entity {
             EntityRef::Placement(id) => self.delete_placement(id),
-            EntityRef::Lane(id) => self.request_delete_lane(id),
-            EntityRef::Section(id) => self.request_delete_section(id),
-            EntityRef::Node(id) => self.request_delete_node(id),
-            EntityRef::Rack(RackRef::Rack(id)) => self.request_delete_rack(id),
+            EntityRef::Lane(id) => self.request_removal(Removal::Lane(id)),
+            EntityRef::Section(id) => self.request_removal(Removal::Section(id)),
+            EntityRef::Node(id) => self.request_removal(Removal::Node(id)),
+            EntityRef::Rack(RackRef::Rack(id)) => self.request_removal(Removal::Rack(id)),
             EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be deleted"),
             EntityRef::Effect(id) => self.request_delete_effect(id),
             EntityRef::Zone { rack, zone } => self.remove_rack_zone(rack, zone),
@@ -101,7 +102,7 @@ impl App {
     /// container itself.
     fn request_delete_container(&mut self, entity: EntityRef) -> Result<Outcome> {
         let container = match entity {
-            EntityRef::Effect(id) => return self.confirm_delete_effect(id),
+            EntityRef::Effect(id) => return self.request_removal(Removal::Effect(id)),
             EntityRef::Placement(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 match block.home.instance() {
@@ -246,19 +247,14 @@ impl App {
         self.open_name_input(entity, kind_label, subtitle, current_name, units_hint)
     }
 
-    /// Removes an insert at once, or asks when anything linked to it would go too.
+    /// Removes an insert at once, or asks when anything linked to it would go too. Nothing on
+    /// the insert shows those links.
     fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        if self.effect_dependents(device).is_some() {
-            return self.confirm_delete_effect(device);
+        let removal = Removal::Effect(device);
+        match removal.losses(self.doc().project())? {
+            Some(_) => self.request_removal(removal),
+            None => self.remove(removal),
         }
-        self.apply_delete_effect(device)
-    }
-
-    fn confirm_delete_effect(&mut self, device: Id) -> Result<Outcome> {
-        let msg = self.effect_delete_summary(device)?;
-        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
-        self.set_status(msg);
-        Ok(Outcome::default())
     }
 
     /// Turns `entity` on or off. Lanes, racks and zones mute. Processors and stages bypass.

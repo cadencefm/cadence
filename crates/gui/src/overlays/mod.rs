@@ -270,7 +270,7 @@ pub fn draw_overlay(
             draw_scrim(dl, viewport, theme);
             authoring::draw_confirm(
                 dl,
-                centered(viewport, 560.0, 168.0, theme),
+                viewport,
                 title,
                 message,
                 confirm_label,

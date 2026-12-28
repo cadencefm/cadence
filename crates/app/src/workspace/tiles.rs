@@ -295,8 +295,28 @@ impl TileWorkspace {
         self.layout.promote_bank_placeholder_to_rack(rack);
     }
 
-    pub(crate) fn rebind_materials(&mut self, previous: &Project, current: &Project) {
+    /// Keeps every tile on an object of the song that replaces `previous`. An insert's tile
+    /// falls back to its rack, and a rack's to another of its kind.
+    pub(crate) fn rebind_tiles(&mut self, previous: &Project, current: &Project) {
         self.layout.rebind_materials(previous, current);
+        let stand_in = |deck: &Deck| {
+            let (owner, insert_gone) = match (deck.kind, deck.target) {
+                (_, Target::Effect(id)) if current.device(id).is_some() => return None,
+                (_, Target::Effect(id)) => (previous.device(id)?.0, true),
+                (_, Target::Sample { rack, .. }) => (RackRef::Rack(rack), false),
+                (DeckKind::Rack, Target::Rack(rack)) => (rack, false),
+                _ => return None,
+            };
+            if current.rack_ref(owner).is_some() {
+                return insert_gone.then_some(owner);
+            }
+            let was_voice = previous.rack_ref(owner)?.role() == RackRole::Voice;
+            let voice = current.voice_racks().next().filter(|_| was_voice);
+            Some(voice.map_or(RackRef::Master, |rack| RackRef::Rack(rack.id)))
+        };
+        if let Some(rack) = self.layout.stand_in_racks(stand_in) {
+            self.select_rack(rack);
+        }
     }
 
     pub(crate) fn focus_material_replacement(&mut self, id: Id) {

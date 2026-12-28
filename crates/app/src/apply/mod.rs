@@ -1,4 +1,5 @@
 //! Action dispatch and shared preset I/O helpers.
+use crate::removal::Removal;
 use crate::*;
 
 mod material;
@@ -216,7 +217,7 @@ impl App {
             Action::Transaction { edits } => self.commit_transaction(edits),
             Action::CreateNode { name, body } => self.apply_create_node(name, body, None),
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
-            Action::DeleteNode { node } => self.delete_node_safe(node),
+            Action::DeleteNode { node } => self.remove(Removal::Node(node)),
             Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
             Action::SetNodeBypass { node, bypassed } => {
                 self.commit_edit_by_id(Edit::SetNodeBypass { node, bypassed })
@@ -382,10 +383,10 @@ impl App {
             Action::ReorderLane { lane, target_index } => {
                 self.apply_reorder_lane(lane, target_index)
             }
-            Action::DeleteRack { rack } => self.delete_rack_safe(rack),
-            Action::DeleteLane { lane } => self.delete_lane_safe(lane),
+            Action::DeleteRack { rack } => self.remove(Removal::Rack(rack)),
+            Action::DeleteLane { lane } => self.remove(Removal::Lane(lane)),
             Action::DeletePlacement { placement } => self.delete_placement(placement),
-            Action::DeleteSection { section } => self.delete_section_confirmed(section),
+            Action::DeleteSection { section } => self.remove(Removal::Section(section)),
             Action::DeleteModulation { modulation } => self.apply_delete_modulation(modulation),
             Action::DeleteDuck { duck } => self.apply_delete_duck(duck),
             Action::UpdateDuck {
@@ -397,7 +398,7 @@ impl App {
                 recovery_ms,
             } => self.apply_update_duck(duck, name, source_lane, target, depth, recovery_ms),
             Action::AddEffect { rack, kind } => self.apply_add_effect(rack, kind),
-            Action::DeleteEffect { device } => self.apply_delete_effect(device),
+            Action::DeleteEffect { device } => self.remove(Removal::Effect(device)),
             Action::MoveEffect {
                 device,
                 rack,

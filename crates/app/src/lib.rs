@@ -83,6 +83,7 @@ pub mod rack;
 mod rack_item;
 pub mod radial;
 mod recording;
+mod removal;
 mod sample_deck;
 mod sections;
 pub mod selection;
