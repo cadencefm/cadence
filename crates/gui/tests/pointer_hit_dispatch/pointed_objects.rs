@@ -335,6 +335,21 @@ fn reachable(app: &App) -> Vec<(HitTarget, [f32; 2])> {
     found
 }
 
+/// Every card the graph draws, and where.
+fn card_places(app: &App) -> Vec<(HitTarget, [f32; 2])> {
+    let (_, dl) = render_frame(app);
+    let drawn = dl.hits().entries().iter();
+    drawn
+        .filter(|entry| {
+            matches!(
+                entry.target,
+                HitTarget::Graph(GraphHit::SignalNode { .. } | GraphHit::CompNode { .. })
+            )
+        })
+        .map(|entry| (entry.target, entry.bounds.center()))
+        .collect()
+}
+
 /// What is now drawn at `at`.
 fn under(app: &App, [x, y]: [f32; 2]) -> Option<HitTarget> {
     let (_, dl) = render_frame(app);
@@ -368,15 +383,15 @@ const GRAPHS: [(GraphMode, bool); 4] = [
 ];
 
 #[test]
-fn a_click_in_a_graph_leaves_what_it_hit_in_place() {
+fn a_click_in_a_graph_leaves_every_card_where_it_was() {
     for (mode, focused) in GRAPHS {
-        for (hit, at) in reachable(&crowded_graph(mode, focused)) {
+        let still = crowded_graph(mode, focused);
+        let cards = card_places(&still);
+        assert!(cards.len() > 10, "{mode:?}: {cards:?}");
+        for (hit, _) in reachable(&still) {
             let mut app = crowded_graph(mode, focused);
             click(&mut app, &mut PointerController::new(), hit);
-            let (_, dl) = render_frame(&app);
-            let entry = dl.hits().find_target(hit);
-            let now = entry.map(|entry| entry.shape.anchor_point());
-            assert_eq!(now, Some(at), "{hit:?} in {mode:?}, focused {focused}");
+            assert_eq!(card_places(&app), cards, "{hit:?}, focused {focused}");
         }
     }
 }
