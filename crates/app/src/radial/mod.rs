@@ -311,6 +311,16 @@ pub enum PatternQuickTransform {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialCommand {
     Object(ObjectCommand),
+    /// Reads or changes one Material stage. A menu aims it at the copy in the Edit scope.
+    Stage {
+        node_id: Id,
+        command: StageCommand,
+    },
+    /// Reads or changes one control, on the copy in the Edit scope when it belongs to a stage.
+    Param {
+        address: ParamRef,
+        command: ParamCommand,
+    },
 
     // ── Arrange Placement ──
     OpenArrangePlacement {
@@ -393,37 +403,6 @@ pub enum RadialCommand {
     },
     /// Open the full create / generator chooser (`C`) for advanced algebra/generators.
     OpenCreateChooser,
-    /// Quantize note start micro-timing and/or gate lengths to the step grid.
-    QuantizePatternNotes {
-        node_id: Id,
-        step: usize,
-        mode: QuantizeMode,
-    },
-    /// Open a Material node in the Pattern Lens from Bank / Material radial.
-    OpenMaterialInPattern {
-        node_id: Id,
-    },
-    /// Place a Material node onto the currently selected Arrange lane at cursor bar.
-    PlaceMaterialOnSelectedLane {
-        node_id: Id,
-    },
-    /// Add a Material node as a launch slot on the currently selected Bank lane.
-    AddMaterialToLaunch {
-        node_id: Id,
-    },
-    EditNodeDefinition {
-        node_id: Id,
-    },
-    PatternTransform {
-        node_id: Id,
-        op: PatternQuickTransform,
-    },
-    DerivePattern {
-        node_id: Id,
-    },
-    ForkNode {
-        node_id: Id,
-    },
     TogglePatternGhosts,
     PatternVoicing {
         op: crate::phrase_bloom::PhraseVoicingOp,
@@ -446,32 +425,7 @@ pub enum RadialCommand {
     DeletePatternNote {
         step: usize,
     },
-    ToggleRhythmStep {
-        node_id: Id,
-        step: usize,
-    },
-    ClearRhythmStep {
-        node_id: Id,
-        step: usize,
-    },
     NewEuclideanNode,
-    SetNodeValueMode {
-        node_id: Id,
-        mode: ValueMode,
-    },
-    DeleteValuePoint {
-        node_id: Id,
-        step: usize,
-    },
-    AssignValueToParam {
-        node_id: Id,
-    },
-    FreezeNode {
-        node_id: Id,
-    },
-    InspectNode {
-        node_id: Id,
-    },
 
     // ── Rack Module / Cable / Zone ──
     RackAddModule {
@@ -620,29 +574,6 @@ pub enum RadialCommand {
         index: u8,
         binding: usize,
     },
-    ToggleRackPin {
-        address: ParamRef,
-    },
-    MidiLearnParam {
-        address: ParamRef,
-    },
-    BindParamToMacro {
-        address: ParamRef,
-        slot: u8,
-    },
-    AttachModulation {
-        address: ParamRef,
-        node: Option<Id>,
-    },
-    UnlinkAllModulations {
-        address: ParamRef,
-    },
-    ResetParamDefault {
-        address: ParamRef,
-    },
-    ExactParamInput {
-        address: ParamRef,
-    },
 
     // ── Global Leader Commands (`g`, `t`, `z`, `v`, Stage, Interpolation) ──
     GoDeck(DeckKind),
@@ -690,18 +621,6 @@ pub enum RadialCommand {
         kind: DeckKind,
     },
     AddTileKind(DeckKind),
-    BranchPattern {
-        tile: Option<TileId>,
-        node_id: Id,
-        preset: BranchPatternPreset,
-    },
-    ClearPattern {
-        node_id: Id,
-    },
-    ClearPatternPitchRow {
-        node_id: Id,
-        midi: u8,
-    },
     KeepTakeSelection,
     DiscardTake,
     DevicesRescan,
@@ -710,36 +629,72 @@ pub enum RadialCommand {
     DevicesSaveConfig,
 }
 
-impl RadialCommand {
-    /// The stage this command reads or changes, for a menu to aim at the copy in scope.
-    pub(super) fn stage_mut(&mut self) -> Option<&mut Id> {
-        match self {
-            Self::Object(command) => command.stage_mut(),
-            Self::QuantizePatternNotes { node_id, .. }
-            | Self::OpenMaterialInPattern { node_id }
-            | Self::PlaceMaterialOnSelectedLane { node_id }
-            | Self::AddMaterialToLaunch { node_id }
-            | Self::EditNodeDefinition { node_id }
-            | Self::PatternTransform { node_id, .. }
-            | Self::DerivePattern { node_id }
-            | Self::ForkNode { node_id }
-            | Self::ToggleRhythmStep { node_id, .. }
-            | Self::ClearRhythmStep { node_id, .. }
-            | Self::SetNodeValueMode { node_id, .. }
-            | Self::DeleteValuePoint { node_id, .. }
-            | Self::AssignValueToParam { node_id }
-            | Self::FreezeNode { node_id }
-            | Self::InspectNode { node_id }
-            | Self::BranchPattern { node_id, .. }
-            | Self::ClearPattern { node_id }
-            | Self::ClearPatternPitchRow { node_id, .. }
-            | Self::ResetParamDefault {
-                address: ParamRef::Node { node: node_id, .. },
-            }
-            | Self::ExactParamInput {
-                address: ParamRef::Node { node: node_id, .. },
-            } => Some(node_id),
-            _ => None,
+/// What a menu does to one Material stage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StageCommand {
+    /// Opens the stage in the Pattern lens.
+    Open,
+    PlaceOnSelectedLane,
+    /// Adds the stage as a launch slot on the selected Bank lane.
+    AddToLaunch,
+    EditDefinition,
+    Derive,
+    Fork,
+    Branch {
+        tile: Option<TileId>,
+        preset: BranchPatternPreset,
+    },
+    Freeze,
+    Inspect,
+    Transform(PatternQuickTransform),
+    /// Moves notes and gate lengths onto the step grid.
+    QuantizeNotes {
+        step: usize,
+        mode: QuantizeMode,
+    },
+    Clear,
+    ClearPitchRow {
+        midi: u8,
+    },
+    ToggleRhythmStep {
+        step: usize,
+    },
+    ClearRhythmStep {
+        step: usize,
+    },
+    SetValueMode(ValueMode),
+    DeleteValuePoint {
+        step: usize,
+    },
+    AssignToParam,
+}
+
+impl StageCommand {
+    pub(crate) const fn on(self, node_id: Id) -> RadialCommand {
+        RadialCommand::Stage {
+            node_id,
+            command: self,
+        }
+    }
+}
+
+/// What a menu does to one control.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamCommand {
+    Reset,
+    EnterValue,
+    MidiLearn,
+    BindToMacro { slot: u8 },
+    Modulate { node: Option<Id> },
+    UnlinkModulations,
+    ToggleRackPin,
+}
+
+impl ParamCommand {
+    pub(crate) const fn on(self, address: ParamRef) -> RadialCommand {
+        RadialCommand::Param {
+            address,
+            command: self,
         }
     }
 }

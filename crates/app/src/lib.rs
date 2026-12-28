@@ -141,10 +141,10 @@ pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::{AssetsInspection, InspectionReport, NodeInspection};
 pub use rack::{RackChainFocus, RackTab};
 pub use radial::{
-    cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
-    PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,
-    RadialPetal, RadialPetalKind, RadialRing, RadialTarget, RootMaterialKind, SafeTag,
-    MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
+    cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, ParamCommand,
+    PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader,
+    RadialMenuState, RadialOrigin, RadialPetal, RadialPetalKind, RadialRing, RadialTarget,
+    RootMaterialKind, SafeTag, StageCommand, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
 };
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,

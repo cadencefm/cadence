@@ -43,6 +43,7 @@ impl ObjectCommand {
         self.object
     }
 
+    /// The Material stage the verb acts on, when it acts on one.
     pub(crate) fn stage_mut(&mut self) -> Option<&mut cadence_core::material::Id> {
         match &mut self.object {
             EntityRef::Node(id) => Some(id),

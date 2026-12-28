@@ -281,11 +281,8 @@ fn addressed_value_mode_edits_and_scoped_curve_gestures_keep_distinct_breakpoint
         app.apply(Action::Undo).unwrap();
         assert_eq!(app.project(), &scoped);
 
-        app.execute_radial_command(RadialCommand::SetNodeValueMode {
-            node_id: source,
-            mode: initial,
-        })
-        .unwrap();
+        app.execute_radial_command(StageCommand::SetValueMode(initial).on(source))
+            .unwrap();
         let mut expected = scoped.clone();
         let NodeBody::Values { mode, .. } = &mut expected.node_mut(replacement).unwrap().body
         else {
