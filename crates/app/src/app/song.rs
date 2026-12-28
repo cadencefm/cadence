@@ -54,8 +54,8 @@ impl App {
         self.doc
             .record_edit(prepared, self.workspace.selection(), coalesce_key);
         self.session.publish(live);
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
+        self.workspace.rebind_tiles(&previous, self.doc.project());
+        self.refresh_removal_question();
         if samples_changed {
             self.sync_loaded_samples();
         }
@@ -83,7 +83,14 @@ impl App {
         self.doc.install(edit);
         self.session.publish(live);
         self.session.begin_growth(next);
+        self.refresh_removal_question();
         Ok(true)
+    }
+
+    fn refresh_removal_question(&mut self) {
+        if let Some(pending) = self.overlays.pending_removal_mut() {
+            pending.song_changed(self.doc.project());
+        }
     }
 
     /// Undo or redo one transaction.
@@ -114,8 +121,8 @@ impl App {
         if samples_changed {
             self.sync_loaded_samples();
         }
-        self.workspace
-            .rebind_materials(&previous, self.doc.project());
+        self.workspace.rebind_tiles(&previous, self.doc.project());
+        self.refresh_removal_question();
         self.sync_selection_from_focused_tile();
         let restored_focus = restored.is_some_and(|saved| {
             self.workspace
@@ -143,10 +150,10 @@ impl App {
         let live = self
             .session
             .prepare_recovery(&self.doc, &project, prepared.flags())?;
-        self.workspace
-            .rebind_materials(self.doc.project(), &project);
+        self.workspace.rebind_tiles(self.doc.project(), &project);
         self.doc.install_recovery(project, prepared);
         self.session.publish(live);
+        self.refresh_removal_question();
         self.session.end_growth();
         self.session.clear_staging();
         self.sync_loaded_samples();

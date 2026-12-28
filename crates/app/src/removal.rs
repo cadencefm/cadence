@@ -2,11 +2,12 @@
 use crate::confirm::ConfirmAction;
 use crate::layout::MaterialEditScope;
 use crate::song_form::SongForm;
-use crate::{App, Detail, Outcome};
+use crate::{App, Outcome};
 use anyhow::{Context, Result};
-use cadence_core::material::{Boundary, ContextMode, Edit, Id, Project};
-use cadence_core::mixer::{EffectDevice, EffectKind, RackRef, RackRole};
-use std::collections::HashSet;
+use cadence_core::material::{Boundary, Edit, Id, Project};
+use cadence_core::mixer::{EffectDevice, EffectKind, RackModKind, RackModulator};
+use cadence_core::score::ScoreWindow;
+use std::collections::{HashMap, HashSet};
 
 /// An object that can take other work with it, so deleting it may ask first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +100,7 @@ impl Removal {
         if !lost.is_empty() {
             parts.push(format!("Also removes {}.", lost.join(", ")));
         }
-        parts.extend(changes(project, &after));
+        parts.extend(changes(project, &after)?);
         Ok((!parts.is_empty()).then(|| parts.join("\n")))
     }
 
@@ -123,56 +124,162 @@ impl Removal {
     }
 }
 
+/// A deletion waiting for an answer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingRemoval {
+    removal: Removal,
+    question: String,
+}
+
+impl PendingRemoval {
+    fn new(removal: Removal, project: &Project) -> Result<Self> {
+        let question = removal.question(project)?;
+        Ok(Self { removal, question })
+    }
+
+    pub(crate) fn removal(&self) -> Removal {
+        self.removal
+    }
+
+    /// What Enter will do to the song as it is now.
+    pub(crate) fn question(&self) -> &str {
+        &self.question
+    }
+
+    /// A controller or a script can change the song while the question is open.
+    pub(crate) fn song_changed(&mut self, project: &Project) {
+        let question = self.removal.question(project);
+        self.question = question.unwrap_or_else(|error| error.to_string());
+    }
+}
+
 fn counted(count: usize, what: &str) -> String {
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
 /// What would sound different in the objects that stay, a sentence each.
-fn changes(before: &Project, after: &Project) -> Vec<String> {
+fn changes(before: &Project, after: &Project) -> Result<Vec<String>> {
     let rerouted = after.racks.iter().filter(|rack| {
         let was = before.rack(rack.id);
         was.is_some_and(|was| was.out.output != rack.out.output)
     });
-    let retriggered = after.racks.iter().chain([&after.master]).flat_map(|rack| {
+    let racks = after.racks.iter().chain([&after.master]);
+    let retriggered = racks.flat_map(|rack| {
         let was = before.rack_ref(rack.rack_ref());
+        let was = was.map_or(&[][..], |was| &was.modulators);
         rack.modulators.iter().filter(move |now| {
-            let mut was = was.into_iter().flat_map(|was| &was.modulators);
-            now.trigger_lane.is_none()
-                && was.any(|was| was.id == now.id && was.trigger_lane.is_some())
+            let triggers = !matches!(now.kind, RackModKind::Lfo(lfo) if !lfo.retrigger);
+            let had_lane = |was: &RackModulator| was.id == now.id && was.trigger_lane.is_some();
+            triggers && now.trigger_lane.is_none() && was.iter().any(had_lane)
         })
-    });
-    let unanchored = placements(after).filter(|(id, context)| {
-        context.is_follow()
-            && placements(before)
-                .any(|(was, context)| was == *id && matches!(context, ContextMode::Instance(_)))
     });
     let regrooved = after.all_effects().filter(|effect| {
         let was = before.device(effect.id);
         was.is_some_and(|(_, was)| own_groove(was).is_some() && own_groove(effect).is_none())
     });
-    [
+    let (was, now) = (before.compile()?, after.compile()?);
+    let heard = Heard::compare(&was, &now);
+    let counts = [
         (rerouted.count(), "rack", "will play through Master"),
+        (heard.restored, "placement", "will play in its place"),
+        (heard.renoted, "placement", "will play different notes"),
+        (heard.reshaped, "placement", "will play differently"),
         (retriggered.count(), "modulator", "will start on any note"),
-        (
-            unanchored.count(),
-            "placement",
-            "will follow the song's key and chords",
-        ),
-        (regrooved.count(), "filter", "will lose its groove"),
-    ]
-    .into_iter()
-    .filter(|&(count, ..)| count > 0)
-    .map(|(count, what, change)| format!("{} {change}.", counted(count, what)))
-    .collect()
+        (regrooved.count(), "filter", "will use its built-in rhythm"),
+    ];
+    let mut changes: Vec<String> = counts
+        .into_iter()
+        .filter(|&(count, ..)| count > 0)
+        .map(|(count, what, change)| format!("{} {change}.", counted(count, what)))
+        .collect();
+    let mut steps = 0..now.arrangement_steps().max(was.arrangement_steps());
+    if steps.any(|step| was.bpm_at(step) != now.bpm_at(step)) {
+        changes.push("The tempo will change.".into());
+    }
+    Ok(changes)
 }
 
-/// Every placement in the song, its sections and its visits, with where it takes its key and
-/// chords from.
-fn placements(project: &Project) -> impl Iterator<Item = (Id, ContextMode)> + '_ {
-    let song = project.lanes.iter().flat_map(|lane| &lane.placements);
-    let sheets = project.sheet_items().filter_map(|item| item.as_play());
-    song.chain(sheets)
-        .map(|placement| (placement.id, placement.context))
+/// How many of the placements that stay would sound different. Each counts once.
+struct Heard {
+    /// Something in front of them goes, so more of them plays.
+    restored: usize,
+    renoted: usize,
+    /// The same notes at another time, length or loudness.
+    reshaped: usize,
+}
+
+impl Heard {
+    fn compare(before: &ScoreWindow, after: &ScoreWindow) -> Self {
+        let (was, now) = (moments(before), moments(after));
+        let (was_heard, now_heard) = (times_heard(before), times_heard(after));
+        let (mut restored, mut renoted) = (HashSet::new(), HashSet::new());
+        let mut reshaped = HashSet::new();
+        for (&placement, now) in &now_heard {
+            match was_heard.get(&placement) {
+                Some(was) if was > now => reshaped.insert(placement),
+                Some(was) if was == now => false,
+                _ => restored.insert(placement),
+            };
+        }
+        for (at, now) in &now {
+            let Some(was) = was.get(at) else {
+                reshaped.extend(&now.placements);
+                continue;
+            };
+            if was.placements != now.placements {
+                continue;
+            }
+            if was.pitches != now.pitches {
+                renoted.extend(&now.placements);
+            } else if was.shapes != now.shapes {
+                reshaped.extend(&now.placements);
+            }
+        }
+        renoted.retain(|id| !restored.contains(id));
+        reshaped.retain(|id| !restored.contains(id) && !renoted.contains(id));
+        Self {
+            restored: restored.len(),
+            renoted: renoted.len(),
+            reshaped: reshaped.len(),
+        }
+    }
+}
+
+/// What one lane plays in one step.
+#[derive(Default)]
+struct Moment {
+    placements: Vec<Id>,
+    pitches: Vec<u8>,
+    shapes: Vec<[f32; 3]>,
+}
+
+fn moments(score: &ScoreWindow) -> HashMap<(u32, Id), Moment> {
+    let mut moments: HashMap<(u32, Id), Moment> = HashMap::new();
+    for origin in score.provenance() {
+        let moment = moments.entry((origin.song_step, origin.lane)).or_default();
+        moment.placements.push(origin.placement);
+    }
+    for (&(step, lane), moment) in &mut moments {
+        let events = score.step_events(u64::from(step)).iter();
+        for event in events.filter(|event| event.lane_id == Some(lane)) {
+            moment.pitches.push(event.midi);
+            let shape = [event.offset, event.velocity, event.gate];
+            moment.shapes.push(shape);
+            for tone in event.chord_tones() {
+                moment.pitches.push(tone.midi);
+                moment.shapes.push([event.offset, tone.velocity, tone.gate]);
+            }
+        }
+    }
+    moments
+}
+
+fn times_heard(score: &ScoreWindow) -> HashMap<Id, usize> {
+    let mut times = HashMap::new();
+    for origin in score.provenance() {
+        *times.entry(origin.placement).or_default() += 1;
+    }
+    times
 }
 
 /// The song's own curve that a filter uses as its groove.
@@ -356,53 +463,28 @@ fn node_edits(project: &Project, id: Id) -> Result<Vec<Edit>> {
 impl App {
     /// Asks before deleting, and says what else would go.
     pub(crate) fn request_removal(&mut self, removal: Removal) -> Result<Outcome> {
-        let question = removal.question(self.doc().project())?;
-        self.set_status(question.replace('\n', " · "));
-        self.open_confirm_overlay(ConfirmAction::Delete(removal));
+        let pending = PendingRemoval::new(removal, self.doc().project())?;
+        self.set_status(pending.question.replace('\n', " · "));
+        self.open_confirm_overlay(ConfirmAction::Delete(pending));
         Ok(Outcome::default())
     }
 
     pub(crate) fn remove(&mut self, removal: Removal) -> Result<Outcome> {
         let before = self.doc().project().clone();
-        let shown = self.detail();
         let label = format!("Deleted {}", removal.subject(&before)?);
         let out = self.commit_by_id(removal.edits(&before)?, label)?;
-        self.select_after_removal(removal, &before, shown);
+        self.select_after_removal(removal, &before);
         self.normalize_focus();
         Ok(out)
     }
 
-    /// Moves the selection off an object that is gone.
-    fn select_after_removal(&mut self, removal: Removal, before: &Project, shown: Detail) {
-        let (lane, rack) = (self.selected_lane(), self.selected_rack());
+    /// Moves the selection off an object that is gone. A commit has already moved every tile
+    /// that showed it.
+    fn select_after_removal(&mut self, removal: Removal, before: &Project) {
         let node = self.selected_node();
         let owners = self.owners();
         let (project, workspace) = (owners.doc.project(), owners.workspace);
         match removal {
-            Removal::Rack(id) => {
-                let gone = RackRef::Rack(id);
-                if lane.is_some_and(|lane| project.lane(lane).is_none()) {
-                    workspace.select_lane(project.lanes.first().map(|lane| lane.id));
-                }
-                let was_voice = before
-                    .rack(id)
-                    .is_some_and(|rack| rack.role() == RackRole::Voice);
-                let voice = project.voice_racks().next().filter(|_| was_voice);
-                let next = voice.map_or(RackRef::Master, |rack| RackRef::Rack(rack.id));
-                let was_shown = match shown {
-                    Detail::Rack(rack) => rack == gone,
-                    Detail::Effect(effect) => before
-                        .device(effect)
-                        .is_some_and(|(owner, _)| owner == gone),
-                    _ => false,
-                };
-                if was_shown || rack == gone {
-                    workspace.select_rack(next);
-                }
-                if was_shown {
-                    self.show_detail(Detail::Rack(next));
-                }
-            }
             Removal::Node(id) => {
                 if node.is_some_and(|node| project.node(node).is_none()) {
                     match originals(before, id).first() {
@@ -417,7 +499,7 @@ impl App {
                 self.normalize_focus();
                 self.select_at_cursor();
             }
-            Removal::Effect(_) | Removal::Section(_) => {}
+            Removal::Rack(_) | Removal::Effect(_) | Removal::Section(_) => {}
         }
     }
 }
@@ -425,8 +507,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Target;
     use cadence_core::material::{Item, Modulation, Node, NodeBody, Placement, TransformOp};
-    use cadence_core::mixer::RackModulator;
+    use cadence_core::mixer::{RackModulator, RackRef};
     use cadence_core::params::{ParamRef, VoiceSlotParam};
 
     fn example(name: &str) -> App {
@@ -589,7 +672,7 @@ mod tests {
 
         let groove = named(app.project(), "Gate Pulse");
         let question = Removal::Node(groove).question(app.project()).unwrap();
-        let change = "\n1 filter will lose its groove.";
+        let change = "\n1 filter will use its built-in rhythm.";
         assert!(question.contains(change), "{question}");
     }
 
@@ -625,5 +708,68 @@ mod tests {
             "{}",
             app.status()
         );
+    }
+
+    #[test]
+    fn a_question_says_when_what_stays_will_play_something_else() {
+        let asks = |song: &str, section: &str| {
+            let app = example(song);
+            let project = app.project();
+            let mut sections = project.sections.iter();
+            let id = sections.find(|s| s.name == section).unwrap().id;
+            Removal::Section(id).question(project).unwrap()
+        };
+        let build = asks("demo", "Build");
+        assert!(build.contains("will play in its place."), "{build}");
+        let shared = example("shared-ground");
+        let nodes = &shared.project().nodes;
+        let lift = nodes
+            .iter()
+            .find(|n| n.name.as_deref() == Some("Lift"))
+            .unwrap()
+            .id;
+        let lift = Removal::Node(lift).question(shared.project()).unwrap();
+        assert!(lift.contains("will play different notes."), "{lift}");
+        let electro = asks("drum-machines", "808 Electro");
+        assert!(electro.contains("The tempo will change."), "{electro}");
+    }
+
+    #[test]
+    fn deleting_what_a_tile_shows_leaves_the_tile_in_place() {
+        let insert = |app: &App| {
+            let effects = app.project().all_effects();
+            let on_voice = |id| matches!(app.project().device(id), Some((RackRef::Rack(6..), _)));
+            effects.map(|effect| effect.id).find(|&id| on_voice(id))
+        };
+        for whole_rack in [false, true] {
+            for shown_elsewhere in [false, true] {
+                let mut app = example("demo");
+                let id = insert(&app).unwrap();
+                let (owner, _) = app.project().device(id).unwrap();
+                app.apply(crate::Action::SelectEffect { device: id })
+                    .unwrap();
+                let tile = app.layout().focus();
+                app.toggle_tile_pin(tile).unwrap();
+                if shown_elsewhere {
+                    app.cycle_focus();
+                    assert_ne!(app.layout().focus(), tile);
+                }
+                let (focus, count) = (app.layout().focus(), app.layout().tile_count());
+                let removal = match owner {
+                    RackRef::Rack(rack) if whole_rack => Removal::Rack(rack),
+                    _ => Removal::Effect(id),
+                };
+                app.remove(removal).unwrap();
+                let shown = app.layout().deck(tile).unwrap().target;
+                let Target::Rack(rack) = shown else {
+                    panic!("the tile shows {shown:?}");
+                };
+                assert!(app.project().rack_ref(rack).is_some());
+                assert_eq!(rack == owner, !whole_rack);
+                assert_eq!(app.layout().focus(), focus);
+                assert_eq!(app.layout().tile_count(), count);
+                assert!(shown_elsewhere || app.selected_rack() == rack);
+            }
+        }
     }
 }

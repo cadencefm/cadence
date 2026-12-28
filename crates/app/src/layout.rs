@@ -1747,6 +1747,25 @@ impl Layout {
         self.set_focus(target)
     }
 
+    /// Shows the rack that `stand_in` names for the object in a tile, in place. Focus stays
+    /// where it is. Returns the rack now shown in the focused tile if it changed.
+    pub(crate) fn stand_in_racks(
+        &mut self,
+        stand_in: impl Fn(&Deck) -> Option<RackRef>,
+    ) -> Option<RackRef> {
+        let focus = self.focus;
+        let mut focused = None;
+        self.root.visit_leaves_mut(&mut |tile| {
+            if let Some(rack) = stand_in(&tile.deck) {
+                tile.deck = Deck::new(DeckKind::Rack, Target::Rack(rack));
+                if tile.id == focus {
+                    focused = Some(rack);
+                }
+            }
+        });
+        focused
+    }
+
     /// Drop tiles whose underlying project objects were deleted, keeping at least Arrange.
     pub fn retain(&mut self, keep: impl Fn(&Deck) -> bool) {
         let root = self.take_root();

@@ -424,7 +424,7 @@ pub(super) fn draw_confirm(
     let short = OverlaySheet::measure(centered(viewport, WIDTH, HEIGHT, theme), theme).body;
     let columns = |font: f32| ((short.w - 4.0) / theme.char_width(font)).max(16.0) as usize;
     let (question, details) = message.split_once('\n').unwrap_or((message, ""));
-    let question = wrap_mono_lines(question, columns(theme.font.body), 2);
+    let question = wrap_mono_lines(question, columns(theme.font.body), 4);
     let details = wrap_mono_lines(details, columns(theme.font.small), 12);
     let extra = (question.len().saturating_sub(1) + details.len()).saturating_sub(LINES_AT_HEIGHT);
     let rect = centered(viewport, WIDTH, HEIGHT + LINE * extra as f32, theme);
@@ -697,13 +697,16 @@ mod tests {
 
     #[test]
     fn a_long_question_is_shown_whole_above_its_answers() {
-        let message =
-            "Delete lane 'Wide Chorus Strings' and everything that plays on it in the song?\n\
+        let name = ["Wide Chorus Strings"; 6].join(" and ");
+        let message = &format!(
+            "Delete effect '{name}' on Rack 'Strings for the Last Chorus of the Song'?\n\
             Also removes 12 placements, 3 launch slots, 2 ducks, 4 modulations, 6 macro bindings, \
             5 section values, 7 visit values.\n\
             3 racks will play through Master.\n\
             1 modulator will start on any note.\n\
-            2 placements will follow the song's key and chords.";
+            2 placements will play different notes.\n\
+            The tempo will change."
+        );
         for scale in [0.85, 1.0, 1.5] {
             let metrics = global_slug_atlas().metrics(false);
             let fonts = FontTokens::from_metrics(metrics, scale);

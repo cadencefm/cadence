@@ -1,7 +1,7 @@
 //! Confirmation choices shared by keyboard, pointer, and the visible prompt.
 pub(crate) mod project;
 use crate::commands::ConfirmVerb;
-use crate::removal::Removal;
+use crate::removal::PendingRemoval;
 use crate::*;
 use project::ProjectRequest;
 
@@ -10,7 +10,7 @@ pub(crate) enum ConfirmAction {
     Quit,
     Project(ProjectRequest),
     LoadTake { path: PathBuf, generation: u64 },
-    Delete(Removal),
+    Delete(PendingRemoval),
     DiscardTake { generation: u64 },
     ClearMidiMappings,
     SwitchMidiProfile(String),
@@ -150,11 +150,11 @@ impl App {
             ConfirmAction::LoadTake { .. } => {
                 plain("Load Take", "LOAD TAKE", "Load the selected take?".into())
             }
-            ConfirmAction::Delete(removal) => {
-                let question = removal.question(self.doc().project());
-                let question = question.unwrap_or_else(|error| error.to_string());
-                plain("Delete", removal.title(), question)
-            }
+            ConfirmAction::Delete(pending) => plain(
+                "Delete",
+                pending.removal().title(),
+                pending.question().to_owned(),
+            ),
             ConfirmAction::DiscardTake { .. } => plain(
                 "Discard Take",
                 "DISCARD TAKE",
@@ -248,7 +248,7 @@ impl App {
                 self.overlays_mut().take_file_hub();
                 Ok(out)
             }
-            ConfirmAction::Delete(removal) => self.remove(removal),
+            ConfirmAction::Delete(pending) => self.remove(pending.removal()),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
