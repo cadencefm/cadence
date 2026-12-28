@@ -12,7 +12,7 @@ use crate::verbs::ObjectVerb;
 use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
-use cadence_core::material::{Id, Node, NodeBody, NodeType, Project, ValueUnit};
+use cadence_core::material::{Id, NodeBody, NodeType, Project, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
     ConductorSlotParam, EntityRef, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
@@ -759,7 +759,7 @@ impl App {
         let stage_node = project.node(node_id);
         let open_id = curve_id.unwrap_or(node_id);
         let param_node = project.node(open_id);
-        let stage_name = stage_node.map_or_else(|| "Stage".to_string(), Node::display_name);
+        let stage_name = project.node_name(node_id);
         let subtitle = stage_node.map(|n| n.body.summary());
 
         let mut petals = Vec::new();
@@ -1452,7 +1452,7 @@ impl App {
     fn build_pattern_ring(&self, node_id: Id, step: usize) -> RadialRing {
         let scope = self.workspace().pattern_scope();
         let node = self.node(node_id);
-        let name = node.map_or_else(|| "Pattern".to_string(), Node::display_name);
+        let name = self.project().node_name(node_id);
         let subtitle = Some(format!("Step {}", step + 1));
         let node_ty = self.doc().project().node_type(node_id).ok();
         let is_literal = node.is_some_and(|n| {
@@ -2138,7 +2138,7 @@ impl App {
 
     fn build_material_node_ring(&self, node_id: Id) -> RadialRing {
         let node = self.node(node_id);
-        let name = node.map_or_else(|| "Material".to_string(), Node::display_name);
+        let name = self.project().node_name(node_id);
         let subtitle = node.map(|n| n.body.summary());
         let node_ty = self.doc().project().node_type(node_id).ok();
         let mut petals = Vec::new();

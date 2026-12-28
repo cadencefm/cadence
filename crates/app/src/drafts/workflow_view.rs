@@ -408,10 +408,10 @@ impl WorkflowDraft {
                 .lane
                 .and_then(|id| project.lane(id))
                 .map_or_else(|| "Lane".into(), |l| format!("Lane '{}'", l.name)),
-            BounceScopeKind::Node => capture
-                .node
-                .and_then(|id| project.node(id))
-                .map_or_else(|| "Node".into(), |n| format!("Node '{}'", n.display_name())),
+            BounceScopeKind::Node => capture.node.map_or_else(
+                || "Node".into(),
+                |id| format!("Node '{}'", project.node_name(id)),
+            ),
             BounceScopeKind::Range => format!("Bars {}", capture.range),
         }
     }
