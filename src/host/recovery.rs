@@ -49,6 +49,14 @@ impl RecoverySync {
             .context("No crash-recovery snapshot found for this song")?;
         let skipped = skipped_note(&work);
         app.restore_recovered_snapshot(work.project, work.flags)?;
+        let remaining = match work.earlier {
+            0 => None,
+            1 => Some("1 earlier snapshot remains".to_owned()),
+            count => Some(format!("{count} earlier snapshots remain")),
+        };
+        if let Some(remaining) = remaining {
+            app.set_status(format!("{} · {remaining}", app.status()));
+        }
         if let Some(note) = skipped {
             app.prepend_status_warning(note);
         }
@@ -74,10 +82,17 @@ impl RecoverySync {
             Ok(work) => work?,
             Err(error) => return Some(format!("{error:#}")),
         };
-        let offer = "Crash-recovery snapshot found · restart with --recover to restore";
+        let found = work.earlier + 1 + work.unreadable.len();
         Some(match skipped_note(&work) {
-            Some(note) => format!("{note} · {offer}"),
-            None => offer.to_owned(),
+            Some(note) => format!(
+                "{note} · {found} crash-recovery snapshots found · restart with --recover to \
+                 restore an earlier one"
+            ),
+            None if found > 1 => format!(
+                "{found} crash-recovery snapshots found · restart with --recover to restore the \
+                 newest"
+            ),
+            None => "Crash-recovery snapshot found · restart with --recover to restore".to_owned(),
         })
     }
 

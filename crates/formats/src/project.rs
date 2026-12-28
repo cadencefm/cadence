@@ -109,6 +109,8 @@ pub struct InterruptedWork {
     pub flags: LiveFlags,
     /// Newer snapshots that were skipped, newest first.
     pub unreadable: Vec<UnreadableSnapshot>,
+    /// How many older snapshots wait behind this one.
+    pub earlier: usize,
 }
 
 /// A recovery snapshot this build cannot open, for example one from another project version.
@@ -164,13 +166,14 @@ impl SessionRecovery {
     fn newest_readable(session: &SessionDir) -> Result<Option<(PathBuf, InterruptedWork)>> {
         let paths = session.recovery_paths()?;
         let mut unreadable = Vec::new();
-        for path in paths.iter().rev() {
+        for (earlier, path) in paths.iter().enumerate().rev() {
             match load_playable(path, MAX_RECOVERY_BYTES) {
                 Ok((project, flags)) => {
                     let work = InterruptedWork {
                         project,
                         flags,
                         unreadable,
+                        earlier,
                     };
                     return Ok(Some((path.clone(), work)));
                 }

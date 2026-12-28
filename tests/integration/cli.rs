@@ -257,6 +257,7 @@ fn recovery_brings_back_the_newest_snapshot_it_can_read_and_names_the_one_it_ski
 
     let state = work.launch(&[], &[]);
     assert!(status(&state).contains("--recover"), "{}", status(&state));
+    assert!(status(&state).contains("3 crash-recovery snapshots found"));
     assert!(status(&state).contains(name), "{}", status(&state));
 
     let output = work.run(&["--recover"], &[]);
@@ -264,9 +265,31 @@ fn recovery_brings_back_the_newest_snapshot_it_can_read_and_names_the_one_it_ski
     let state = responses(&output).pop().unwrap();
     assert_eq!(state["project"]["bpm"], 151.0);
     assert!(status(&state).contains(name), "{}", status(&state));
+    assert!(status(&state).contains("1 earlier snapshot remains"));
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(log.contains("Unsupported project version 9999"), "{log}");
     assert_eq!(fs::read(&skipped).unwrap(), bytes);
+}
+
+#[test]
+fn recovery_counts_the_interrupted_sessions_still_waiting() {
+    let work = InterruptedSong::with_tempos(&[163.0, 151.0, 157.0]);
+    let state = work.launch(&[], &[]);
+    assert!(status(&state).contains("3 crash-recovery snapshots found"));
+
+    for (bpm, remaining) in [
+        (157.0, Some("2 earlier snapshots remain")),
+        (151.0, Some("1 earlier snapshot remains")),
+        (163.0, None),
+    ] {
+        let state = work.launch(&["--recover"], &[]);
+        assert_eq!(state["project"]["bpm"], bpm);
+        let told = status(&state).split(" · ").find(|s| s.contains("earlier"));
+        assert_eq!(told, remaining, "{}", status(&state));
+        let kept = work.dir.path().join(format!("kept-{bpm}.json"));
+        work.launch(&["--recover"], &[json!({"op":"save","path":kept})]);
+        assert_eq!(load_project(&kept).unwrap().bpm.as_f64(), bpm);
+    }
 }
 
 #[test]
