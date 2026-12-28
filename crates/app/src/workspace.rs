@@ -665,7 +665,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.cadence")).unwrap();
         let base_id = app.project().lanes[0].placements[0].node;
         let derived_id = 999_001;
-        app.commit(
+        app.commit_by_id(
             vec![Edit::PutNode {
                 node: Node {
                     id: derived_id,

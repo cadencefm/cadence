@@ -557,7 +557,7 @@ impl App {
         })?);
 
         let label = format!("Forked '{}' → editable node '{base_name}'", preset.name);
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         self.workspace_mut().select_node(Some(base_id));
         Ok(out)
     }

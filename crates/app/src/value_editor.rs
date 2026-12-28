@@ -1905,7 +1905,7 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.commit_material_edit(edit)?;
+                let outcome = self.commit_edit(edit)?;
                 self.set_status(format!(
                     "Value committed at step {} / offset {step}",
                     step + 1
@@ -2101,7 +2101,7 @@ impl App {
                     if self.node(node).and_then(Node::name_str) == Some(name.as_str()) {
                         return Ok(Outcome::default());
                     }
-                    self.commit_material(vec![edit], label)
+                    self.commit(vec![edit], label)
                 }
                 EntityRef::Zone { rack, zone } => self.rename_zone(rack, zone, &name),
                 EntityRef::RackMod { rack, modulator } => {
@@ -2228,7 +2228,7 @@ impl App {
             point.deletable(),
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
-        self.commit_material_edit(Edit::SetValue {
+        self.commit_edit(Edit::SetValue {
             node: point.node,
             step: point.offset as u32,
             value: None,
@@ -2244,7 +2244,7 @@ impl App {
         let scope = self.workspace().phrase_scope().override_scope();
         let (effective, _) = self.project().resolve_node_override(scope, node_id);
         let (edit, label) = plan_value_mode(self.project(), effective, mode)?;
-        self.commit_material(vec![edit], label)
+        self.commit(vec![edit], label)
     }
 }
 

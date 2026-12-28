@@ -1427,7 +1427,7 @@ impl App {
                             },
                         );
                         let redirect = self.chain_site_edit(site, stage_id)?;
-                        let out = self.commit(
+                        let out = self.commit_by_id(
                             vec![
                                 Edit::PutNode { node: curve_node },
                                 Edit::PutNode { node: stage_node },

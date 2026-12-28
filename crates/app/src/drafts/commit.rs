@@ -231,7 +231,7 @@ impl App {
                 },
             });
             edits.push(self.chain_site_edit(site, main_id)?);
-            let out = self.commit(edits, label)?;
+            let out = self.commit_by_id(edits, label)?;
             if matches!(site, ChainSite::Placement(_) | ChainSite::Launch { .. }) {
                 self.workspace_mut().select_node(Some(main_id));
             }
@@ -250,7 +250,7 @@ impl App {
                     self.set_status("Material unchanged");
                     return Ok(Outcome::default());
                 }
-                return self.commit_material_edit(Edit::PutNode {
+                return self.commit_edit(Edit::PutNode {
                     node: Node {
                         id,
                         name: submission.name,
@@ -280,7 +280,7 @@ impl App {
                     body: submission.body,
                 },
             });
-            return self.commit_material(edits, format!("Updated node '{display}'"));
+            return self.commit(edits, format!("Updated node '{display}'"));
         }
 
         if submission.inline_sides.is_empty() {
@@ -327,7 +327,7 @@ impl App {
         edits.push(Edit::PutNode {
             node: Node::named(new_id, resolved_name.clone(), submission.body),
         });
-        let out = self.commit(edits, format!("Created node '{resolved_name}'"))?;
+        let out = self.commit_by_id(edits, format!("Created node '{resolved_name}'"))?;
         self.select_node(new_id)?;
         Ok(out)
     }
@@ -873,7 +873,7 @@ impl App {
             "Plan did not materialize every reserved object"
         );
         let selected = builder.selected;
-        let mut outcome = self.commit(builder.edits, label)?;
+        let mut outcome = self.commit_by_id(builder.edits, label)?;
         if self.is_any_auditioning() {
             let restored = self.stop_audition()?;
             outcome.merge(restored);

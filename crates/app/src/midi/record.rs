@@ -392,7 +392,7 @@ impl App {
                 events: step_events,
             }
         };
-        let mut out = self.commit_material_edit(edit)?;
+        let mut out = self.commit_edit(edit)?;
         // The first key can give a section or visit its own copy. The rest of the chord joins it.
         let recorded_step = match recorded_step {
             Some(step) => Some(MidiRecordingStep {

@@ -825,7 +825,7 @@ impl App {
                 changes: Vec::new(),
             },
         );
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::PutNode { node: var_node },
                 self.put_placement(lane_id, updated)?,
@@ -856,7 +856,7 @@ impl App {
             Some(n) => format!("This placement now plays {n}, a fork that keeps its inputs"),
             None => "Forked this placement's node · keeps its inputs".into(),
         };
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::ForkNode {
                     source: source.id,

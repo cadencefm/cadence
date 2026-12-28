@@ -2552,7 +2552,7 @@ impl App {
                     let steps = self.doc().project().time_signature_at(0).steps_per_bar();
                     let ids = self.doc().fresh_ids(1)?;
                     let node_id = ids[0];
-                    let res = self.commit(
+                    let res = self.commit_by_id(
                         vec![
                             Edit::PutNode {
                                 node: Node {
@@ -2894,7 +2894,7 @@ impl App {
                 let scope = self.workspace().material_state().edit_scope;
                 let authored = scope.authored_stage_id(self.project(), target_node);
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let out = self.commit(vec![Edit::PutNode { node }], label)?;
                 let effective = self
                     .project()
                     .resolve_node_override(scope.override_scope(), authored)

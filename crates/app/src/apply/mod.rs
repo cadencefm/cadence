@@ -94,13 +94,13 @@ impl App {
         }
     }
 
-    pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
+    fn commit_edit_by_id(&mut self, edit: Edit) -> Result<Outcome> {
         let label = self.describe_edit(&edit);
-        self.commit(vec![edit], label)
+        self.commit_by_id(vec![edit], label)
     }
 
     pub(crate) fn commit_transaction(&mut self, edits: Vec<Edit>) -> Result<Outcome> {
-        self.commit(edits, "Committed musical transaction".into())
+        self.commit_by_id(edits, "Committed musical transaction".into())
     }
 
     pub(crate) fn set_param(&mut self, address: ParamRef, value: f32) -> Result<Outcome> {
@@ -212,26 +212,26 @@ impl App {
                 self.open_effect(device)?;
                 Ok(Outcome::default())
             }
-            Action::Edit { edit } => self.commit_edit(edit),
+            Action::Edit { edit } => self.commit_edit_by_id(edit),
             Action::Transaction { edits } => self.commit_transaction(edits),
             Action::CreateNode { name, body } => self.apply_create_node(name, body, None),
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
             Action::DeleteNode { node } => self.delete_node_safe(node),
             Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
             Action::SetNodeBypass { node, bypassed } => {
-                self.commit_edit(Edit::SetNodeBypass { node, bypassed })
+                self.commit_edit_by_id(Edit::SetNodeBypass { node, bypassed })
             }
             Action::SetParam {
                 address: address @ ParamRef::Node { .. },
                 value,
-            } => self.commit_edit(Edit::SetParam { address, value }),
+            } => self.commit_edit_by_id(Edit::SetParam { address, value }),
             Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
             Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
             Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),
             Action::SetValueMode { node, mode } => {
                 let (edit, label) =
                     value_editor::plan_value_mode(self.project(), node, Some(mode))?;
-                self.commit(vec![edit], label)
+                self.commit_by_id(vec![edit], label)
             }
             Action::VaryNode { base, name } => self.apply_vary_node(base, name),
             Action::DetachNode { node, name } => self.apply_detach_node(node, name),

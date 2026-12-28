@@ -181,7 +181,7 @@ impl App {
         };
         let resolved_name = resolve_named_node(project, name, &default_base)?;
         let id = self.doc().fresh_ids(1)?[0];
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![Edit::PutNode {
                 node: Node::named(id, resolved_name.clone(), body),
             }],
@@ -197,7 +197,7 @@ impl App {
         name: Option<String>,
     ) -> Result<Outcome> {
         let (edit, label) = self.plan_node_rename(node_id, name.as_deref())?;
-        self.commit(vec![edit], label)
+        self.commit_by_id(vec![edit], label)
     }
 
     pub(crate) fn plan_node_rename(
@@ -241,7 +241,7 @@ impl App {
 
     pub(crate) fn apply_resize_node(&mut self, node: Id, length: usize) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
-        self.commit(
+        self.commit_by_id(
             vec![Edit::ResizeNode { node, length }],
             format!("Resized '{name}' → {length} steps"),
         )
@@ -250,7 +250,7 @@ impl App {
     pub(crate) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let state = if bypassed { "bypassed" } else { "active" };
-        self.commit_material(
+        self.commit(
             vec![Edit::SetNodeBypass { node, bypassed }],
             format!("Node '{name}' {state}"),
         )
@@ -268,7 +268,7 @@ impl App {
         } else {
             format!("Updated step {} on '{name}'", step + 1)
         };
-        self.commit(vec![Edit::SetNote { node, step, events }], label)
+        self.commit_by_id(vec![Edit::SetNote { node, step, events }], label)
     }
 
     pub(crate) fn apply_set_rhythm(
@@ -279,7 +279,7 @@ impl App {
     ) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let verb = if active { "Set" } else { "Cleared" };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetRhythm { node, step, active }],
             format!("{verb} rhythm step {} on '{name}'", step + 1),
         )
@@ -296,7 +296,7 @@ impl App {
             Some(v) => format!("Set step {} on '{name}' → {v:.2}", step + 1),
             None => format!("Cleared breakpoint at step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetValue { node, step, value }], label)
+        self.commit_by_id(vec![Edit::SetValue { node, step, value }], label)
     }
 
     pub(crate) fn apply_vary_node(&mut self, base: Id, name: Option<String>) -> Result<Outcome> {
@@ -305,7 +305,7 @@ impl App {
         let base_name = base_node.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{base_name} var"))?;
         let id = self.doc().fresh_ids(1)?[0];
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![Edit::PutNode {
                 node: Node::named(
                     id,
@@ -365,7 +365,7 @@ impl App {
                 length: period as usize,
             }
         };
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![edit],
             format!("Detached '{source_name}' → '{resolved_name}'"),
         )?;
@@ -384,7 +384,7 @@ impl App {
             Some(_) => format!("Overrode variation step {} on '{name}'", step + 1),
             None => format!("Reverted variation step {} on '{name}'", step + 1),
         };
-        self.commit(vec![Edit::SetVariationStep { node, step, events }], label)
+        self.commit_by_id(vec![Edit::SetVariationStep { node, step, events }], label)
     }
 
     pub(crate) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
@@ -599,7 +599,7 @@ impl App {
                 target_index: last + 1,
             });
         }
-        let out = self.commit(edits, format!("Created lane {name}"))?;
+        let out = self.commit_by_id(edits, format!("Created lane {name}"))?;
         self.show_workspace(Workspace::Arrange);
         self.select_placement(placement_id)?;
         Ok(out)
@@ -772,7 +772,7 @@ impl App {
         let display = validated_name.clone().unwrap_or_else(|| body.summary());
         let label = format!("{reader} now plays {display}");
         let redirect = self.chain_site_edit(site, id)?;
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![
                 Edit::PutNode {
                     node: Node {
@@ -842,7 +842,7 @@ impl App {
         };
         // Unnamed stages with 0 remaining pointers are collected automatically by transaction GC;
         // named stages remain unused in the Bank per spec §3.1.
-        let out = self.commit(vec![redirect], label)?;
+        let out = self.commit_by_id(vec![redirect], label)?;
         if self.selected_node() == Some(stage) {
             self.workspace_mut().select_node(Some(input));
         }
@@ -966,7 +966,7 @@ impl App {
             first.display_name(),
             second.display_name()
         );
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         if matches!(
             consumer_site,
             ChainSite::Placement(_) | ChainSite::Launch { .. }
@@ -993,7 +993,7 @@ impl App {
                 .project()
                 .extract_rhythm(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
+        let out = self.commit_by_id(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
     }
@@ -1012,7 +1012,7 @@ impl App {
                 .project()
                 .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label = format!("Extracted contour '{resolved_name}' from '{source_name}'");
-        let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
+        let out = self.commit_by_id(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
     }
@@ -1027,7 +1027,7 @@ impl App {
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} fork"))?;
         let id = self.doc().fresh_ids(1)?[0];
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![Edit::ForkNode {
                 source,
                 id,
@@ -1050,7 +1050,7 @@ impl App {
         let source_name = project.node(source).context("Node missing")?.display_name();
         let resolved_name = resolve_named_node(project, name, &format!("{source_name} frozen"))?;
         let id = self.doc().fresh_ids(1)?[0];
-        let out = self.commit(
+        let out = self.commit_by_id(
             vec![Edit::FreezeNode {
                 source,
                 id,
@@ -1504,7 +1504,7 @@ impl App {
             }
             None => format!("Cleared {sec_name} · {target_name} override"),
         };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetSectionNodeOverride {
                 section: section_id,
                 target,
@@ -1544,7 +1544,7 @@ impl App {
             }
             None => format!("Cleared this {sec_name} · {target_name} override"),
         };
-        self.commit(
+        self.commit_by_id(
             vec![Edit::SetInstanceNodeOverride {
                 instance: instance_id,
                 target,
@@ -2128,7 +2128,7 @@ impl App {
         } else {
             format!("Deleted node '{node_name}'")
         };
-        let out = self.commit(edits, label)?;
+        let out = self.commit_by_id(edits, label)?;
         if self
             .selected_node()
             .is_some_and(|sid| del_nodes.contains(&sid))

@@ -955,7 +955,7 @@ impl App {
             created_lane = Some(lane_id);
         }
 
-        out.merge(self.commit(edits, spec.status_summary.clone())?);
+        out.merge(self.commit_by_id(edits, spec.status_summary.clone())?);
         self.assets_mut()
             .install_decoded(module_sample_key(rack_id, z_id, mod_id), sample);
         if let Some(node_id) = created_node {
