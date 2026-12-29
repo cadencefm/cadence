@@ -1,5 +1,5 @@
 use crate::common::{
-    build_showcase_project, build_snapshot, frame_diff_ratio, render_checked,
+    build_full_song, build_snapshot, frame_diff_ratio, render_checked,
     reset_chains_and_out_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
@@ -19,7 +19,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, demo_path) = build_showcase_project();
+        let (mut project, song_path) = build_full_song();
         reset_chains_and_out_gain_automation(&mut project);
 
         let mut next_id = project.max_id() + 1;
@@ -198,7 +198,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         snap_clip.set_effect_meter(master_lim_id, 1.2, 4.8);
 
         project.validate().expect("float metering fixture");
-        let mut app = App::new_in_memory(project, demo_path).unwrap();
+        let mut app = App::new_in_memory(project, song_path).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
         app.open_deck(DeckKind::Mixer).unwrap();
@@ -496,7 +496,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         );
 
         // 6. Mixer bottom FL-style routing gutter with Bus, Aux Send, and Sidechain Duck links.
-        let (mut route_proj, route_path) = build_showcase_project();
+        let (mut route_proj, route_path) = build_full_song();
         let next = route_proj.max_id() + 1;
         let grp_id = next;
         let ret_id = next + 1;
@@ -563,7 +563,7 @@ fn mixer_hover_and_focus_share_one_control_frame() {
 
     const WIDTH: u32 = 900;
     const HEIGHT: u32 = 640;
-    let (project, path) = build_showcase_project();
+    let (project, path) = build_full_song();
     let rack = RackRef::Rack(project.racks[0].id);
     let snapshot = build_snapshot(&project, 24);
     let mut app = App::new_in_memory(project, path).unwrap();

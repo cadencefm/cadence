@@ -298,7 +298,7 @@ impl App {
             return out;
         }
 
-        // 3. Otherwise map the active / selected Voice Rack's flagship musical performance controls!
+        // 3. Otherwise map the active / selected Voice Rack's main performance controls.
         let rack_id = self
             .jam_rack()
             .or_else(|| self.selected_voice_rack_id())

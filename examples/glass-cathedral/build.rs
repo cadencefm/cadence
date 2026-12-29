@@ -1,4 +1,4 @@
-//! Reproducible builder for Cadence's generative ambient / IDM showcase: **"Glass Cathedral"**.
+//! Reproducible builder for **"Glass Cathedral"**, a generative ambient / IDM example.
 //!
 //! 32 bars · 108 BPM · D Dorian (~1:11).
 //! Demonstrates polymetric 5/7/11/16 phasing, `SeededValues`, `RangeFold`, `Reverse`,
@@ -1748,10 +1748,10 @@ pub fn build() -> Result<Project> {
 }
 
 #[cfg(not(test))]
-#[path = "../support/showcase.rs"]
-mod showcase;
+#[path = "../support/recipe.rs"]
+mod recipe;
 
 #[cfg(not(test))]
 fn main() -> Result<()> {
-    showcase::run("glass-cathedral", build)
+    recipe::run("glass-cathedral", build)
 }

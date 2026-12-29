@@ -36,14 +36,14 @@ cargo run --release
 
 With no arguments, Cadence opens **Material Sketch**. Press `Space`. At bar five, listen for the opening melody to start moving across the stereo field. [Try changing both passages with one edit](docs/guide/01-quick-tour.md#change-both-phrases).
 
-To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/demo/project.json`. For a blank song use `cargo run --release -- --empty`. Use `--silent` to explore without an audio device.
+To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/afterglow/project.json`. For a blank song use `cargo run --release -- --empty`. Use `--silent` to explore without an audio device.
 
-### Included Showcases
+### Included Examples
 
 | Song | What to try |
 |---|---|
 | [Meridian](examples/meridian/README.md) | Follow one chord into two instruments. Keep the higher lead for three bars. |
-| [Afterglow](examples/demo/README.md) | Find the missing half of the hook, then hear it open up in the Drop. |
+| [Afterglow](examples/afterglow/README.md) | Find the missing half of the hook, then hear it open up in the Drop. |
 | [Shared Ground](examples/shared-ground/README.md) | Follow a pickup into the Chorus. Which chord does it belong to? |
 | [Midnight Pulse](examples/midnight-pulse/project.json) | Compare the returning sections and ride the Acid Sweep macro. |
 | [Iron Circuit](examples/iron-circuit/README.md) | Hear the 303 cut through two drum machines. Follow the filter and drive as the line opens up. |
@@ -134,11 +134,11 @@ Use `target/release/cadence` in place of `cadence` below if the binary is outsid
 
 ```sh
 # Validate score integrity, mixed-meter length, control warnings, and sample readiness
-cadence --project examples/demo/project.json --check
+cadence --project examples/afterglow/project.json --check
 
 # Render deterministic 48 kHz WAV + telemetry report, or parallel per-channel stems
-cadence --project examples/demo/project.json --render afterglow.wav --render-report report.json
-cadence --project examples/demo/project.json --stems afterglow-stems/
+cadence --project examples/afterglow/project.json --render afterglow.wav --render-report report.json
+cadence --project examples/afterglow/project.json --stems afterglow-stems/
 
 # Clean-room import a ReBirth RB-338 .rbs song
 cadence --import song.rbs --output song.cadence.json

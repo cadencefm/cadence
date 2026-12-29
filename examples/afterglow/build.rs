@@ -1,4 +1,4 @@
-//! Reproducible builder for Cadence's flagship modern melodic EDM showcase: **"Afterglow"**.
+//! Reproducible builder for **"Afterglow"**, a melodic EDM example.
 //!
 //! 64 bars · 128 BPM · F natural minor (~2:00 full journey).
 //! Demonstrates Cadence's full production stack:
@@ -18,7 +18,7 @@
 //!   `Master Limiter` at `-0.8 dBFS` ceiling), plus dedicated `FX Sweep` riser/downlifter lane
 //!   and 5 lane-triggered sidechain `Duck` envelopes off the sculpted F1 Analog Kick.
 //!
-//! Run `cargo run --release --locked --no-default-features --example build-demo -- --check`
+//! Run `cargo run --release --locked --no-default-features --example build-afterglow -- --check`
 //! to verify the project. Use `--analyze` for an in-memory render, `--analyze --wav <new.wav>`
 //! to keep it, `--output <new.json>` to stage the project or `--write` to regenerate it.
 
@@ -3927,10 +3927,10 @@ pub fn build() -> Result<Project> {
 }
 
 #[cfg(not(test))]
-#[path = "../support/showcase.rs"]
-mod showcase;
+#[path = "../support/recipe.rs"]
+mod recipe;
 
 #[cfg(not(test))]
 fn main() -> Result<()> {
-    showcase::run("demo", build)
+    recipe::run("afterglow", build)
 }

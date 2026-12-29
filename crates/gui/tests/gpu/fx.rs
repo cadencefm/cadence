@@ -1,6 +1,6 @@
 use crate::common::{
-    build_showcase_project, render_checked, reset_chains_and_out_gain_automation, with_gpu,
-    DEFAULT_H, DEFAULT_W, STATUS,
+    build_full_song, render_checked, reset_chains_and_out_gain_automation, with_gpu, DEFAULT_H,
+    DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App};
@@ -17,7 +17,7 @@ use cadence_gui::theme::Theme;
 #[test]
 fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
-        let (mut project, demo_path) = build_showcase_project();
+        let (mut project, song_path) = build_full_song();
         reset_chains_and_out_gain_automation(&mut project);
 
         let base_id = project.max_id() + 1;
@@ -221,7 +221,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         project
             .validate()
             .expect("normalized FX visuals fixture must validate");
-        let mut app = App::new_in_memory(project, demo_path).unwrap();
+        let mut app = App::new_in_memory(project, song_path).unwrap();
 
         let cases = [
             (eq_id, "fx-01-eq.png"),

@@ -126,11 +126,11 @@ pub fn app_with_sample_library(
     .expect("init GPU test App")
 }
 
-/// Build a self-contained multi-section, multi-rack synthetic showcase song
+/// Build a self-contained multi-section, multi-rack synthetic song
 /// (32 bars, 13 racks, 9 voice racks, Conductor section badges, Macros, and inline transforms).
-pub fn build_showcase_project() -> (Project, PathBuf) {
+pub fn build_full_song() -> (Project, PathBuf) {
     let mut project = Project::demo();
-    project.title = cadence_core::domain::SongName::parse("Afterglow Showcase").unwrap();
+    project.title = cadence_core::domain::SongName::parse("Full Song").unwrap();
     project.bars = cadence_core::domain::BarCount::new(32).unwrap();
     project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
     project.feel = Some(0.16);
@@ -331,7 +331,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     }
 
     // Add an unnamed inline transform + a named bypassed transform so Composition Graph
-    // showcases folded 1-pointer inline chains and bypassed cards out of the box.
+    // shows folded 1-pointer inline chains and bypassed cards out of the box.
     let inline_trans_id = alloc();
     project.nodes.push(Node::new(
         inline_trans_id,
@@ -350,10 +350,8 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
         });
     }
 
-    project
-        .validate()
-        .expect("synthetic showcase project validates");
-    (project, PathBuf::from("showcase.json"))
+    project.validate().expect("synthetic song validates");
+    (project, PathBuf::from("song.json"))
 }
 
 /// Build a deterministic live `AudioSnapshot` populated with master/track waveforms and meters.

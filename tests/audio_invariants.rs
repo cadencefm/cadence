@@ -20,7 +20,7 @@ fn repo_root() -> PathBuf {
 
 #[derive(Clone, Copy)]
 enum TailExpectation {
-    /// Seamless looping showcase whose final beat plays at full energy into bar 1.
+    /// Seamless loop whose final beat plays at full energy into bar 1.
     Looping,
     /// Song ends with an outro fade/ring that drops at least 6 dB below main peak.
     Decays,
@@ -175,14 +175,14 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
 
 // The release gate renders the entire score. Debug builds start long scores
 // closer to the climax to exercise the transition into their final bars.
-struct Showcase {
+struct Example {
     slug: &'static str,
     tail: TailExpectation,
     debug_start: u64,
     performance: Option<(&'static str, u32)>,
 }
 
-impl Showcase {
+impl Example {
     const fn score(slug: &'static str, tail: TailExpectation, debug_start: u64) -> Self {
         Self {
             slug,
@@ -198,16 +198,16 @@ impl Showcase {
     }
 }
 
-const SHOWCASES: &[Showcase] = &[
-    Showcase::score("demo", TailExpectation::Decays, 832),
-    Showcase::score("shared-ground", TailExpectation::Looping, 320),
-    Showcase::score("midnight-pulse", TailExpectation::Looping, 320),
-    Showcase::score("glass-cathedral", TailExpectation::Decays, 320),
-    Showcase::score("iron-circuit", TailExpectation::Silent, 576),
-    Showcase::score("fivefold-live", TailExpectation::Silent, 704).with_take("set.take.jsonl", 2),
-    Showcase::score("meridian", TailExpectation::Looping, 0).with_take("lead.take.jsonl", 0),
-    Showcase::score("material-lab", TailExpectation::Silent, 0),
-    Showcase::score("drum-machines", TailExpectation::Looping, 384),
+const EXAMPLES: &[Example] = &[
+    Example::score("afterglow", TailExpectation::Decays, 832),
+    Example::score("shared-ground", TailExpectation::Looping, 320),
+    Example::score("midnight-pulse", TailExpectation::Looping, 320),
+    Example::score("glass-cathedral", TailExpectation::Decays, 320),
+    Example::score("iron-circuit", TailExpectation::Silent, 576),
+    Example::score("fivefold-live", TailExpectation::Silent, 704).with_take("set.take.jsonl", 2),
+    Example::score("meridian", TailExpectation::Looping, 0).with_take("lead.take.jsonl", 0),
+    Example::score("material-lab", TailExpectation::Silent, 0),
+    Example::score("drum-machines", TailExpectation::Looping, 384),
 ];
 
 #[test]
@@ -221,7 +221,7 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
         );
     }
 
-    for example in SHOWCASES {
+    for example in EXAMPLES {
         let dir = repo_root().join("examples").join(example.slug);
         let project = dir.join("project.json");
         check_paths(&project, MAX_PROJECT_BYTES);
@@ -607,20 +607,20 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
 }
 
 #[test]
-fn all_showcase_examples_and_takes_pass_signal_hygiene() {
+fn all_examples_and_takes_pass_signal_hygiene() {
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
         48_000
     };
     std::thread::scope(|scope| {
-        for showcase in SHOWCASES {
-            let Showcase {
+        for example in EXAMPLES {
+            let Example {
                 slug,
                 tail,
                 debug_start,
                 performance,
-            } = *showcase;
+            } = *example;
             let start = if cfg!(debug_assertions) {
                 debug_start
             } else {

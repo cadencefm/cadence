@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn deleting_a_section_says_how_many_placements_go_with_it() {
-        let app = example("demo");
+        let app = example("afterglow");
         let project = app.project();
         let build = project.sections.iter().find(|s| s.name == "Build").unwrap();
         let question = Removal::Section(build.id).question(project).unwrap();
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn an_insert_nothing_depends_on_goes_without_a_question() {
-        let app = example("demo");
+        let app = example("afterglow");
         let project = app.project();
         let losses = |name: &str| {
             let effect = project.all_effects().find(|e| e.name == name).unwrap();
@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_curve_can_be_deleted_where_a_section_reads_and_plays_it() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let harmony = named(app.project(), "Harmony");
         let id = app.project().max_id() + 1;
         let stage = Node::named(
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_curve_can_be_deleted_where_it_drives_the_placement_it_shapes() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let project = app.project();
         let (lane, id) = (project.lanes[0].id, project.max_id() + 1);
         let notes = named(project, "Chord Cell");
@@ -674,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_question_says_what_would_sound_different_elsewhere() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let lane = app.project().lanes[0].id;
         let mut modulator = RackModulator::lfo(1, "Wobble");
         modulator.trigger_lane = Some(lane);
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn an_open_question_counts_what_enter_will_remove() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let lane = app.project().lanes[0].id;
         app.request_removal(Removal::Lane(lane)).unwrap();
         let (_, asked) = app.confirm_prompt().unwrap();
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn deleting_an_insert_shown_in_another_tile_keeps_the_lens_in_use() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let effects = app.project().all_effects();
         let id = effects.last().unwrap().id;
         app.apply(crate::Action::SelectEffect { device: id })
@@ -733,7 +733,7 @@ mod tests {
             let id = sections.find(|s| s.name == section).unwrap().id;
             Removal::Section(id).question(project).unwrap()
         };
-        let build = asks("demo", "Build");
+        let build = asks("afterglow", "Build");
         assert!(build.contains("will play in its place."), "{build}");
         let shared = example("shared-ground");
         let nodes = &shared.project().nodes;
@@ -757,7 +757,7 @@ mod tests {
         };
         for whole_rack in [false, true] {
             for shown_elsewhere in [false, true] {
-                let mut app = example("demo");
+                let mut app = example("afterglow");
                 let id = insert(&app).unwrap();
                 let (owner, _) = app.project().device(id).unwrap();
                 app.apply(crate::Action::SelectEffect { device: id })
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn an_insert_moved_off_a_deleted_rack_keeps_its_tile() {
-        let mut app = example("demo");
+        let mut app = example("afterglow");
         let device = app.project().rack(6).unwrap().chain[0].id;
         app.apply(crate::Action::SelectEffect { device }).unwrap();
         let mut edits = Removal::Rack(6).edits(app.project()).unwrap();

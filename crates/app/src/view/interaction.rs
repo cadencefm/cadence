@@ -207,7 +207,8 @@ mod tests {
     use std::path::Path;
 
     fn playing_multi_lens_session() -> (App, AudioSnapshot) {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo/project.json");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/afterglow/project.json");
         let project = cadence_formats::project::load_project(&path).unwrap();
         let mut targets = vec![Deck::song(DeckKind::Mixer), Deck::song(DeckKind::Macros)];
         targets.extend(

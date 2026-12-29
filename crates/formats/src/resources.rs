@@ -27,7 +27,7 @@ fn resolve(exe: Option<&Path>, workspace: Option<&Path>) -> Option<PathBuf> {
         // Cargo also creates an examples directory containing compiled binaries.
         if dir.join("presets").is_dir()
             || dir.join("factory-samples").is_dir()
-            || dir.join("examples/demo/project.json").is_file()
+            || dir.join("examples/afterglow/project.json").is_file()
         {
             return Some(dir.to_path_buf());
         }

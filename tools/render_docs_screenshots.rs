@@ -1,7 +1,7 @@
 //! Headless Metal/wgpu GPU documentation screenshot generator (1440×860).
 //!
-//! Renders all 20 flagship documentation screenshots from the real MIT showcase
-//! projects (`examples/demo/project.json` — Afterglow,
+//! Renders all 20 documentation screenshots from the shipped example
+//! projects (`examples/afterglow/project.json` — Afterglow,
 //! `examples/iron-circuit/project.json` — Iron Circuit, and
 //! `examples/fivefold-live/project.json` + `takes/set.take.jsonl` — Fivefold Live),
 //! backed by real repo-relative MIT factory samples, external `presets/` catalog,
@@ -167,7 +167,7 @@ fn extract_scope_wave(frames: &[[f32; 2]], bpm: f64, focus_step: u64) -> Vec<f32
         .collect()
 }
 
-/// Render `start_step..start_step + render_steps` of a showcase project through
+/// Render `start_step..start_step + render_steps` of an example project through
 /// the real 48 kHz audio engine so screenshot channel meters, GR bars, and
 /// oscilloscope traces stay automatically synced with the live mixes.
 fn capture_live_telemetry(
@@ -200,7 +200,7 @@ fn capture_live_telemetry(
     for ch in &report.racks {
         assert!(
             !ch.clipped && !ch.hot,
-            "{rel_path}: showcase rack {:?} exceeded 0 dBFS headroom (hot={}, clipped={}, in={:?}, out={:?})",
+            "{rel_path}: rack {:?} exceeded 0 dBFS headroom (hot={}, clipped={}, in={:?}, out={:?})",
             ch.name,
             ch.hot,
             ch.clipped,
@@ -362,13 +362,14 @@ fn main() {
     let mut gpu = HeadlessGpu::new(SHOT_W, SHOT_H)
         .expect("the screenshot generator requires a working GPU adapter");
 
-    // Capture live 48 kHz Drop 1 / Overload telemetry from both showcases in parallel
+    // Capture live 48 kHz Drop 1 / Overload telemetry from both songs in parallel
     // (Bars 25..28, steps 384..448, centered around Bar 26.2 step 404).
     let (afterglow_telemetry, iron_telemetry) = std::thread::scope(|s| {
-        let h_demo = s.spawn(|| capture_live_telemetry("examples/demo/project.json", 384, 64, 404));
+        let h_afterglow =
+            s.spawn(|| capture_live_telemetry("examples/afterglow/project.json", 384, 64, 404));
         let h_iron =
             s.spawn(|| capture_live_telemetry("examples/iron-circuit/project.json", 384, 64, 404));
-        (h_demo.join().unwrap(), h_iron.join().unwrap())
+        (h_afterglow.join().unwrap(), h_iron.join().unwrap())
     });
 
     let lead_wave = anthem_lead_dry_scope();
@@ -398,7 +399,7 @@ fn main() {
     // 1. 01-arrange.png — Afterglow (Dark): Score + Material Rack + Output (Drop 1)
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         app.apply(Action::SetMonitor { visible: true }).unwrap();
         let step = 400; // Lead downbeat in Drop 1
         app.set_arrange_cursor(None, step as u32);
@@ -507,10 +508,10 @@ fn main() {
     // 3. 03-mixer.png — Afterglow (Dark): Zoomed 32-bit Float Mixer Console
     // -------------------------------------------------------------------------
     {
-        let demo_path = repo_root().join("examples/demo/project.json");
+        let demo_path = repo_root().join("examples/afterglow/project.json");
         let mut project =
             cadence_formats::project::load_project(&demo_path).expect("load Afterglow");
-        // Add live Drop 1 ChannelGain & ChannelPan rides in-memory so the console showcases
+        // Add live Drop 1 ChannelGain & ChannelPan rides in-memory so the console shows
         // glowing automated ghost fader & pan needles alongside real 32f headroom & GR meters.
         let mut next_id = project.max_id() + 1;
         let lane_rack = |name: &str| {
@@ -716,7 +717,7 @@ fn main() {
     // 5. 05-rack-panel.png — Afterglow (Dark): Anthem Lead Eurorack Quick Panel
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 368; // Build 1 peak: M1 Filter Lift = 0.94 sweeps Anthem Lead cutoff visibly bright!
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -863,7 +864,7 @@ fn main() {
     // 8. 08-pattern-substeps.png — Afterglow (Dark): Pattern Deck Sub-Step Edit
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 518; // Breakdown Bar 33 where Bell Shimmer plays
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -903,7 +904,7 @@ fn main() {
     // 9. 09-jam-perform.png — Afterglow (Dark): Jam Mode + Lane-Layer Card + 13-key HUD
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 404; // Bar 26 Drop 1
         app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
@@ -981,7 +982,7 @@ fn main() {
     // 10. 10-studio-light.png — Afterglow (Studio Light): Score + Mixer + Output
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         app.apply_config(cadence_core::config::UserConfig {
             theme: ThemeId::StudioLight,
             show_output_monitor: app.monitor_visible(),
@@ -1209,7 +1210,7 @@ fn main() {
                 assert_eq!(rack.active_tab, RackTab::Patchbay);
                 assert!(
                     rack.patchbay.has_feedback,
-                    "Patchbay showcase must exercise z-1 feedback routing"
+                    "Patchbay scene must exercise z-1 feedback routing"
                 );
                 assert_eq!(rack.patchbay.feedback_badge, "z-1");
                 assert!(
@@ -1226,7 +1227,7 @@ fn main() {
                 assert!(
                     rack.patchbay.nodes.iter().any(|n| n.activity > 0.05)
                         && rack.patchbay.cables.iter().any(|c| c.activity > 0.05),
-                    "Patchbay showcase must render live engine-captured module & cable activity"
+                    "Patchbay scene must render live engine-captured module & cable activity"
                 );
             }
             other => panic!("expected Rack Patchbay visual, got {other:?}"),
@@ -1238,7 +1239,7 @@ fn main() {
     // 12. 12-devices-audio.png — Afterglow (Dark): Devices · Audio Tab + Live Input Meters
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
         app.set_audio_inventory(AudioInventory {
@@ -1368,7 +1369,7 @@ fn main() {
     // 13. 13-devices-midi.png — Afterglow (Dark): Devices · MIDI Tab (MiniLab 3 DAW + RGB Pads)
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
         assert!(app
@@ -1521,7 +1522,7 @@ fn main() {
     // 16. 16-action-palette.png — Afterglow (Dark): Fuzzy Action Palette
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 404;
         app.set_arrange_cursor(None, step as u32);
         app.apply(Action::SetFollow { enabled: true }).unwrap();
@@ -1546,7 +1547,7 @@ fn main() {
     // 17. 17-settings-neon.png — Afterglow (Midnight Neon): Global Settings & Themes
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         app.apply_config(cadence_core::config::UserConfig {
             theme: ThemeId::MidnightNeon,
             sample_dirs: vec!["/virtual/studio/Samples".into()],
@@ -1584,7 +1585,7 @@ fn main() {
     // 18. 18-sample-deck.png — Afterglow (Dark): Sample / Waveform & Slicer Deck
     // -------------------------------------------------------------------------
     {
-        let demo_path = repo_root().join("examples/demo/project.json");
+        let demo_path = repo_root().join("examples/afterglow/project.json");
         let mut project =
             cadence_formats::project::load_project(&demo_path).expect("load Afterglow");
         let rack_id = 999_001;
@@ -1657,11 +1658,7 @@ fn main() {
             })
             .expect("SampleDeckView for Brass Pad");
         assert!(sv.loaded, "Sample deck must load MIT brass-pad.wav");
-        assert_eq!(
-            sv.slices.len(),
-            4,
-            "Sample deck showcase must show 4 slices"
-        );
+        assert_eq!(sv.slices.len(), 4, "Sample deck scene must show 4 slices");
         assert_eq!(
             sv.active_slice_idx,
             Some(1),
@@ -1674,7 +1671,7 @@ fn main() {
     // 19. 19-composition-graph.png — Afterglow (Dark): Zoomed Composition Graph
     // -------------------------------------------------------------------------
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 400; // Lead downbeat in Drop 1
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -1745,7 +1742,7 @@ fn main() {
 
     // 20. One Arp placement, its musical sources and the synth that plays it.
     {
-        let mut app = load_mit_project_app("examples/demo/project.json");
+        let mut app = load_mit_project_app("examples/afterglow/project.json");
         let step = 404;
         let lane_id = app
             .project()

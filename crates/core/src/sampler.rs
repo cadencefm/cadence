@@ -1012,7 +1012,7 @@ fn decode_with_symphonia_owned(
 
 #[derive(Clone, Debug)]
 pub struct SampleEntry {
-    /// Portable relative label such as `demo/reese-bass.wav` or `Drums/Kicks/808 Kick.wav`
+    /// Portable relative label such as `afterglow/reese-bass.wav` or `Drums/Kicks/808 Kick.wav`
     pub label: String,
     pub category: String,
     pub name: String,

@@ -16,7 +16,7 @@ use std::{
 };
 use tempfile::tempdir;
 
-#[path = "../../examples/demo/build.rs"]
+#[path = "../../examples/afterglow/build.rs"]
 mod afterglow;
 #[path = "../../examples/glass-cathedral/build.rs"]
 mod glass_cathedral;
@@ -2046,7 +2046,7 @@ fn check_example_recipe(root: &Path, dir: &Path, slug: &str) {
         ("build.jsonl", command)
     } else {
         let build = match slug {
-            "demo" => afterglow::build,
+            "afterglow" => afterglow::build,
             "glass-cathedral" => glass_cathedral::build,
             "iron-circuit" => iron_circuit::build,
             // These scores are authored directly. Meridian's performance

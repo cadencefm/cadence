@@ -29,8 +29,8 @@ pub fn discover_samples_with_config(
     roots.push((Some("factory-samples"), PathBuf::from("factory-samples")));
     let bundled = crate::resources::bundled_root().unwrap_or_default();
     roots.push((Some("factory-samples"), bundled.join("factory-samples")));
-    let demo = bundled.join("examples/demo");
-    roots.push((Some("demo"), demo.join("samples")));
+    let afterglow = bundled.join("examples/afterglow");
+    roots.push((Some("afterglow"), afterglow.join("samples")));
     if let Some(home) = store::home_dir() {
         for rel in [Path::new("Music").join("Samples"), PathBuf::from("Samples")] {
             let dir = home.join(rel);
@@ -39,6 +39,6 @@ pub fn discover_samples_with_config(
             }
         }
     }
-    let demo_path = demo.join("project.json");
-    SampleLibrary::from_prefixed_roots(&roots, Some(project_path.unwrap_or(&demo_path)), true)
+    let example_path = afterglow.join("project.json");
+    SampleLibrary::from_prefixed_roots(&roots, Some(project_path.unwrap_or(&example_path)), true)
 }

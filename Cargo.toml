@@ -66,8 +66,8 @@ path = "src/bin/cadence-midi-log.rs"
 required-features = ["midi"]
 
 [[example]]
-name = "build-demo"
-path = "examples/demo/build.rs"
+name = "build-afterglow"
+path = "examples/afterglow/build.rs"
 
 [[example]]
 name = "build-glass-cathedral"

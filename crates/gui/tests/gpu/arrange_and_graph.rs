@@ -1,7 +1,6 @@
 use crate::common::{
-    build_showcase_project, build_snapshot, degree_events, lane_id_named, node_id_named,
-    rack_id_named, render_checked, section_id_named, voice_param_addr, with_gpu, DEFAULT_H,
-    DEFAULT_W, STATUS,
+    build_full_song, build_snapshot, degree_events, lane_id_named, node_id_named, rack_id_named,
+    render_checked, section_id_named, voice_param_addr, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{CompositionEdgeKind, DeckView, GraphTarget};
 use cadence_app::workflow::SoundChoice;
@@ -24,12 +23,11 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         let dark = Theme::cadence_dark();
         let neon = Theme::midnight_neon();
         let light = Theme::studio_light();
-        let (project, demo_path) = build_showcase_project();
+        let (project, song_path) = build_full_song();
         let snap = build_snapshot(&project, 324);
 
         // 1. Zoomed-out Evaluated Overview (25% -> 50% + live override)
-        let mut app =
-            App::new_in_memory(project.clone(), demo_path.clone()).expect("init showcase app");
+        let mut app = App::new_in_memory(project.clone(), song_path.clone()).expect("init app");
         app.apply(Action::SetArrangeView {
             view: ArrangeView::Overview,
         })
@@ -164,7 +162,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .push(Launchable::new(live_node));
         roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
-        let mut roll_app = App::new_in_memory(roll_project, demo_path.clone()).unwrap();
+        let mut roll_app = App::new_in_memory(roll_project, song_path.clone()).unwrap();
         roll_app.set_arrange_cursor(Some(lane_id), 0);
         roll_app
             .apply(Action::SetArrangeView {
@@ -200,7 +198,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
 
         // 3. Arrange user cursor scrolloff + Section Conductor badges + lane voice hints across Dark, Neon, Light
-        let mut cur_app = App::new_in_memory(project.clone(), demo_path.clone()).unwrap();
+        let mut cur_app = App::new_in_memory(project.clone(), song_path.clone()).unwrap();
         cur_app.open_deck(DeckKind::Arrange).unwrap();
         cur_app.set_arrange_cursor(None, 14 * 16);
         let snap_split = AudioSnapshot {
@@ -309,7 +307,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             lane.placements.push(Placement::new(pl_id, drv_id, 0, 64));
             graph_project.lanes.push(lane);
         }
-        let mut graph_app = App::new_in_memory(graph_project, demo_path).unwrap();
+        let mut graph_app = App::new_in_memory(graph_project, song_path).unwrap();
         graph_app.open_deck(DeckKind::Graph).unwrap();
         graph_app.set_zoomed(true);
         let (inst_col, lanes_col, lanes_count) = {
@@ -906,16 +904,16 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         );
         assert!(crate::common::frame_diff_ratio(&px_lit, &px_moved) > 0.001);
 
-        // 2. Full synthetic showcase song in Composition Graph.
-        let (project, demo_path) = build_showcase_project();
-        let mut song = App::new_in_memory(project.clone(), demo_path).unwrap();
+        // 2. Full synthetic song in Composition Graph.
+        let (project, song_path) = build_full_song();
+        let mut song = App::new_in_memory(project.clone(), song_path).unwrap();
         song.open_deck(DeckKind::Graph).unwrap();
         song.set_graph_mode(GraphMode::Composition);
         song.set_zoomed(true);
         let song_snap = build_snapshot(&project, 324);
         render_checked(
             gpu,
-            "graph-08-composition-showcase.png",
+            "graph-08-composition-song.png",
             &song.frame_view(&song_snap, STATUS),
             &dark,
             0.20,
@@ -1512,7 +1510,7 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         let meter_6_8 = TimeSignature::new(6, 8).unwrap();
 
         let mut project = Project::empty();
-        project.title = cadence_core::domain::SongName::parse("Mixed Meter Showcase").unwrap();
+        project.title = cadence_core::domain::SongName::parse("Mixed Meter Song").unwrap();
         project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
         project.time_signature = meter_4_4;
         project.bars = cadence_core::domain::BarCount::new(6).unwrap();
@@ -1785,7 +1783,7 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (project, path) = build_showcase_project();
+        let (project, path) = build_full_song();
         let mut app = App::new_in_memory(project, path).unwrap();
         let snap = build_snapshot(app.project(), 24);
 
@@ -1916,7 +1914,7 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (project, path) = build_showcase_project();
+        let (project, path) = build_full_song();
         let mut app = App::new_in_memory(project, path).unwrap();
         let snap = build_snapshot(app.project(), 24);
 
@@ -2021,7 +2019,7 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, path) = build_showcase_project();
+        let (mut project, path) = build_full_song();
         project.bars = project.bars.get().max(24).try_into().unwrap();
         let lane_id = project.lanes[0].id;
         let node_id = project.nodes[0].id;
@@ -2075,7 +2073,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (project, path) = build_showcase_project();
+        let (project, path) = build_full_song();
         let mut app = App::new_in_memory(project, path).unwrap();
         let snap = build_snapshot(app.project(), 24);
 

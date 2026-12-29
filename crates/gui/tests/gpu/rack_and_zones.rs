@@ -1,5 +1,5 @@
 use crate::common::{
-    app_with_controllers, build_showcase_project, build_snapshot, rack_id_named, render_checked,
+    app_with_controllers, build_full_song, build_snapshot, rack_id_named, render_checked,
     repo_root, with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, ModuleVisualView, OverlayView, RackLensVisualView, RackTab};
@@ -25,7 +25,7 @@ use cadence_core::sampler::{SampleLibrary, SampleLoopMode};
 use cadence_gui::decks::build_display_list;
 use cadence_gui::theme::Theme;
 
-/// Showcase Eurorack modular Rack containing all 11 module kinds + a feedback `z-1` cable.
+/// Eurorack-style modular Rack containing all 11 module kinds + a feedback `z-1` cable.
 fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
     let zone = RackZone {
         id: 1,
@@ -268,9 +268,9 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
         let tmp = TempTestDir::new("rack-panel");
-        let save_path = tmp.path().join("showcase.json");
+        let save_path = tmp.path().join("song.json");
         write_test_wav(&tmp.path().join("samples/brass-pad.wav"), 64_000, 48_000);
-        let (mut project, _) = build_showcase_project();
+        let (mut project, _) = build_full_song();
 
         let rack0_id = project.voice_racks().next().unwrap().id;
         {
@@ -327,7 +327,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
                 },
             ),
         });
-        project.validate().expect("modular showcase validates");
+        project.validate().expect("modular song validates");
 
         let snap = build_snapshot(&project, 16);
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
@@ -519,7 +519,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         assert_ne!(px_pb_dark, px_pb_light);
 
         // 4. Rack Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
-        let (midi_proj, midi_path) = build_showcase_project();
+        let (midi_proj, midi_path) = build_full_song();
         let mut midi_app = app_with_controllers(midi_proj, midi_path);
         midi_app
             .apply(Action::SetMidiProfile {
@@ -905,7 +905,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let (mut project, path) = build_showcase_project();
+        let (mut project, path) = build_full_song();
 
         let bus_id = project
             .racks

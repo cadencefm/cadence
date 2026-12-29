@@ -13,7 +13,7 @@ use cadence_formats::project::{load_document, save_document};
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
-/// Build and verify the showcase from its current Rust recipe.
+/// Build and verify an example from its current Rust recipe.
 #[derive(Parser)]
 struct Options {
     /// Compare the decoded project and live flags without writing (default).

@@ -28,7 +28,7 @@ This opens **Material Sketch**. Press `Space`. The melody you hear at the start 
 
 ### Choose another starting point
 
-To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/demo/project.json`. To start a [new groove](guide/01-quick-tour.md#make-a-groove), run `cargo run --release -- --empty`. The [song guide](guide/#songs-worth-exploring) lists more projects to open in File Hub.
+To open **Afterglow**, pictured above, run `cargo run --release -- --project examples/afterglow/project.json`. To start a [new groove](guide/01-quick-tour.md#make-a-groove), run `cargo run --release -- --empty`. The [song guide](guide/#songs-worth-exploring) lists more projects to open in File Hub.
 
 ## Try an idea
 

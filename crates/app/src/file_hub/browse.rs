@@ -323,12 +323,7 @@ fn discover_bundled_examples(io: &dyn HostIo, project_dir: &Path) -> Vec<FileHub
                 .and_then(|p| p.file_name())
                 .and_then(|s| s.to_str())
                 .unwrap_or("example");
-            let label = match folder_name {
-                "demo" => "Afterglow (Flagship EDM Demo)".into(),
-                "meridian" => "Meridian (Arrangement Space)".into(),
-                "glass-cathedral" => "Glass Cathedral (Ambient Poly)".into(),
-                other => other.replace('-', " "),
-            };
+            let label = song_name_from_folder(folder_name);
             found.push(FileHubEntry {
                 section: "BUNDLED EXAMPLES",
                 kind: FileEntryKind::Example,
@@ -740,6 +735,21 @@ impl App {
     }
 }
 
+/// `glass-cathedral` reads as "Glass Cathedral".
+fn song_name_from_folder(folder: &str) -> String {
+    let capitalized = |word: &str| {
+        let mut chars = word.chars();
+        let first = chars.next();
+        first
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .chain(chars)
+            .collect::<String>()
+    };
+    let words: Vec<String> = folder.split('-').map(capitalized).collect();
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,7 +760,7 @@ mod tests {
     #[test]
     fn quick_open_uses_installed_examples_outside_the_working_directory() {
         let io = Arc::new(MemoryHostIo::new("/scratch"));
-        let project = PathBuf::from("/install/share/cadence/examples/demo/project.json");
+        let project = PathBuf::from("/install/share/cadence/examples/afterglow/project.json");
         io.set_bundled_examples_dir("/install/share/cadence/examples");
         io.insert_document(&project, Project::demo(), LiveFlags::default());
         io.insert_file("/scratch/examples/other/project.json", b"{}");

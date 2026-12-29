@@ -71,7 +71,7 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
 
     // 1. Every committed example project parses cleanly, validates, and roundtrips identically.
     let example_paths = [
-        root.join("examples/demo/project.json"),
+        root.join("examples/afterglow/project.json"),
         root.join("examples/drum-machines/project.json"),
         root.join("examples/fivefold-live/project.json"),
         root.join("examples/glass-cathedral/project.json"),

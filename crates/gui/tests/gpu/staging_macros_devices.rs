@@ -19,7 +19,7 @@ use cadence_core::runtime::{
 use cadence_gui::theme::Theme;
 use std::path::PathBuf;
 
-fn setup_macro_showcase_app() -> App {
+fn app_with_macros() -> App {
     let mut app = app_with_controllers(Project::demo(), PathBuf::from("macros_gpu.json"));
     app.apply_config(cadence_core::config::UserConfig {
         midi_pickup: false,
@@ -461,7 +461,7 @@ fn gpu_renders_independently_zoomed_bank_and_macros_across_ui_scales() {
     };
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         for (scale, percent) in [(0.85, 85), (1.0, 100), (1.5, 150)] {
-            let mut app = setup_macro_showcase_app();
+            let mut app = app_with_macros();
             app.apply_config(cadence_core::config::UserConfig {
                 ui_scale: scale,
                 show_output_monitor: false,
@@ -586,7 +586,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let mut app = setup_macro_showcase_app();
+        let mut app = app_with_macros();
         let snap = build_snapshot(app.project(), 14);
 
         // 1. Zoomed 8-slot Macros console (Dark & Light)
