@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// What saving does with a file that is already there and isn't the one in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OtherFile {
+enum OtherFile {
     Leave,
     /// The musician has agreed to replace it.
     Replace,
@@ -102,19 +102,15 @@ impl App {
     }
 
     /// Save the active MIDI profile, learned controls included, and go on using it from its file.
-    pub(crate) fn save_active_midi_profile(&mut self, path: &Path, other: OtherFile) -> Result<()> {
+    fn save_active_midi_profile(&mut self, path: &Path, other: OtherFile) -> Result<()> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let there = self.io().exists(path);
         if there {
             let read = self.io().load_midi_profile(path);
             read.with_context(|| format!("Left {name} as it was, because Cadence cannot read it"))?;
         }
-        // Changes made to the file by hand since the last look belong in what is saved, a repair
-        // included. Once the file has gone, the copy in use is the only one.
-        let in_use = self.active_midi_profile_file();
-        if in_use.is_none_or(|file| self.io().load_midi_profile(&file).is_ok()) {
-            self.rescan_controllers();
-        }
+        // Changes made to the file by hand since the last look belong in what is saved.
+        self.rescan_controllers();
         let place = |path: &Path| self.io().canonicalize(path).ok();
         let in_use = self
             .active_midi_profile_file()
@@ -139,7 +135,7 @@ impl App {
         // later change to the file.
         self.preferences_mut().clear_mappings();
         let owners = self.owners();
-        owners.assets.rescan_controllers(owners.io);
+        owners.assets.rescan_controllers(owners.io, None);
         let place = |path: &Path| self.io().canonicalize(path).ok();
         let listed = self.controllers().file(&prof.id).and_then(place);
         if listed.is_some() && listed == place(path) {

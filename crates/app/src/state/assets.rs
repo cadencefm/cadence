@@ -126,8 +126,9 @@ impl AssetCatalogs {
         &self.controllers
     }
 
-    pub(crate) fn rescan_controllers(&mut self, io: &dyn HostIo) {
-        self.controllers = io.discover_midi_profiles().keeping(&self.controllers);
+    pub(crate) fn rescan_controllers(&mut self, io: &dyn HostIo, in_use: Option<&str>) {
+        let found = io.discover_midi_profiles();
+        self.controllers = found.keeping(&self.controllers, in_use);
     }
 
     fn install_presets(&mut self, presets: Presets) {

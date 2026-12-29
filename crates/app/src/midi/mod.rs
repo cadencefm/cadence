@@ -216,8 +216,10 @@ impl App {
     /// disturbed only if the profile in use has changed.
     pub(crate) fn rescan_controllers(&mut self) {
         let before = self.active_midi_profile();
+        let listed = self.midi().custom_profile().is_none();
+        let in_use = listed.then(|| before.id.as_str());
         let owners = self.owners();
-        owners.assets.rescan_controllers(owners.io);
+        owners.assets.rescan_controllers(owners.io, in_use);
         self.reread_custom_midi_profile();
         if self.active_midi_profile() != before {
             self.capture_mut().midi_profile_changed();

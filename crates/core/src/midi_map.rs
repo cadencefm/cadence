@@ -594,9 +594,18 @@ impl MidiProfileCatalog {
     }
 
     /// Where a file or its folder can no longer be read, keep what it last held. A slip while
-    /// editing one then costs nothing that was working.
+    /// editing one then costs nothing that was working. The profile `in_use` stays even once its
+    /// file has gone, unless another file offers it.
     #[must_use]
-    pub fn keeping(mut self, last: &Self) -> Self {
+    pub fn keeping(mut self, last: &Self, in_use: Option<&str>) -> Self {
+        let gone = in_use.filter(|id| self.find(id).is_none() && self.problem(id).is_none());
+        if let Some((id, path)) = gone.and_then(|id| Some((id, last.file(id)?))) {
+            self.unreadable.push(Unreadable {
+                path: path.to_owned(),
+                profile: Some(id.to_owned()),
+                reason: format!("{} is gone. Save the profile to keep it.", path.display()),
+            });
+        }
         for kept in &last.listed {
             let Some(file) = &kept.file else { continue };
             if !self.unreadable.iter().any(|u| file.starts_with(&u.path)) {
@@ -738,7 +747,7 @@ mod tests {
         assert_eq!(next.find("keys").unwrap().name, "Shipped keys");
         assert!(next.problem("keys").is_some());
 
-        let next = next.keeping(&last);
+        let next = next.keeping(&last, None);
         assert_eq!(names(&next), ["Generic MIDI", "My keys", "My pads"]);
         for id in ["keys", "pads", "new"] {
             assert_eq!(
@@ -750,7 +759,8 @@ mod tests {
         assert!(next.problem("old").is_none());
 
         let edited = holds(OWN, "keys", "My new keys");
-        let next = catalog([edited, holds(SHIPPED, "keys", "Shipped keys")]).keeping(&next);
+        let next =
+            catalog([edited, holds(SHIPPED, "keys", "Shipped keys")]).keeping(&next, Some("keys"));
         assert_eq!(names(&next), ["Generic MIDI", "My new keys"]);
         assert!(next.problem("keys").is_none());
     }
@@ -765,11 +775,33 @@ mod tests {
         };
         let next = catalog([gone, shipped()]);
         assert_eq!(next.problem("solo"), Some("Permission denied"));
-        let next = next.keeping(&last);
+        let next = next.keeping(&last, Some("solo"));
         assert_eq!(next.find("solo").unwrap().name, "My solo");
         assert_eq!(next.problem("solo"), Some("Permission denied"));
         // The musician's own version, if there is one, is in the folder that can't be read.
         assert_eq!(next.problem("faders"), Some("Permission denied"));
+    }
+
+    #[test]
+    fn a_profile_whose_file_has_gone_is_kept_only_while_it_is_in_use() {
+        let shipped = || holds(SHIPPED, "keys", "Shipped keys");
+        let last = catalog([
+            holds(OWN, "solo", "My solo"),
+            holds(OWN, "keys", "My keys"),
+            shipped(),
+        ]);
+        let used = catalog([shipped()]).keeping(&last, Some("solo"));
+        assert_eq!(used.find("solo").unwrap().name, "My solo");
+        assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
+        // It is still there on the next look, until the musician picks another.
+        let used = catalog([shipped()]).keeping(&used, Some("solo"));
+        assert!(used.find("solo").is_some());
+        let left = catalog([shipped()]).keeping(&used, Some("keys"));
+        assert!(left.find("solo").is_none());
+
+        // Deleting your own version brings back the one that came with Cadence.
+        assert_eq!(left.find("keys").unwrap().name, "Shipped keys");
+        assert_eq!(left.problem("keys"), None);
     }
 
     #[test]
@@ -779,7 +811,7 @@ mod tests {
             holds(SHIPPED, "keys", "Shipped keys"),
         ]);
         let edited = holds(OWN, "keys", "My new keys");
-        let next = catalog([edited, broken(SHIPPED, "keys")]).keeping(&last);
+        let next = catalog([edited, broken(SHIPPED, "keys")]).keeping(&last, None);
         assert_eq!(next.find("keys").unwrap().name, "My new keys");
         assert_eq!(next.problem("keys"), None);
     }

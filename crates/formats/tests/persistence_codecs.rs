@@ -1232,7 +1232,7 @@ fn a_controllers_folder_that_cannot_be_opened_is_named_at_any_depth() {
         if closed {
             let problem = next.problem("keys").unwrap().to_owned();
             assert!(problem.contains(&folder.display().to_string()), "{problem}");
-            let kept = next.keeping(&last);
+            let kept = next.keeping(&last, None);
             assert!(kept.find("keys").is_some());
             assert_eq!(kept.problem("keys"), Some(&*problem));
         }
