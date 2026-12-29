@@ -749,17 +749,17 @@ pub fn run_gui(
 
         // Explicit CLI --midi-in fails loudly if requested & unavailable; saved config port auto-connects softly
         // while surfacing a diagnostic status warning when unplugged.
-        let mut midi_startup_warnings: Vec<String> = Vec::new();
+        let mut midi_startup_notes: Vec<String> = Vec::new();
         let already_said = app.status().to_owned();
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
-            app.set_status(format!("MIDI IN: {}", input.port));
+            midi_startup_notes.push(format!("MIDI IN: {}", input.port));
             Some(input)
         } else if let Some(saved) = app.config().midi_in_port.clone() {
             match cadence_engine::midi::connect_exact(&saved) {
                 Ok(input) => Some(input),
                 Err(err) => {
-                    midi_startup_warnings
+                    midi_startup_notes
                         .push(format!("Saved MIDI IN '{saved}' unavailable ({err:#})"));
                     None
                 }
@@ -785,7 +785,7 @@ pub fn run_gui(
             match cadence_engine::midi::connect_output_exact(saved) {
                 Ok(output) => Some(output),
                 Err(err) => {
-                    midi_startup_warnings
+                    midi_startup_notes
                         .push(format!("Saved MIDI OUT '{saved}' unavailable ({err:#})"));
                     app.set_midi_out_error(Some(format!("{err:#}")));
                     None
@@ -801,9 +801,9 @@ pub fn run_gui(
         } else if let Some(saved) = app.config().midi_out_port.clone() {
             app.set_midi_out_port(MidiPort::Missing(saved));
         }
-        if !midi_startup_warnings.is_empty() {
-            midi_startup_warnings.extend(Some(already_said).filter(|said| !said.is_empty()));
-            app.set_status(midi_startup_warnings.join(" · "));
+        if !midi_startup_notes.is_empty() {
+            midi_startup_notes.extend(Some(already_said).filter(|said| !said.is_empty()));
+            app.set_status(midi_startup_notes.join(" · "));
         }
         (in_conn, out_conn)
     };

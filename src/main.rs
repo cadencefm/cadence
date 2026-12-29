@@ -747,12 +747,9 @@ fn run() -> Result<()> {
             )
         }
     };
-    let batch_mode = args.script.is_some()
-        || args.key_script.is_some()
-        || args.render.is_some()
-        || args.stems.is_some()
-        || args.check
-        || args.output.is_some();
+    let works_on_song =
+        args.script.is_some() || args.key_script.is_some() || args.check || args.output.is_some();
+    let batch_mode = works_on_song || args.render.is_some() || args.stems.is_some();
     let io = host::FormatsHostIo::default_os();
     let import = args
         .import
@@ -779,6 +776,8 @@ fn run() -> Result<()> {
         let project = match (!args.empty).then(launch_song) {
             None => blank(),
             Some(Ok(song)) => song,
+            // Recovered work replaces this song, and a take is played or rendered from its own.
+            Some(Err(_)) if args.recover || (args.take.is_some() && !works_on_song) => blank(),
             // A render or check of nothing would look like a success.
             Some(Err(err)) if batch_mode => return Err(err),
             Some(Err(err)) => {
