@@ -1,4 +1,5 @@
 use crate::common;
+use cadence_app::{Action, App};
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
 use cadence_core::mixer::LiveFlags;
@@ -6,7 +7,7 @@ use cadence_core::store::SessionDir;
 use cadence_core::take::{Take, TakeChange};
 use cadence_engine::audio::{render_schedule_pcm, RenderReport};
 use cadence_formats::project::{load_document, load_project, save_document, SessionRecovery};
-use cadence_formats::take::load_take;
+use cadence_formats::take::{load_take, save_take};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -96,6 +97,53 @@ fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
     let output = child.wait_with_output().unwrap();
     writer.join().unwrap().unwrap();
     output
+}
+
+#[test]
+fn a_take_or_recovered_work_does_without_the_song_that_opens_at_launch() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let root = work.dir.path();
+    let program = root.join("Bare.app/Contents/MacOS/cadence");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_cadence"), &program).unwrap();
+    let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(4);
+    app.apply(Action::Stop).unwrap();
+    save_take(&root.join("jam.take.jsonl"), &app.current_take().unwrap()).unwrap();
+    let run = |args: &str| {
+        let mut command = cadence(root);
+        let command = command.args(["--silent", "--sample-roots-only"]);
+        let output = Command::new(&program)
+            .args(command.get_args())
+            .args(args.split(' '))
+            .current_dir(root)
+            .envs(
+                command
+                    .get_envs()
+                    .filter_map(|(key, value)| Some((key, value?))),
+            )
+            .stdin(Stdio::null())
+            .output();
+        output.unwrap()
+    };
+    assert_success(&run("--take jam.take.jsonl --render jam.wav"));
+    assert_success(&run("--session-dir session --recover --check"));
+
+    // Without either, there is nothing to check or write.
+    for args in [
+        "--check",
+        "--render song.wav",
+        "--take jam.take.jsonl --render other.wav --check",
+        "--take jam.take.jsonl --render other.wav --output other.json",
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("material-sketch"), "{args}: {said}");
+    }
+    assert!(!root.join("other.json").exists() && !root.join("song.wav").exists());
 }
 
 #[test]
