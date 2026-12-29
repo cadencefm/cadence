@@ -26,6 +26,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+/// A controller that goes and comes back between two looks seems never to have left, and nothing
+/// lights it again. This is quicker than a hand can unplug one and plug it back in.
+#[cfg(feature = "midi")]
+const MIDI_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// A held note sounds on after its controller is unplugged until a scan finds it gone.
 #[cfg(feature = "midi")]
 const HELD_NOTE_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -670,7 +674,7 @@ impl HostBridge for EngineBridge<'_> {
                 }
             }
             let midi_poll_interval = if app.held_midi_notes().is_empty() {
-                DEVICE_POLL_INTERVAL
+                MIDI_POLL_INTERVAL
             } else {
                 HELD_NOTE_POLL_INTERVAL
             };
