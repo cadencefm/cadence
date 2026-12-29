@@ -774,10 +774,27 @@ pub fn next_session_take_path(takes_dir: &Path) -> Result<PathBuf> {
         .unwrap_or(0);
     let pid = std::process::id();
     let seq = TAKE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(takes_dir.join(format!("take-{ms:016}-{pid}-{seq:04}.take.jsonl")))
+    Ok(takes_dir.join(session_take_name(ms, pid, seq)))
 }
 
-/// Keep the `max_keep` newest `.take.jsonl` files in `takes_dir` and delete older ones.
+/// The name a session gives a recording of its own.
+pub fn session_take_name(ms: u128, pid: u32, seq: u64) -> String {
+    format!("take-{ms:016}-{pid}-{seq:04}.take.jsonl")
+}
+
+/// Whether a session named this file, which makes it the session's to clear.
+pub fn is_session_take(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let numbers = name
+        .and_then(|name| name.strip_prefix("take-")?.strip_suffix(".take.jsonl"))
+        .map(|numbers| numbers.split('-').collect::<Vec<_>>());
+    let digits = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    numbers.is_some_and(|n| n.len() == 3 && n[0].len() >= 16 && n.iter().all(digits))
+}
+
+/// Keep the `max_keep` newest of the session's own recordings in `takes_dir` and delete older ones.
+/// Anything else there, such as a take the musician saved, stays. An error comes only after
+/// everything that can be deleted has been.
 pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
     const MAX_PRUNE_SCAN_ENTRIES: usize = 4_096;
     if !takes_dir.is_dir() {
@@ -791,7 +808,7 @@ pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_file() && name.ends_with(".take.jsonl") {
+        if path.is_file() && is_session_take(&path) {
             let modified = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -804,13 +821,24 @@ pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
     }
     // Sort newest first (tie-breaking on lexicographical timestamp filename).
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let mut removed = 0;
+    let (mut removed, mut left, mut problem) = (0, 0, None);
     for (_, _, old) in files.into_iter().skip(max_keep) {
-        if fs::remove_file(&old).is_ok() {
-            removed += 1;
+        match remove_file(&old) {
+            Ok(()) => removed += 1,
+            Err(error) => {
+                left += 1;
+                problem.get_or_insert(error);
+            }
         }
     }
-    Ok(removed)
+    match problem {
+        None => Ok(removed),
+        Some(error) => Err(error.context(format!(
+            "Could not clear {left} old recording{} from {}",
+            if left == 1 { "" } else { "s" },
+            takes_dir.display()
+        ))),
+    }
 }
 
 fn platform_state_dir() -> Result<PathBuf> {
@@ -1000,6 +1028,21 @@ mod tests {
         assert_eq!(remaining, 20);
         // The newest path must still exist.
         assert!(paths.last().unwrap().is_file());
+    }
+
+    #[test]
+    fn clearing_old_recordings_never_takes_one_the_musician_saved_beside_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionDir::at(dir.path().to_owned());
+        let recorded = session.next_take_path().unwrap();
+        let saved = ["night-drive-001", "take-001", "take-2026-12-29"]
+            .map(|name| session.takes_dir().join(format!("{name}.take.jsonl")));
+        for path in saved.iter().chain([&recorded]) {
+            fs::write(path, b"{}\n").unwrap();
+        }
+        assert_eq!(session.prune_takes(0).unwrap(), 1);
+        assert!(!recorded.exists());
+        assert!(saved.iter().all(|path| path.exists()));
     }
 
     #[cfg(unix)]

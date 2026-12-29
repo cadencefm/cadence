@@ -94,11 +94,10 @@ impl App {
             {
                 self.close_radial();
             }
-            let warning = self.rewind_song()?;
-            self.set_status(match warning {
-                None => "Stopped · song start".into(),
-                Some(error) => format!("Stopped · {error:#}"),
-            });
+            match self.rewind_song()? {
+                Some(error) => self.set_status(format!("Stopped · {error:#}")),
+                None => self.report_take("Stopped · song start"),
+            }
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });
             out.transport.push(TransportIntent::Seek { step: 0 });

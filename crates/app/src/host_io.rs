@@ -15,7 +15,7 @@ use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use cadence_core::store::{BundleFolder, BundleReport, Destination};
+use cadence_core::store::{self, BundleFolder, BundleReport, Destination};
 use cadence_core::take::{MemoryJournalSink, Take, TakeJournalSink};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -968,7 +968,7 @@ impl HostIo for MemoryHostIo {
         insert_ancestors(&mut fs.dirs, &dir);
         let seq = fs.take_seq;
         fs.take_seq += 1;
-        Ok(dir.join(format!("take-{seq:06}.take.jsonl")))
+        Ok(dir.join(store::session_take_name(0, 0, seq)))
     }
 
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
@@ -1007,12 +1007,7 @@ impl HostIo for MemoryHostIo {
         let mut take_files: Vec<PathBuf> = fs
             .all_file_paths()
             .into_iter()
-            .filter(|p| {
-                p.parent() == Some(dir.as_path())
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".take.jsonl"))
-            })
+            .filter(|p| p.parent() == Some(dir.as_path()) && store::is_session_take(p))
             .collect();
         if take_files.len() <= max_keep {
             return Ok(0);

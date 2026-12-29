@@ -123,13 +123,13 @@ impl LiveSession {
     pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<()> {
         if self.takes.active.is_some() {
             self.land_due();
-            if self.takes.finish_recording(self.perf.next_step)? {
-                if let Some(dir) = &self.takes.session_dir {
-                    let _ = io.prune_takes_dir(dir, cadence_core::store::DEFAULT_UNKEPT_TAKES);
-                }
-            }
+            self.takes.finish_recording(io, self.perf.next_step)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn take_uncleared(&mut self) -> Option<String> {
+        self.takes.take_uncleared()
     }
 
     pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {

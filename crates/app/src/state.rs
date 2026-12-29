@@ -661,6 +661,8 @@ pub struct TakeSession {
     pub(crate) last: Option<cadence_core::take::Take>,
     pub(crate) last_sealed_path: Option<PathBuf>,
     pub(crate) session_dir: Option<PathBuf>,
+    /// Why a file that should have gone is still there. The take itself is not affected.
+    uncleared: Option<String>,
     pub(crate) growing_keeps: overrides::GrowingKeeps,
     pub(crate) generation: u64,
     pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
@@ -681,6 +683,7 @@ impl TakeSession {
             last: None,
             last_sealed_path: None,
             session_dir: None,
+            uncleared: None,
             growing_keeps: Default::default(),
             generation: 0,
             summary_cache: RefCell::new(None),
@@ -828,22 +831,38 @@ impl TakeSession {
         self.bump_generation();
     }
 
-    /// Return whether a journal was sealed. A failed sink still hands its complete
-    /// performance to the Take deck, without publishing the partial file as sealed.
-    pub(crate) fn finish_recording(&mut self, end_step: u64) -> anyhow::Result<bool> {
+    /// The musician hears about a file that would not go once.
+    pub(crate) fn take_uncleared(&mut self) -> Option<String> {
+        self.uncleared.take()
+    }
+
+    /// Seal the rolling recording, then clear old ones to make room. A failed sink still hands its
+    /// complete performance to the Take deck, without publishing the partial file as sealed. A
+    /// failure to clear leaves this recording safe, so it is only noted.
+    pub(crate) fn finish_recording(
+        &mut self,
+        io: &dyn crate::HostIo,
+        end_step: u64,
+    ) -> anyhow::Result<()> {
+        use cadence_core::store::DEFAULT_UNKEPT_TAKES;
         use cadence_core::take::TakeSealError;
         let Some(journal) = self.active.take() else {
-            return Ok(false);
+            return Ok(());
         };
         self.bump_generation();
+        self.uncleared = None;
         let path = journal.path.clone();
         match journal.seal(end_step) {
-            Ok(None) => Ok(false),
+            Ok(None) => Ok(()),
             Ok(Some(take)) => {
                 self.last = Some(take);
                 self.last_sealed_path = path;
                 self.last_retention = self.active_retention;
-                Ok(true)
+                if let Some(dir) = &self.session_dir {
+                    let cleared = io.prune_takes_dir(dir, DEFAULT_UNKEPT_TAKES);
+                    self.uncleared = cleared.err().map(|error| format!("{error:#}"));
+                }
+                Ok(())
             }
             Err(TakeSealError::Write { source, take }) => {
                 self.last = Some(*take);
@@ -851,7 +870,10 @@ impl TakeSession {
                 self.last_retention = TakeRetention::NeedsRecovery;
                 Err(source.context("Take retained in memory · use Save Take to retry"))
             }
-            Err(TakeSealError::Discard(error)) => Err(error.context("Discarding empty take")),
+            Err(TakeSealError::Discard(error)) => {
+                self.uncleared = Some(format!("Could not clear an empty recording: {error:#}"));
+                Ok(())
+            }
         }
     }
 
@@ -872,10 +894,17 @@ impl TakeSession {
             .last_sealed_path
             .take()
             .filter(|_| self.last_retention != TakeRetention::Saved);
+        self.uncleared = None;
         if let Some(dir) = &self.session_dir {
             for path in active.iter().chain(sealed.iter()) {
-                if path.starts_with(dir) {
-                    let _ = io.remove_file(path);
+                if let Err(error) = path
+                    .starts_with(dir)
+                    .then(|| io.remove_file(path))
+                    .transpose()
+                {
+                    let cause = error.root_cause();
+                    let left = format!("Its recording is still at {}: {cause}", path.display());
+                    self.uncleared.get_or_insert(left);
                 }
             }
         }

@@ -4,7 +4,8 @@ use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
-use cadence_core::store::Destination;
+use cadence_core::store::{self, Destination};
+use cadence_formats::take::load_take;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -591,4 +592,70 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     );
     app.apply(Action::Play { playing: true }).unwrap();
     assert_eq!(app.take_recording(), Some((0, 0)));
+}
+
+/// A folder that lets nothing in or out until dropped, as on a drive that has gone read-only.
+#[cfg(unix)]
+struct Locked<'a>(&'a std::path::Path);
+
+#[cfg(unix)]
+impl<'a> Locked<'a> {
+    fn new(folder: &'a std::path::Path) -> Self {
+        Self::set(folder, 0o555);
+        Self(folder)
+    }
+
+    fn set(folder: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        Self::set(self.0, 0o755);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_is_safe_when_old_ones_cannot_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = store::SessionDir::at(dir.path().join("session"));
+    let old: Vec<_> = (0..store::DEFAULT_UNKEPT_TAKES)
+        .map(|_| session.next_take_path().unwrap())
+        .collect();
+    for path in &old {
+        std::fs::write(path, b"{}\n").unwrap();
+    }
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(session.takes_dir());
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
+    app.advance(16);
+
+    let takes = session.takes_dir();
+    let locked = Locked::new(&takes);
+    app.apply(Action::Stop).unwrap();
+    assert!(app.status().starts_with("Stopped"), "{}", app.status());
+    assert!(app.status().contains("1 old recording"), "{}", app.status());
+    let recorded = app.last_sealed_take_path().unwrap().to_owned();
+    assert_eq!(load_take(&recorded).unwrap().events.len(), 1);
+    assert!(app.takes().require_saved_recovery().is_ok());
+
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.current_take().is_none());
+    let left = recorded.display().to_string();
+    assert!(app.status().contains(&left), "{}", app.status());
+    drop(locked);
+    assert!(old.iter().chain([&recorded]).all(|path| path.exists()));
+
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(16);
+    app.apply(Action::Stop).unwrap();
+    assert_eq!(app.status(), "Stopped · song start");
+    let kept = std::fs::read_dir(&takes).unwrap().count();
+    assert_eq!(kept, store::DEFAULT_UNKEPT_TAKES);
 }

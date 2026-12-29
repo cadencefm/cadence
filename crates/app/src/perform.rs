@@ -1101,8 +1101,17 @@ impl App {
         } else {
             "Take disarmed"
         };
-        self.set_status(message);
+        self.report_take(message);
         Ok(Outcome::default())
+    }
+
+    /// Say what happened to a take, along with any file that could not be cleared away.
+    pub(crate) fn report_take(&mut self, message: &str) {
+        let uncleared = self.session_mut().take_uncleared();
+        self.set_status(match uncleared {
+            Some(problem) => format!("{message} · {problem}"),
+            None => message.to_owned(),
+        });
     }
 
     /// All accepted exits must either have sealed the take or resolved a previous write failure.
@@ -1134,12 +1143,11 @@ impl App {
     /// removing unkept session take journal files via `HostIo::remove_file`.
     pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
         let owners = self.owners();
-        let discarded = owners.session.discard_take(owners.io.as_ref());
-        self.set_status(if discarded {
-            "Discarded take"
+        if owners.session.discard_take(owners.io.as_ref()) {
+            self.report_take("Discarded take");
         } else {
-            "No take to discard"
-        });
+            self.set_status("No take to discard");
+        }
         Ok(Outcome::default())
     }
 
