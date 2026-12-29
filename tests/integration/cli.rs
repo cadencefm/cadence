@@ -105,20 +105,11 @@ fn a_take_or_recovered_work_does_without_the_song_that_opens_at_launch() {
     app.apply(Action::Stop).unwrap();
     save_take(&root.join("jam.take.jsonl"), &app.current_take().unwrap()).unwrap();
     let run = |args: &str| {
-        let mut command = cadence(root);
-        let command = command.args(["--silent", "--sample-roots-only"]);
-        let output = Command::new(&program)
-            .args(command.get_args())
+        common::cadence_at(&program, root)
+            .args(["--silent", "--sample-roots-only"])
             .args(args.split(' '))
-            .current_dir(root)
-            .envs(
-                command
-                    .get_envs()
-                    .filter_map(|(key, value)| Some((key, value?))),
-            )
-            .stdin(Stdio::null())
-            .output();
-        output.unwrap()
+            .output()
+            .unwrap()
     };
     assert_success(&run("--take jam.take.jsonl --render jam.wav"));
     assert_success(&run("--session-dir session --recover --check"));

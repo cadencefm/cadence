@@ -16,11 +16,17 @@ pub fn os_io() -> Arc<dyn cadence_app::HostIo> {
 
 /// The real program, started in `directory` and keeping its settings there too.
 pub fn cadence(directory: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
+    cadence_at(Path::new(env!("CARGO_BIN_EXE_cadence")), directory)
+}
+
+/// A copy of the real program, such as one packaged as an app, started the same way.
+pub fn cadence_at(program: &Path, directory: &Path) -> Command {
+    let mut command = Command::new(program);
     command
         .current_dir(directory)
         .env("HOME", directory)
         .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("XDG_STATE_HOME")
         .env_remove("CADENCE_CONFIG_PATH")
         .env_remove("CADENCE_CTL_SOCK")
         .stdin(Stdio::null());
