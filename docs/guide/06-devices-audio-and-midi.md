@@ -41,7 +41,7 @@ Wait for the 24-bit WAV to finish writing. Transport recording compensates for e
 
 Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Select an output if the controller accepts feedback. Try a profile before creating individual mappings.
 
-The port list refreshes automatically. Unplugging the input releases held notes at once. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. A controller can take a few seconds to start up after you plug it in. Its lights and display come back once it is ready. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
+The port list refreshes automatically. If you unplug the input, held notes stop within a few seconds, when your computer reports that it has gone. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. A controller can take a few seconds to start up after you plug it in. Its lights and display come back once it is ready. On a Mac, that works however quickly you plug it back in. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
 
 - **Generic MIDI** gives you a starting point for your own bindings. It sends nothing to the controller.
 - **Standard CC** maps eight focused controls, three lane outputs and Master gain. It matches the knobs and faders of a MiniLab 3 in its Arturia program, and other controllers can be set to send the same numbers. CC 74 is the first focused control. CCs 105–109 toggle the loop, stop, play or pause, toggle MIDI recording and tap tempo, respectively. It sends nothing to the controller.
@@ -135,7 +135,7 @@ Open it in a text editor to change a note or a velocity. If the good part starts
 
 The file keeps played time. It does not know the song’s tempo or bar lines.
 
-Other devices can come and go while you record. If the controller itself is unplugged, the recording ends within about a second, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
+Other devices can come and go while you record. If the controller itself is unplugged, the recording ends within a few seconds, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
 
 ## Set studio defaults
 

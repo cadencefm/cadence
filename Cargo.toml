@@ -17,6 +17,7 @@ license = "MIT"
 anyhow = "1.0"
 bytemuck = { version = "1.22", features = ["derive"] }
 clap = { version = "4.5", features = ["derive"] }
+core-foundation = "0.10"
 coremidi = "0.9"
 cpal = "0.16"
 hound = "3.5"

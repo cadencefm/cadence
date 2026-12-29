@@ -26,13 +26,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
-/// A controller that goes and comes back between two looks seems never to have left, and nothing
-/// lights it again. This is quicker than a hand can unplug one and plug it back in.
+/// A held note sounds on after its controller is unplugged until the next look at the ports.
 #[cfg(feature = "midi")]
 const MIDI_POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// A held note sounds on after its controller is unplugged until a scan finds it gone.
-#[cfg(feature = "midi")]
-const HELD_NOTE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
 
 struct HotplugProbeWorker<S, R> {
@@ -673,12 +669,7 @@ impl HostBridge for EngineBridge<'_> {
                     }
                 }
             }
-            let midi_poll_interval = if app.held_midi_notes().is_empty() {
-                MIDI_POLL_INTERVAL
-            } else {
-                HELD_NOTE_POLL_INTERVAL
-            };
-            if self.last_midi_poll.elapsed() >= midi_poll_interval && !self.midi_probe.is_pending()
+            if self.last_midi_poll.elapsed() >= MIDI_POLL_INTERVAL && !self.midi_probe.is_pending()
             {
                 self.last_midi_poll = Instant::now();
                 self.midi_probe

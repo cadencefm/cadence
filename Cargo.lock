@@ -507,6 +507,7 @@ dependencies = [
  "cadence-app",
  "cadence-core",
  "cadence-formats",
+ "core-foundation 0.10.1",
  "coremidi",
  "cpal",
  "hound",

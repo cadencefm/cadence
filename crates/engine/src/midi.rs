@@ -8,6 +8,8 @@ pub use cadence_core::runtime::{MidiInputEvent, MidiMessage};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+#[cfg(feature = "midi")]
+mod absence;
 #[cfg(all(feature = "midi", unix))]
 mod controller;
 #[cfg(all(feature = "midi", unix))]
@@ -340,6 +342,7 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 
 #[cfg(feature = "midi")]
 mod device {
+    use super::absence::Absence;
     use super::ring;
     use super::{encode_feedback, MidiMessage, ReceivedMidi};
     use anyhow::{anyhow, ensure, Context, Result};
@@ -352,6 +355,7 @@ mod device {
     pub struct MidiInput {
         connection: midir::MidiInputConnection<()>,
         endpoint: midir::MidiInputPort,
+        absence: Absence,
         events: ring::Receiver,
         pub port: String,
     }
@@ -359,6 +363,7 @@ mod device {
     pub struct MidiOutput {
         connection: midir::MidiOutputConnection,
         endpoint: midir::MidiOutputPort,
+        absence: Absence,
         startup: Option<Startup>,
         /// What the device was last addressed in, so that it can be released in the same terms.
         speaking: FeedbackProtocol,
@@ -434,10 +439,11 @@ mod device {
     }
 
     /// Leaving an unplugged device out of the names, as well as counting its connection as
-    /// lost, keeps the editor from trying to reconnect to it.
+    /// lost, keeps the editor from trying to reconnect to it. One that has been away and is back
+    /// is listed, and its connection still counts as lost.
     fn scan<M: midir::MidiIO>(
         device: &M,
-        active: Option<&M::Port>,
+        active: Option<&(M::Port, Absence)>,
         is_attached: impl Fn(&M::Port) -> bool,
     ) -> Result<MidiPortScan>
     where
@@ -445,7 +451,8 @@ mod device {
     {
         let ports = attached_ports(device, is_attached);
         let names = port_names(device, &ports)?;
-        let connection_lost = active.is_some_and(|endpoint| !ports.contains(endpoint));
+        let connection_lost = active
+            .is_some_and(|(endpoint, absence)| absence.noticed() || !ports.contains(endpoint));
         Ok(MidiPortScan {
             names,
             connection_lost,
@@ -456,15 +463,15 @@ mod device {
     /// Enumeration and endpoint comparison run on the probe worker.
     #[derive(Default)]
     pub struct MidiPortWatch {
-        input: Option<midir::MidiInputPort>,
-        output: Option<midir::MidiOutputPort>,
+        input: Option<(midir::MidiInputPort, Absence)>,
+        output: Option<(midir::MidiOutputPort, Absence)>,
     }
 
     impl MidiPortWatch {
         pub fn new(input: Option<&MidiInput>, output: Option<&MidiOutput>) -> Self {
             Self {
-                input: input.map(|input| input.endpoint.clone()),
-                output: output.map(|output| output.endpoint.clone()),
+                input: input.map(|input| (input.endpoint.clone(), input.absence.clone())),
+                output: output.map(|output| (output.endpoint.clone(), output.absence.clone())),
             }
         }
     }
@@ -499,35 +506,62 @@ mod device {
         }
     }
 
-    /// Whether the device behind the endpoint called `id` is still plugged in.
+    #[cfg(target_os = "macos")]
+    fn endpoint<E: std::ops::Deref<Target = coremidi::Endpoint>>(
+        mut endpoints: impl Iterator<Item = E>,
+        id: &str,
+    ) -> Option<E> {
+        endpoints.find(|endpoint| {
+            endpoint
+                .unique_id()
+                .is_some_and(|endpoint| endpoint.to_string() == id)
+        })
+    }
+
+    /// Whether the device behind `endpoint` is still plugged in.
     ///
     /// An unplugged device keeps its name and identity and is only marked offline. It also
     /// stays listed in a process that has no event loop to refresh the list.
     #[cfg(target_os = "macos")]
-    fn is_online<E: std::ops::Deref<Target = coremidi::Endpoint>>(
-        mut endpoints: impl Iterator<Item = E>,
-        id: &str,
-    ) -> bool {
-        endpoints
-            .find(|endpoint| {
-                endpoint
-                    .unique_id()
-                    .is_some_and(|endpoint| endpoint.to_string() == id)
-            })
-            .is_some_and(|endpoint| {
-                let offline = coremidi::Properties::offline();
-                !endpoint.get_property(&offline).unwrap_or(false)
-            })
+    fn is_online(endpoint: &coremidi::Endpoint) -> bool {
+        let offline = coremidi::Properties::offline();
+        !endpoint.get_property(&offline).unwrap_or(false)
     }
 
     #[cfg(target_os = "macos")]
     fn source_attached(port: &midir::MidiInputPort) -> bool {
-        is_online(coremidi::Sources.into_iter(), &port.id())
+        endpoint(coremidi::Sources.into_iter(), &port.id()).is_some_and(|source| is_online(&source))
     }
 
     #[cfg(target_os = "macos")]
     fn destination_attached(port: &midir::MidiOutputPort) -> bool {
-        is_online(coremidi::Destinations.into_iter(), &port.id())
+        endpoint(coremidi::Destinations.into_iter(), &port.id())
+            .is_some_and(|destination| is_online(&destination))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_source(port: &midir::MidiInputPort) -> Absence {
+        endpoint(coremidi::Sources.into_iter(), &port.id())
+            .map(|source| Absence::watch(coremidi::AnyObject::Source(source)))
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_destination(port: &midir::MidiOutputPort) -> Absence {
+        endpoint(coremidi::Destinations.into_iter(), &port.id())
+            .map(|destination| Absence::watch(coremidi::AnyObject::Destination(destination)))
+            .unwrap_or_default()
+    }
+
+    /// Only macOS says when a device comes and goes. Elsewhere the list of ports is all there is.
+    #[cfg(not(target_os = "macos"))]
+    fn watch_source(_: &midir::MidiInputPort) -> Absence {
+        Absence::default()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn watch_destination(_: &midir::MidiOutputPort) -> Absence {
+        Absence::default()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -620,6 +654,7 @@ mod device {
         let (port, name) = choice
             .select(&input, source_attached)
             .context("Selecting MIDI input")?;
+        let absence = watch_source(&port);
         let (mut sender, events) = ring::channel();
         let connection = input
             .connect(
@@ -638,6 +673,7 @@ mod device {
         Ok(MidiInput {
             connection,
             endpoint: port,
+            absence,
             events,
             port: name,
         })
@@ -658,12 +694,14 @@ mod device {
         let (port, name) = choice
             .select(&output, destination_attached)
             .context("Selecting MIDI output")?;
+        let absence = watch_destination(&port);
         let connection = output
             .connect(&port, "cadence-out")
             .map_err(|error| anyhow!("Connecting to MIDI output {name}: {error}"))?;
         Ok(MidiOutput {
             connection,
             endpoint: port,
+            absence,
             startup: Startup::listen(&name),
             speaking: FeedbackProtocol::None,
             last_error: None,
@@ -760,7 +798,7 @@ mod device {
 
     #[cfg(test)]
     mod tests {
-        use super::{port_names, scan, PortChoice};
+        use super::{port_names, scan, Absence, PortChoice};
         use midir::{MidiIO, PortInfoError};
 
         struct Ports(&'static [Option<&'static str>]);
@@ -784,13 +822,15 @@ mod device {
         fn a_same_name_replacement_is_distinct_from_a_surviving_endpoint() {
             let ports = Ports(&[Some("Keys")]);
             let attached = |_: &usize| true;
-            let original = scan(&ports, Some(&0), attached).unwrap();
-            let replacement = scan(&ports, Some(&9), attached).unwrap();
+            let active = |port: usize| (port, Absence::default());
+            let original = scan(&ports, Some(&active(0)), attached).unwrap();
+            let replacement = scan(&ports, Some(&active(9)), attached).unwrap();
             assert_eq!(original.names, replacement.names);
             assert!(!original.connection_lost);
             assert!(replacement.connection_lost);
             assert!(!scan(&ports, None, attached).unwrap().connection_lost);
-            assert!(scan(&Ports(&[Some("Keys"), None]), Some(&0), attached).is_err());
+            let interrupted = Ports(&[Some("Keys"), None]);
+            assert!(scan(&interrupted, Some(&active(0)), attached).is_err());
         }
 
         #[test]
