@@ -190,6 +190,8 @@ pub struct BoundedFileWalker {
     scanned_items: usize,
     max_items: usize,
     pub hit_item_limit: bool,
+    /// Folders that are there but could not be opened, and why.
+    pub unreadable: Vec<(PathBuf, std::io::Error)>,
 }
 
 impl BoundedFileWalker {
@@ -199,6 +201,7 @@ impl BoundedFileWalker {
             scanned_items: 0,
             max_items,
             hit_item_limit: false,
+            unreadable: Vec::new(),
         }
     }
 
@@ -211,14 +214,22 @@ impl BoundedFileWalker {
     ) -> std::ops::ControlFlow<()> {
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
-            let Ok(real_dir) = dir.canonicalize() else {
-                continue;
+            let real_dir = match dir.canonicalize() {
+                Ok(real_dir) => real_dir,
+                Err(err) => {
+                    self.could_not_open(dir, err);
+                    continue;
+                }
             };
             if !self.visited_dirs.insert(real_dir.clone()) {
                 continue;
             }
-            let Ok(read_dir) = fs::read_dir(&dir) else {
-                continue;
+            let read_dir = match fs::read_dir(&dir) {
+                Ok(read_dir) => read_dir,
+                Err(err) => {
+                    self.could_not_open(dir, err);
+                    continue;
+                }
             };
             let remaining = self.max_items.saturating_sub(self.scanned_items);
             let mut children: Vec<PathBuf> = read_dir
@@ -234,8 +245,14 @@ impl BoundedFileWalker {
             self.scanned_items = self.scanned_items.saturating_add(children.len());
             children.sort();
             for child in children {
-                let Ok(meta) = fs::symlink_metadata(&child) else {
-                    continue;
+                let meta = match fs::symlink_metadata(&child) {
+                    Ok(meta) => meta,
+                    // The folder lists its names but lets nothing in it be opened.
+                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        self.could_not_open(dir, err);
+                        break;
+                    }
+                    Err(_) => continue,
                 };
                 if meta.file_type().is_dir() {
                     stack.push(child);
@@ -258,6 +275,12 @@ impl BoundedFileWalker {
             }
         }
         std::ops::ControlFlow::Continue(())
+    }
+
+    fn could_not_open(&mut self, dir: PathBuf, err: std::io::Error) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            self.unreadable.push((dir, err));
+        }
     }
 }
 

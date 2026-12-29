@@ -651,17 +651,16 @@ impl MidiProfileCatalog {
         unreadable.chain(self.skipped.iter().map(|text| &**text))
     }
 
-    /// Why the profile `id` is missing, or isn't what its file now holds.
+    /// Why the profile `id` is missing, or may not be what the musician's own file holds.
     pub fn problem(&self, id: &str) -> Option<&str> {
         let listed = self.find(id).is_some();
         let file = self.file(id);
         let unreadable = self.unreadable.iter().find(|u| {
             let kept = file.is_some_and(|file| file.starts_with(&u.path));
+            let could_hold = u.profile.as_deref().is_none_or(|held| held == id);
             // A shipped profile stands in for the musician's own.
-            let stands_in = u.profile.as_deref() == Some(id)
-                && self.is_own(Some(&u.path))
-                && !self.is_own(file);
-            kept || stands_in || (!listed && u.profile.as_deref().is_none_or(|held| held == id))
+            let stands_in = self.is_own(Some(&u.path)) && !self.is_own(file);
+            kept || (could_hold && (stands_in || !listed))
         });
         unreadable.map(|u| &*u.reason)
     }
@@ -769,7 +768,8 @@ mod tests {
         let next = next.keeping(&last);
         assert_eq!(next.find("solo").unwrap().name, "My solo");
         assert_eq!(next.problem("solo"), Some("Permission denied"));
-        assert_eq!(next.problem("faders"), None);
+        // The musician's own version, if there is one, is in the folder that can't be read.
+        assert_eq!(next.problem("faders"), Some("Permission denied"));
     }
 
     #[test]

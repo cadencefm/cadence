@@ -1203,3 +1203,39 @@ fn project_dto_rejects_invalid_song_fields_and_mismatched_rack_payloads() {
     dto.master.voice = Some(patch);
     assert!(Project::try_from(dto).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_controllers_folder_that_cannot_be_opened_is_named_at_any_depth() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("controllers");
+    let shut = own.join("stage");
+    fs::create_dir_all(&shut).unwrap();
+    save_midi_profile(
+        &shut.join("keys.midi.json"),
+        MidiProfileCatalog::default().generic(),
+    )
+    .unwrap();
+    let look = || MidiProfileCatalog::new(Some(own.clone()), find_midi_profiles(&own));
+    let last = look();
+    assert!(last.find("keys").is_some());
+
+    // The second mode still lists the names inside.
+    for (folder, mode) in [(&shut, 0o000), (&own, 0o000), (&shut, 0o644), (&own, 0o644)] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        // Nothing is closed to an administrator.
+        let closed = fs::metadata(folder.join("keys.midi.json"))
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied);
+        let next = look();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        if closed {
+            let problem = next.problem("keys").unwrap().to_owned();
+            assert!(problem.contains(&folder.display().to_string()), "{problem}");
+            let kept = next.keeping(&last);
+            assert!(kept.find("keys").is_some());
+            assert_eq!(kept.problem("keys"), Some(&*problem));
+        }
+    }
+    assert_eq!(look().problem("keys"), None);
+}

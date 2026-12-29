@@ -63,15 +63,6 @@ pub fn discover_midi_profiles() -> MidiProfileCatalog {
 /// Read every `.midi.json` file under `folder`. A missing folder holds none.
 pub fn find_midi_profiles(folder: &Path) -> Vec<MidiProfileFind> {
     let mut finds = Vec::new();
-    match std::fs::read_dir(folder) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return finds,
-        Err(err) => {
-            let reason = format!("Cannot read controllers in {}: {err}", folder.display());
-            let folder = folder.to_owned();
-            return vec![MidiProfileFind::UnreadableFolder { folder, reason }];
-        }
-    }
     let mut here: HashMap<String, PathBuf> = HashMap::new();
     let mut walker = BoundedFileWalker::new(MAX_SCAN_ITEMS);
     let _ = walker.walk_root(folder, |path, _| {
@@ -107,6 +98,10 @@ pub fn find_midi_profiles(folder: &Path) -> Vec<MidiProfileFind> {
         here.insert(id, path);
         ControlFlow::Continue(())
     });
+    for (folder, err) in walker.unreadable {
+        let reason = format!("Cannot read controllers in {}: {err}", folder.display());
+        finds.push(MidiProfileFind::UnreadableFolder { folder, reason });
+    }
     if walker.hit_item_limit {
         finds.push(MidiProfileFind::Skipped(format!(
             "Stopped looking for controllers in {} after {MAX_SCAN_ITEMS} files",
