@@ -1058,10 +1058,9 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
 fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let io = Arc::new(MemoryHostIo::new(dir.path()));
-    let controllers = cadence_formats::midi_profile::discover_midi_profiles_in(&[
-        crate::common::repo_root().join("controllers"),
-    ]);
-    io.set_controllers(controllers.clone());
+    let shipped = crate::common::repo_root().join("controllers");
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(&shipped));
+    let controllers = io.discover_midi_profiles();
     let mut app = App::new_with_host_io(
         Project::demo(),
         dir.path().join("midi_deck.json"),

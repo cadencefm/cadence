@@ -26,9 +26,9 @@ pub const STATUS: &str = "Metal · 48 kHz";
 /// An app that keeps its files in memory and offers the controllers that ship with Cadence.
 pub fn app_with_controllers(project: Project, path: PathBuf) -> App {
     let io = MemoryHostIo::default();
-    io.set_controllers(cadence_formats::midi_profile::discover_midi_profiles_in(&[
-        repo_root().join("controllers"),
-    ]));
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(
+        &repo_root().join("controllers"),
+    ));
     App::new_with_host_io(project, path, Arc::new(io)).unwrap()
 }
 

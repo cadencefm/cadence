@@ -3,6 +3,8 @@
 //! neutral engine templates.
 
 pub(crate) mod compile;
+#[cfg(any(test, feature = "test-support"))]
+mod demo;
 mod layers;
 pub(crate) mod modules;
 pub(crate) mod params;

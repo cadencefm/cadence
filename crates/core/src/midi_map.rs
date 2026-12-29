@@ -4,7 +4,7 @@
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
@@ -492,89 +492,178 @@ impl MidiProfile {
     }
 }
 
+/// One thing found in a `controllers` folder.
+#[derive(Clone, Debug)]
+pub enum MidiProfileFind {
+    Profile {
+        file: PathBuf,
+        profile: MidiProfile,
+    },
+    UnreadableFile {
+        file: PathBuf,
+        reason: String,
+    },
+    UnreadableFolder {
+        folder: PathBuf,
+        reason: String,
+    },
+    /// A file that is left out, and what to do about it.
+    Skipped(String),
+}
+
 /// The controller profiles on offer, each with an ID of its own. Generic MIDI is always among
 /// them and comes first.
 #[derive(Clone, Debug)]
 pub struct MidiProfileCatalog {
-    profiles: Vec<MidiProfile>,
-    warnings: Vec<MidiProfileWarning>,
+    /// The musician's own folder. Its files go ahead of those that ship with Cadence.
+    own: Option<PathBuf>,
+    listed: Vec<ListedProfile>,
+    unreadable: Vec<Unreadable>,
+    skipped: Vec<String>,
 }
 
-/// Something in the `controllers` folders that the list leaves out, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MidiProfileWarning {
-    /// The profile that an unreadable file would hold.
-    pub unreadable: Option<String>,
-    pub text: String,
+#[derive(Clone, Debug)]
+struct ListedProfile {
+    profile: MidiProfile,
+    /// Generic MIDI has none until the musician saves their own.
+    file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+struct Unreadable {
+    path: PathBuf,
+    /// The one profile in a file. A folder could hold any.
+    profile: Option<String>,
+    reason: String,
 }
 
 impl Default for MidiProfileCatalog {
     fn default() -> Self {
-        Self::new([], Vec::new())
+        Self::new(None, [])
     }
 }
 
 impl MidiProfileCatalog {
-    /// The first profile with an ID wins, so list a musician's own before those that ship with
-    /// Cadence.
-    pub fn new(
-        found: impl IntoIterator<Item = MidiProfile>,
-        mut warnings: Vec<MidiProfileWarning>,
-    ) -> Self {
-        let mut profiles = vec![MidiProfile::default()];
-        let mut ids = HashSet::new();
-        for profile in found {
-            if let Err(err) = profile.validate() {
-                warnings.push(MidiProfileWarning {
-                    text: format!("Skipped controller {}: {err:#}", profile.name),
-                    unreadable: Some(profile.id),
-                });
-            } else if ids.insert(profile.id.clone()) {
-                if profile.id == MidiProfile::GENERIC_ID {
-                    profiles[0] = profile;
-                } else {
-                    profiles.push(profile);
-                }
-            }
+    /// Where two files have the same name, the first one found is listed, so look in the
+    /// musician's `own` folder first.
+    pub fn new(own: Option<PathBuf>, finds: impl IntoIterator<Item = MidiProfileFind>) -> Self {
+        let mut catalog = Self {
+            own,
+            listed: vec![ListedProfile {
+                profile: MidiProfile::default(),
+                file: None,
+            }],
+            unreadable: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for find in finds {
+            catalog.add(find);
         }
-        Self { profiles, warnings }
+        catalog
     }
 
-    /// Where a file can no longer be read, keep what it last held. A slip while editing one
-    /// then costs nothing that was working.
+    fn add(&mut self, find: MidiProfileFind) {
+        match find {
+            MidiProfileFind::Profile { file, mut profile } => {
+                profile.id = MidiProfile::id_for_file(&file);
+                if let Err(err) = profile.validate() {
+                    let reason = format!("Cannot use controller {}: {err:#}", file.display());
+                    return self.add(MidiProfileFind::UnreadableFile { file, reason });
+                }
+                let file = Some(file);
+                match self.position(&profile.id) {
+                    Some(at) if self.listed[at].file.is_some() => {}
+                    Some(at) => self.listed[at] = ListedProfile { profile, file },
+                    None => self.listed.push(ListedProfile { profile, file }),
+                }
+            }
+            MidiProfileFind::UnreadableFile { file, reason } => self.unreadable.push(Unreadable {
+                profile: Some(MidiProfile::id_for_file(&file)),
+                path: file,
+                reason,
+            }),
+            MidiProfileFind::UnreadableFolder { folder, reason } => {
+                self.unreadable.push(Unreadable {
+                    path: folder,
+                    profile: None,
+                    reason,
+                });
+            }
+            MidiProfileFind::Skipped(text) => self.skipped.push(text),
+        }
+    }
+
+    /// Where a file or its folder can no longer be read, keep what it last held. A slip while
+    /// editing one then costs nothing that was working.
     #[must_use]
     pub fn keeping(mut self, last: &Self) -> Self {
-        let unreadable = self.warnings.iter().filter_map(|w| w.unreadable.as_deref());
-        for kept in unreadable.filter_map(|id| last.find(id)) {
-            match self.profiles.iter_mut().find(|p| p.id == kept.id) {
-                Some(shipped) => shipped.clone_from(kept),
-                None => self.profiles.push(kept.clone()),
+        for kept in &last.listed {
+            let Some(file) = &kept.file else { continue };
+            if !self.unreadable.iter().any(|u| file.starts_with(&u.path)) {
+                continue;
+            }
+            match self.position(&kept.profile.id) {
+                Some(at) if self.is_own(self.listed[at].file.as_deref()) => {}
+                Some(at) => self.listed[at] = kept.clone(),
+                None => self.listed.push(kept.clone()),
             }
         }
         self
     }
 
-    pub fn profiles(&self) -> &[MidiProfile] {
-        &self.profiles
+    fn position(&self, id: &str) -> Option<usize> {
+        self.listed.iter().position(|l| l.profile.id == id)
+    }
+
+    fn is_own(&self, file: Option<&Path>) -> bool {
+        let own = self.own.as_deref();
+        file.is_some_and(|file| own.is_some_and(|own| file.starts_with(own)))
+    }
+
+    pub fn profiles(&self) -> impl ExactSizeIterator<Item = &MidiProfile> {
+        self.listed.iter().map(|listed| &listed.profile)
     }
 
     pub fn find(&self, id: &str) -> Option<&MidiProfile> {
-        self.profiles.iter().find(|profile| profile.id == id)
+        self.profiles().find(|profile| profile.id == id)
     }
 
     pub fn generic(&self) -> &MidiProfile {
-        &self.profiles[0]
+        &self.listed[0].profile
     }
 
-    pub fn warnings(&self) -> &[MidiProfileWarning] {
-        &self.warnings
+    /// The file that the listed profile `id` came from.
+    pub fn file(&self, id: &str) -> Option<&Path> {
+        self.listed[self.position(id)?].file.as_deref()
     }
 
-    /// Why the file of the profile `id` can't be read, if it can't.
-    pub fn unreadable(&self, id: &str) -> Option<&MidiProfileWarning> {
-        self.warnings
-            .iter()
-            .find(|warning| warning.unreadable.as_deref() == Some(id))
+    /// The file for the musician's own version of the profile `id`, there already or not.
+    pub fn own_file(&self, id: &str) -> Option<PathBuf> {
+        match self.file(id) {
+            Some(file) if self.is_own(Some(file)) => Some(file.to_owned()),
+            _ => Some(self.own.as_ref()?.join(format!("{id}.midi.json"))),
+        }
+    }
+
+    /// Everything found that isn't on offer, and why.
+    pub fn warnings(&self) -> impl Iterator<Item = &str> {
+        let unreadable = self.unreadable.iter().map(|u| &*u.reason);
+        unreadable.chain(self.skipped.iter().map(|text| &**text))
+    }
+
+    /// Why the profile `id` is missing, or isn't what its file now holds.
+    pub fn problem(&self, id: &str) -> Option<&str> {
+        let listed = self.find(id).is_some();
+        let file = self.file(id);
+        let unreadable = self.unreadable.iter().find(|u| {
+            let kept = file.is_some_and(|file| file.starts_with(&u.path));
+            // A shipped profile stands in for the musician's own.
+            let stands_in = u.profile.as_deref() == Some(id)
+                && self.is_own(Some(&u.path))
+                && !self.is_own(file);
+            kept || stands_in || (!listed && u.profile.as_deref().is_none_or(|held| held == id))
+        });
+        unreadable.map(|u| &*u.reason)
     }
 }
 
@@ -582,63 +671,117 @@ impl MidiProfileCatalog {
 mod tests {
     use super::*;
 
+    const OWN: &str = "own/controllers";
+    const SHIPPED: &str = "shipped/controllers";
+
+    fn holds(folder: &str, id: &str, name: &str) -> MidiProfileFind {
+        MidiProfileFind::Profile {
+            file: Path::new(folder).join(format!("{id}.midi.json")),
+            profile: MidiProfile {
+                name: name.into(),
+                ..MidiProfile::default()
+            },
+        }
+    }
+
+    fn broken(folder: &str, id: &str) -> MidiProfileFind {
+        MidiProfileFind::UnreadableFile {
+            file: Path::new(folder).join(format!("{id}.midi.json")),
+            reason: format!("Cannot read {id} in {folder}"),
+        }
+    }
+
+    fn catalog(finds: impl IntoIterator<Item = MidiProfileFind>) -> MidiProfileCatalog {
+        MidiProfileCatalog::new(Some(OWN.into()), finds)
+    }
+
+    fn names(catalog: &MidiProfileCatalog) -> Vec<&str> {
+        catalog.profiles().map(|p| &*p.name).collect()
+    }
+
     #[test]
-    fn a_catalog_offers_generic_first_and_one_profile_for_each_id() {
-        let named = |id: &str, name: &str| MidiProfile {
-            id: id.into(),
-            name: name.into(),
-            ..MidiProfile::default()
-        };
-        let names = |catalog: &MidiProfileCatalog| -> Vec<String> {
-            let profiles = catalog.profiles().iter();
-            profiles.map(|profile| profile.name.clone()).collect()
-        };
+    fn a_catalog_offers_generic_first_and_one_profile_for_each_file_name() {
         assert_eq!(names(&MidiProfileCatalog::default()), ["Generic MIDI"]);
-        let catalog = MidiProfileCatalog::new(
-            [
-                named("keys", "My keys"),
-                named("generic", "My start"),
-                named("keys", "Shipped keys"),
-                named("pads", ""),
-            ],
-            Vec::new(),
-        );
-        assert_eq!(names(&catalog), ["My start", "My keys"]);
+        let catalog = catalog([
+            holds(OWN, "keys", "My keys"),
+            holds(OWN, "generic", "My start"),
+            holds(OWN, "pads", ""),
+            holds(SHIPPED, "keys", "Shipped keys"),
+            holds(SHIPPED, "faders", "Shipped faders"),
+        ]);
+        assert_eq!(names(&catalog), ["My start", "My keys", "Shipped faders"]);
         assert_eq!(catalog.generic().name, "My start");
-        assert_eq!(catalog.find("keys").unwrap().name, "My keys");
-        assert!(catalog.find("pads").is_none());
-        assert_eq!(catalog.warnings().len(), 1);
-        assert_eq!(catalog.warnings()[0].unreadable.as_deref(), Some("pads"));
+        assert_eq!(catalog.warnings().count(), 1);
+        assert!(catalog.problem("pads").is_some() && catalog.problem("keys").is_none());
+
+        // Saving never writes over a file that ships with Cadence.
+        for id in ["keys", "faders", "new"] {
+            let own = Path::new(OWN).join(format!("{id}.midi.json"));
+            assert_eq!(catalog.own_file(id), Some(own));
+        }
     }
 
     #[test]
     fn a_file_that_stops_reading_keeps_what_it_last_held() {
-        let named = |id: &str, name: &str| MidiProfile {
-            id: id.into(),
-            name: name.into(),
-            ..MidiProfile::default()
+        let last = catalog([
+            holds(OWN, "keys", "My keys"),
+            holds(OWN, "pads", "My pads"),
+            holds(OWN, "old", "Old"),
+            holds(SHIPPED, "keys", "Shipped keys"),
+        ]);
+        let next = catalog([
+            broken(OWN, "keys"),
+            broken(OWN, "pads"),
+            broken(OWN, "new"),
+            holds(SHIPPED, "keys", "Shipped keys"),
+        ]);
+        // On a first look there is nothing to keep, so the shipped one stands in.
+        assert_eq!(next.find("keys").unwrap().name, "Shipped keys");
+        assert!(next.problem("keys").is_some());
+
+        let next = next.keeping(&last);
+        assert_eq!(names(&next), ["Generic MIDI", "My keys", "My pads"]);
+        for id in ["keys", "pads", "new"] {
+            assert_eq!(
+                next.problem(id),
+                Some(&*format!("Cannot read {id} in {OWN}"))
+            );
+        }
+        // Taken away on purpose.
+        assert!(next.problem("old").is_none());
+
+        let edited = holds(OWN, "keys", "My new keys");
+        let next = catalog([edited, holds(SHIPPED, "keys", "Shipped keys")]).keeping(&next);
+        assert_eq!(names(&next), ["Generic MIDI", "My new keys"]);
+        assert!(next.problem("keys").is_none());
+    }
+
+    #[test]
+    fn a_folder_that_stops_reading_keeps_what_it_last_held() {
+        let shipped = || holds(SHIPPED, "faders", "Shipped faders");
+        let last = catalog([holds(OWN, "solo", "My solo"), shipped()]);
+        let gone = MidiProfileFind::UnreadableFolder {
+            folder: OWN.into(),
+            reason: "Permission denied".into(),
         };
-        let unreadable = |id: &str| MidiProfileWarning {
-            unreadable: Some(id.into()),
-            text: format!("Skipped {id}"),
-        };
-        let last = MidiProfileCatalog::new(
-            [
-                named("keys", "My keys"),
-                named("pads", "My pads"),
-                named("old", "Old"),
-            ],
-            Vec::new(),
-        );
-        let next = MidiProfileCatalog::new(
-            [named("keys", "Shipped keys")],
-            vec![unreadable("keys"), unreadable("pads"), unreadable("new")],
-        )
-        .keeping(&last);
-        assert_eq!(next.find("keys").unwrap().name, "My keys");
-        assert_eq!(next.find("pads").unwrap().name, "My pads");
-        // Taken away on purpose, or never readable.
-        assert!(next.find("old").is_none() && next.find("new").is_none());
+        let next = catalog([gone, shipped()]);
+        assert_eq!(next.problem("solo"), Some("Permission denied"));
+        let next = next.keeping(&last);
+        assert_eq!(next.find("solo").unwrap().name, "My solo");
+        assert_eq!(next.problem("solo"), Some("Permission denied"));
+        assert_eq!(next.problem("faders"), None);
+    }
+
+    #[test]
+    fn a_damaged_shipped_file_never_holds_back_the_musicians_own() {
+        let last = catalog([
+            holds(OWN, "keys", "My keys"),
+            holds(SHIPPED, "keys", "Shipped keys"),
+        ]);
+        let edited = holds(OWN, "keys", "My new keys");
+        let next = catalog([edited, broken(SHIPPED, "keys")]).keeping(&last);
+        assert_eq!(next.find("keys").unwrap().name, "My new keys");
+        assert_eq!(next.problem("keys"), None);
     }
 
     #[test]

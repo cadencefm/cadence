@@ -130,7 +130,9 @@ impl HostIo for TestOsHostIo {
         cadence_formats::filter_grooves::save_filter_grooves_file(path, grooves)
     }
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
-        cadence_formats::midi_profile::discover_midi_profiles_in(&[repo_root().join("controllers")])
+        let shipped = repo_root().join("controllers");
+        let finds = cadence_formats::midi_profile::find_midi_profiles(&shipped);
+        MidiProfileCatalog::new(None, finds)
     }
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         cadence_formats::midi_profile::load_midi_profile(path)

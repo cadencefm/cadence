@@ -705,12 +705,17 @@ mod device {
             protocol: FeedbackProtocol,
             events: &[MidiFeedback],
         ) -> Result<()> {
-            let mut packets = Vec::new();
             if self.speaking != protocol {
-                packets = encode_feedback(self.speaking, &MidiFeedback::InitDawMode(false));
+                let release = encode_feedback(self.speaking, &MidiFeedback::InitDawMode(false));
+                self.send_packets(release)?;
                 self.speaking = protocol;
             }
-            packets.extend(events.iter().flat_map(|ev| encode_feedback(protocol, ev)));
+            self.send_packets(events.iter().flat_map(|ev| encode_feedback(protocol, ev)))?;
+            self.last_error = None;
+            Ok(())
+        }
+
+        fn send_packets(&mut self, packets: impl IntoIterator<Item = Vec<u8>>) -> Result<()> {
             for packet in packets {
                 if let Err(err) = self.connection.send(&packet) {
                     let msg = format!("MIDI OUT send to {} failed: {err}", self.port);
@@ -718,7 +723,6 @@ mod device {
                     return Err(anyhow!(msg));
                 }
             }
-            self.last_error = None;
             Ok(())
         }
 

@@ -180,29 +180,38 @@ impl App {
         }
         let chosen = &self.config().midi_profile;
         let controllers = self.controllers();
-        match controllers.unreadable(chosen) {
-            Some(warning) => Some(warning.text.clone()),
+        match controllers.problem(chosen) {
+            Some(problem) => Some(problem.to_owned()),
             None if controllers.find(chosen).is_some() => None,
             None => Some(format!("No profile '{chosen}' in controllers")),
         }
     }
 
+    /// Where the active profile is saved unless the musician chooses another place. Controls
+    /// learned on Generic MIDI make a new controller, which leaves Generic as it was.
+    pub(crate) fn own_midi_profile_file(&self) -> Option<PathBuf> {
+        let controllers = self.controllers();
+        let id = self.active_midi_profile().id;
+        if id != MidiProfile::GENERIC_ID || controllers.file(&id).is_some() {
+            return controllers.own_file(&id);
+        }
+        let taken = |file: &PathBuf| self.io().exists(file);
+        std::iter::once("my_controller".to_owned())
+            .chain((2..).map(|n| format!("my_controller_{n}")))
+            .map(|id| controllers.own_file(&id))
+            .find(|file| !file.as_ref().is_some_and(taken))?
+    }
+
     /// Take up controller profiles added or edited since the last look. Knobs and lights are
     /// disturbed only if the profile in use has changed.
-    #[must_use = "a changed profile has lights and a display to set"]
-    pub(crate) fn rescan_controllers(&mut self) -> Outcome {
+    pub(crate) fn rescan_controllers(&mut self) {
         let before = self.active_midi_profile();
         let owners = self.owners();
         owners.assets.rescan_controllers(owners.io);
         self.reread_custom_midi_profile();
-        if self.active_midi_profile() == before {
-            return Outcome::default();
-        }
-        self.capture_mut().midi_profile_changed();
-        self.constrain_midi_rows();
-        Outcome {
-            midi_feedback: self.force_midi_feedback_sync(),
-            ..Outcome::default()
+        if self.active_midi_profile() != before {
+            self.capture_mut().midi_profile_changed();
+            self.constrain_midi_rows();
         }
     }
 

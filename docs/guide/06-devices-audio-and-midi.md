@@ -56,13 +56,13 @@ Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first 
 3. Test the mapping. To cancel while armed, press `M` again or `Esc`. To unlearn a user mapping, arm Learn on that target and press `X`.
 4. In **Devices → MIDI**, `C` opens the mapping target picker. A mapping row can be selected for re-learning. `W` inverts the focused mapping where supported. `R` rescans ports.
 
-Use **Save Active MIDI Profile** in File Hub or the palette to save the active profile with everything you’ve learned on top of it. Cadence goes on using it from the new file. Use **Load Custom MIDI Profile** to import one.
+Use **Save Active MIDI Profile** in File Hub or the palette to keep everything you’ve learned with the profile. Press `Enter` to save it to your own controllers, ready for every song. Learn some more and save again to update the same file. Use **Load Custom MIDI Profile** to import one.
 
 ### Add your controller to the list
 
 Give a controller its own profile and every song starts with its knobs where you expect them. A profile is one text file. Put it in the `controllers` folder beside your [settings file](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor), which on macOS is `~/Library/Application Support/cadence/controllers`. Create the folder if it isn’t there.
 
-The quickest start is to learn a few controls, then save the active profile into that folder with a name ending in `.midi.json`. It joins the list at once and stays selected. You can also write one by hand. This one, saved as `studio_keys.midi.json`, puts two knobs on the first two focused controls and a button on play.
+The quickest start is to learn a few controls on **Generic MIDI**, then choose **Save Active MIDI Profile** and press `Enter`. That makes `my_controller.midi.json` in the folder, and the new controller is in use at once. Give it a `"name"` of your own in a text editor whenever you like. You can also write one by hand. This one, saved as `studio_keys.midi.json`, puts two knobs on the first two focused controls and a button on play.
 
 ```json
 {
@@ -75,9 +75,9 @@ The quickest start is to learn a few controls, then save the active profile into
 }
 ```
 
-Open the **Profile** picker in **Devices → MIDI** and choose **Studio Keys**. Turn the first knob and watch the control it moves. The picker reads the folder each time you open it. Edit the file while the song plays, open the picker and your change is live. If a slip makes the file unreadable, the status line says what is wrong and your controls keep working as they last did.
+Open the **Profile** picker in **Devices → MIDI** and choose **Studio Keys**. Turn the first knob and watch the control it moves. The picker reads the folder each time you open it. Edit the file while the song plays, open the picker and your change is live. If a slip makes the file unreadable, the status line says what is wrong, your controls keep working as they last did, and saving leaves the file for you to fix.
 
-- Cadence knows a profile by its file name. To change one that came with Cadence, save yours under the same name. The profiles that came with it are `standard_cc.midi.json` and `minilab3_daw.midi.json`.
+- Cadence knows a profile by its file name. To change one that came with Cadence, choose it, learn over it and save. Yours takes its place, and deleting your file brings the original back. The profiles that came with it are `standard_cc.midi.json` and `minilab3_daw.midi.json`.
 - To answer only one MIDI channel, add `"channel"` to a source. Files count channels from 0, so channel 1 is `0`.
 - If your controller’s pads light up when they are sent notes, add `"feedback": "standard_cc_note"`. Leave it out for a synth, which would play those notes.
 

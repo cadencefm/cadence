@@ -3,7 +3,7 @@
 use crate::dto::config::MidiProfileDto;
 use anyhow::{Context, Result};
 use cadence_core::midi_map::{
-    MidiProfile, MidiProfileCatalog, MidiProfileWarning, MAX_MIDI_PROFILE_BYTES,
+    MidiProfile, MidiProfileCatalog, MidiProfileFind, MAX_MIDI_PROFILE_BYTES,
 };
 use cadence_core::store::{read_bounded, write_atomic, BoundedFileWalker};
 use std::collections::HashMap;
@@ -46,47 +46,30 @@ pub fn load_midi_profile(path: &Path) -> Result<MidiProfile> {
     parse_midi_profile_json(path, &bytes)
 }
 
-/// Read the profiles in the musician's `controllers` folder, beside their configuration, and
-/// then those that ship with Cadence.
+/// Look in the musician's `controllers` folder, beside their configuration, and then in the one
+/// that ships with Cadence.
 pub fn discover_midi_profiles() -> MidiProfileCatalog {
-    let roots = [
-        crate::config::default_config_dir(),
-        crate::resources::bundled_root(),
-    ];
-    let folders: Vec<_> = roots
+    let controllers = |root: PathBuf| root.join("controllers");
+    let own = crate::config::default_config_dir().map(controllers);
+    let shipped = crate::resources::bundled_root().map(controllers);
+    let finds: Vec<_> = [&own, &shipped]
         .into_iter()
         .flatten()
-        .map(|root| root.join("controllers"))
+        .flat_map(|folder| find_midi_profiles(folder))
         .collect();
-    discover_midi_profiles_in(&folders)
+    MidiProfileCatalog::new(own, finds)
 }
 
-/// Read every `.midi.json` file under `folders`. Where two folders hold a file with the same
-/// name, the earlier folder's is used. A missing folder holds none.
-pub fn discover_midi_profiles_in(folders: &[PathBuf]) -> MidiProfileCatalog {
-    let mut found = Vec::new();
-    let mut warnings = Vec::new();
-    for folder in folders {
-        read_folder(folder, &mut found, &mut warnings);
-    }
-    MidiProfileCatalog::new(found, warnings)
-}
-
-fn read_folder(
-    folder: &Path,
-    found: &mut Vec<MidiProfile>,
-    warnings: &mut Vec<MidiProfileWarning>,
-) {
-    let other = |text| MidiProfileWarning {
-        unreadable: None,
-        text,
-    };
+/// Read every `.midi.json` file under `folder`. A missing folder holds none.
+pub fn find_midi_profiles(folder: &Path) -> Vec<MidiProfileFind> {
+    let mut finds = Vec::new();
     match std::fs::read_dir(folder) {
         Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return finds,
         Err(err) => {
-            let folder = folder.display();
-            return warnings.push(other(format!("Cannot read controllers in {folder}: {err}")));
+            let reason = format!("Cannot read controllers in {}: {err}", folder.display());
+            let folder = folder.to_owned();
+            return vec![MidiProfileFind::UnreadableFolder { folder, reason }];
         }
     }
     let mut here: HashMap<String, PathBuf> = HashMap::new();
@@ -100,33 +83,35 @@ fn read_folder(
         }
         let id = MidiProfile::id_for_file(&path);
         if !lower.ends_with(".midi.json") {
-            warnings.push(other(format!(
+            finds.push(MidiProfileFind::Skipped(format!(
                 "Skipped controller {name}: rename it {id}.midi.json to use it"
             )));
             return ControlFlow::Continue(());
         }
         if let Some(first) = here.get(&id) {
-            let first = first.display();
-            warnings.push(other(format!(
-                "Skipped controller {}: {first} has the same name",
-                path.display()
+            finds.push(MidiProfileFind::Skipped(format!(
+                "Skipped controller {}: {} has the same name",
+                path.display(),
+                first.display()
             )));
             return ControlFlow::Continue(());
         }
-        match load_midi_profile(&path) {
-            Ok(profile) => found.push(profile),
-            Err(err) => warnings.push(MidiProfileWarning {
-                unreadable: Some(id.clone()),
-                text: format!("Cannot read controller {name}: {}", err.root_cause()),
-            }),
-        }
+        let file = path.clone();
+        finds.push(match load_midi_profile(&path) {
+            Ok(profile) => MidiProfileFind::Profile { file, profile },
+            Err(err) => MidiProfileFind::UnreadableFile {
+                reason: format!("Cannot read controller {name}: {}", err.root_cause()),
+                file,
+            },
+        });
         here.insert(id, path);
         ControlFlow::Continue(())
     });
     if walker.hit_item_limit {
-        warnings.push(other(format!(
+        finds.push(MidiProfileFind::Skipped(format!(
             "Stopped looking for controllers in {} after {MAX_SCAN_ITEMS} files",
             folder.display()
         )));
     }
+    finds
 }

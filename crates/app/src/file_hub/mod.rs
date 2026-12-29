@@ -406,13 +406,11 @@ impl App {
         let midi_profile_path = self
             .config()
             .midi_profile_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| {
-                dir.join(format!("{}.midi.json", self.active_midi_profile().id))
-                    .display()
-                    .to_string()
-            });
+            .clone()
+            .or_else(|| self.own_midi_profile_file())
+            .unwrap_or_else(|| dir.join("my_controller.midi.json"))
+            .display()
+            .to_string();
         let take_path = dir
             .join("takes")
             .join(format!("{slug}.take.jsonl"))

@@ -36,9 +36,8 @@ impl App {
     }
 
     pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
-        let mut out = self.rescan_controllers();
-        out.merge(self.switch_midi_profile(&profile, false)?);
-        Ok(out)
+        self.rescan_controllers();
+        self.switch_midi_profile(&profile, false)
     }
 
     pub(crate) fn apply_configure_audio_input(

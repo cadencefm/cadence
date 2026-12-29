@@ -10,7 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
-use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog};
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog, MidiProfileFind};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
@@ -354,7 +354,7 @@ struct MemoryFs {
     documents: BTreeMap<PathBuf, (Project, LiveFlags)>,
     presets_by_path: BTreeMap<PathBuf, RackPreset>,
     midi_profiles: BTreeMap<PathBuf, MidiProfile>,
-    controllers: MidiProfileCatalog,
+    controllers: Vec<MidiProfileFind>,
     filter_grooves_by_path: BTreeMap<PathBuf, FilterGrooveCatalog>,
     takes: BTreeMap<PathBuf, Take>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
@@ -542,10 +542,11 @@ impl MemoryHostIo {
         fs.presets = presets;
     }
 
-    /// What the `controllers` folders hold besides the profiles saved in one here.
-    pub fn set_controllers(&self, controllers: MidiProfileCatalog) {
+    /// What a look through the `controllers` folders finds after the profiles saved in the
+    /// musician's own.
+    pub fn set_controllers(&self, controllers: impl IntoIterator<Item = MidiProfileFind>) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        fs.controllers = controllers;
+        fs.controllers = controllers.into_iter().collect();
     }
 
     pub fn set_filter_grooves(&self, filter_grooves: FilterGrooveCatalog) {
@@ -894,18 +895,17 @@ impl HostIo for MemoryHostIo {
 
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        let folder = |path: &Path| {
-            path.parent()
-                .is_some_and(|dir| dir.ends_with("controllers"))
-        };
-        let saved = fs.midi_profiles.iter().filter(|(path, _)| folder(path));
-        MidiProfileCatalog::new(
-            saved
-                .map(|(_, profile)| profile)
-                .chain(fs.controllers.profiles())
-                .cloned(),
-            fs.controllers.warnings().to_vec(),
-        )
+        let own = normalize_path(&fs.cwd, Path::new("controllers"));
+        let saved = fs.midi_profiles.iter();
+        let finds: Vec<_> = saved
+            .filter(|(file, _)| file.starts_with(&own))
+            .map(|(file, profile)| MidiProfileFind::Profile {
+                file: file.clone(),
+                profile: profile.clone(),
+            })
+            .chain(fs.controllers.iter().cloned())
+            .collect();
+        MidiProfileCatalog::new(Some(own), finds)
     }
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {

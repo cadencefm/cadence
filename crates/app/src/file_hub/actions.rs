@@ -95,6 +95,15 @@ impl App {
 
     /// Save the active MIDI profile, learned controls included, and go on using it from its file.
     pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
+        if self.io().exists(path) {
+            let read = self.io().load_midi_profile(path);
+            read.with_context(|| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("Left {name} as it was, because Cadence cannot read it")
+            })?;
+        }
+        // Changes made to the file by hand since the last look belong in what is saved.
+        self.rescan_controllers();
         let mut prof = self.active_midi_profile();
         let id = MidiProfile::id_for_file(path);
         if prof.id != id {
@@ -110,7 +119,9 @@ impl App {
         self.preferences_mut().clear_mappings();
         let owners = self.owners();
         owners.assets.rescan_controllers(owners.io);
-        if self.controllers().find(&prof.id) == Some(&prof) {
+        let place = |path: &Path| self.io().canonicalize(path).ok();
+        let listed = self.controllers().file(&prof.id).and_then(place);
+        if listed.is_some() && listed == place(path) {
             self.preferences_mut().listed_profile(prof.id);
             self.activate_midi_profile(None);
         } else {

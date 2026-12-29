@@ -13,6 +13,7 @@ const LOG_CAPACITY: usize = 12;
 
 #[derive(Default)]
 struct Feedback {
+    greeted: bool,
     pads: [Option<(u8, u8, u8)>; 8],
     transport: [Option<bool>; 5],
 }
@@ -373,6 +374,11 @@ impl CaptureSession {
         }
         taps.push_back(now);
         taps.make_contiguous()
+    }
+
+    /// Whether the controller has yet to be told that Cadence is there, which this call does.
+    pub(crate) fn greet_midi_controller(&mut self) -> bool {
+        !std::mem::replace(&mut self.midi.feedback.greeted, true)
     }
 
     pub(crate) fn midi_pad_changed(&mut self, index: usize, rgb: (u8, u8, u8)) -> bool {

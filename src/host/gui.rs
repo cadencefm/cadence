@@ -750,6 +750,7 @@ pub fn run_gui(
         // Explicit CLI --midi-in fails loudly if requested & unavailable; saved config port auto-connects softly
         // while surfacing a diagnostic status warning when unplugged.
         let mut midi_startup_warnings: Vec<String> = Vec::new();
+        let already_said = app.status().to_owned();
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
             app.set_status(format!("MIDI IN: {}", input.port));
@@ -801,7 +802,7 @@ pub fn run_gui(
             app.set_midi_out_port(MidiPort::Missing(saved));
         }
         if !midi_startup_warnings.is_empty() {
-            midi_startup_warnings.extend(app.midi_profile_problem());
+            midi_startup_warnings.extend(Some(already_said).filter(|said| !said.is_empty()));
             app.set_status(midi_startup_warnings.join(" · "));
         }
         (in_conn, out_conn)

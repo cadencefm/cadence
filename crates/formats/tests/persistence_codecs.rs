@@ -13,7 +13,8 @@ use cadence_core::material::{
     SectionInstance, TransformOp, VoiceSlots, VERSION,
 };
 use cadence_core::midi_map::{
-    MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode, MAX_MIDI_PROFILE_BYTES,
+    MidiMapping, MidiPadMode, MidiProfileCatalog, MidiSource, MidiTarget, MidiValueMode,
+    MAX_MIDI_PROFILE_BYTES,
 };
 use cadence_core::mixer::{OutParam, Rack, RackRef};
 use cadence_core::music::{EndRule, NoteEvent};
@@ -39,7 +40,7 @@ use cadence_formats::filter_grooves::{
     save_filter_grooves_file, write_filter_grooves_json,
 };
 use cadence_formats::midi_profile::{
-    discover_midi_profiles_in, load_midi_profile, parse_midi_profile_json, save_midi_profile,
+    find_midi_profiles, load_midi_profile, parse_midi_profile_json, save_midi_profile,
     write_midi_profile_json,
 };
 use cadence_formats::presets::{discover_from_roots, load_preset, parse_preset_json, save_preset};
@@ -304,8 +305,13 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     }
 
     // 2. MidiProfile roundtrip + oversized cap
-    let shipped = discover_midi_profiles_in(&[repo_root().join("controllers")]);
-    assert!(shipped.warnings().is_empty(), "{:?}", shipped.warnings());
+    let controllers = |own: Option<&Path>, folders: &[&Path]| {
+        let finds = folders.iter().flat_map(|folder| find_midi_profiles(folder));
+        MidiProfileCatalog::new(own.map(Path::to_owned), finds)
+    };
+    let ours = repo_root().join("controllers");
+    let shipped = controllers(None, &[&ours]);
+    assert_eq!(shipped.warnings().next(), None);
     assert!(shipped.profiles().len() > 1);
     for prof in shipped.profiles() {
         let bytes = write_midi_profile_json(prof).unwrap();
@@ -335,16 +341,17 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
         fs::write(mine.join(file), text).unwrap();
     }
     let missing = dir.path().join("nowhere");
-    let found = discover_midi_profiles_in(&[missing, mine, repo_root().join("controllers")]);
+    let found = controllers(Some(&mine), &[&missing, &mine, &ours]);
     assert_eq!(found.find("keys").unwrap().name, "My keys");
     assert_eq!(found.find("standard_cc").unwrap().name, "My CCs");
     assert!(found.find("minilab3_daw").is_some());
-    let [plain, typo] = found.warnings() else {
-        panic!("{:?}", found.warnings());
+    assert_eq!(found.file("keys"), Some(&*mine.join("keys.midi.json")));
+    let warnings: Vec<&str> = found.warnings().collect();
+    let [typo, plain] = warnings[..] else {
+        panic!("{warnings:?}");
     };
-    assert!(plain.text.contains("plain.midi.json") && plain.unreadable.is_none());
-    assert!(typo.text.contains("typo.midi.json"));
-    assert_eq!(typo.unreadable.as_deref(), Some("typo"));
+    assert!(typo.contains("typo.midi.json") && found.problem("typo") == Some(typo));
+    assert!(plain.contains("plain.midi.json"));
 
     // 3. FilterGrooveCatalog save/load/root fallback
     let groove = FilterEnvPreset {

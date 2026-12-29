@@ -489,9 +489,22 @@ impl App {
         })
     }
 
-    /// Push only changed Pad RGB & Transport LED feedback packets onto `outcome.midi_feedback`.
+    /// Push what has changed on the controller's lights onto `outcome.midi_feedback`. After a
+    /// change of controller or profile that is everything, starting with a greeting, or with
+    /// handing its lights and display back when the profile sends it nothing.
     pub fn sync_midi_feedback(&mut self, outcome: &mut Outcome) {
-        if self.active_midi_feedback_protocol() == FeedbackProtocol::None {
+        let sends = self.active_midi_feedback_protocol() != FeedbackProtocol::None;
+        if self.capture_mut().greet_midi_controller() {
+            outcome.midi_feedback.push(MidiFeedback::InitDawMode(sends));
+            if sends {
+                outcome.midi_feedback.push(MidiFeedback::Display {
+                    line1: "Cadence".into(),
+                    line2: self.doc().project().title.to_string(),
+                    value_bar: None,
+                });
+            }
+        }
+        if !sends {
             return;
         }
         let pads = self.compute_pad_states();
@@ -524,21 +537,11 @@ impl App {
         }
     }
 
-    /// Everything a controller needs to show where things stand, or to take its lights and
-    /// display back when the profile in use sends it nothing.
+    /// Start over with the controller, as when it has just been connected.
     pub fn force_midi_feedback_sync(&mut self) -> Vec<MidiFeedback> {
         self.capture_mut().reset_midi_feedback();
         let mut out = Outcome::default();
-        let sends = self.active_midi_feedback_protocol() != FeedbackProtocol::None;
-        out.midi_feedback.push(MidiFeedback::InitDawMode(sends));
-        if sends {
-            out.midi_feedback.push(MidiFeedback::Display {
-                line1: "Cadence".into(),
-                line2: self.doc().project().title.to_string(),
-                value_bar: None,
-            });
-            self.sync_midi_feedback(&mut out);
-        }
+        self.sync_midi_feedback(&mut out);
         out.midi_feedback
     }
 }

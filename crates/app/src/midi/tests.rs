@@ -1,18 +1,16 @@
 use crate::*;
 use cadence_core::material::Project;
 use cadence_core::midi_map::{
-    FeedbackProtocol, MidiFeedback, MidiMapping, MidiProfile, MidiProfileCatalog,
-    MidiProfileWarning, MidiSource, MidiTarget, MidiValueMode, TransportLedKind,
+    FeedbackProtocol, MidiFeedback, MidiMapping, MidiProfile, MidiProfileFind, MidiSource,
+    MidiTarget, MidiValueMode, TransportLedKind,
 };
 use cadence_core::runtime::MidiMessage;
 
 /// The demo with the shipped MiniLab 3 profile among its controllers.
 fn app_with_minilab() -> App {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../controllers/minilab3_daw.midi.json");
-    let profile = cadence_formats::midi_profile::load_midi_profile(&path).unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../controllers");
     let io = MemoryHostIo::default();
-    io.set_controllers(MidiProfileCatalog::new([profile], Vec::new()));
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(&shipped));
     App::new_with_host_io(Project::demo(), "test.json".into(), Arc::new(io)).unwrap()
 }
 
@@ -1328,7 +1326,7 @@ fn a_controller_added_while_running_is_offered_and_a_missing_one_falls_back_to_g
         name: "Studio keys".into(),
         ..MidiProfile::default()
     };
-    io.set_controllers(MidiProfileCatalog::new([studio.clone()], Vec::new()));
+    io.insert_midi_profile("controllers/studio.midi.json", studio.clone());
     app.open_midi_profile_picker().unwrap();
     assert_eq!(app.active_midi_profile(), studio);
 
@@ -1346,6 +1344,13 @@ fn turn(app: &mut App, controller: u8, value: u8) -> Outcome {
         value,
     })
     .unwrap()
+}
+
+/// What the controller is sent to bring it up to date.
+fn lights(app: &mut App) -> Vec<MidiFeedback> {
+    let mut out = Outcome::default();
+    app.sync_midi_feedback(&mut out);
+    out.midi_feedback
 }
 
 /// A controller with one knob, on CC `cc`, that steers the first focused control.
@@ -1368,10 +1373,12 @@ fn one_knob(cc: u8, feedback: FeedbackProtocol) -> MidiProfile {
 #[test]
 fn editing_the_profile_in_use_takes_effect_when_the_picker_opens() {
     let io = Arc::new(MemoryHostIo::default());
-    let offer = |profiles: Vec<MidiProfile>, warnings| {
-        io.set_controllers(MidiProfileCatalog::new(profiles, warnings));
+    let file = PathBuf::from("controllers/studio.midi.json");
+    let offer = |profile| {
+        let file = file.clone();
+        io.set_controllers([MidiProfileFind::Profile { file, profile }]);
     };
-    offer(vec![one_knob(20, FeedbackProtocol::None)], Vec::new());
+    offer(one_knob(20, FeedbackProtocol::None));
     let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
     app.apply(Action::SetMidiProfile {
         profile: "studio".into(),
@@ -1380,29 +1387,25 @@ fn editing_the_profile_in_use_takes_effect_when_the_picker_opens() {
     let id = app.effective_midi_mappings()[0].0.id;
     app.capture_mut().midi_pickup_ready(id, 0.5, 0.5);
 
+    lights(&mut app);
+
     // Looking and leaving disturbs nothing.
-    assert!(app
-        .open_midi_profile_picker()
-        .unwrap()
-        .midi_feedback
-        .is_empty());
+    app.open_midi_profile_picker().unwrap();
+    assert!(lights(&mut app).is_empty());
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(app.capture_mut().midi_pickup_ready(id, 0.0, 1.0));
 
     // A slip in the file is named, and the knob that worked goes on working.
-    let slip = MidiProfileWarning {
-        unreadable: Some("studio".into()),
-        text: "Cannot read controller studio.midi.json: a comma is missing".into(),
-    };
-    offer(Vec::new(), vec![slip.clone()]);
-    assert!(app
-        .open_midi_profile_picker()
-        .unwrap()
-        .midi_feedback
-        .is_empty());
-    assert_eq!(app.status(), slip.text);
-    assert_eq!(app.midi_profile_problem(), Some(slip.text));
+    let slip = "Cannot read controller studio.midi.json: a comma is missing";
+    io.set_controllers([MidiProfileFind::UnreadableFile {
+        file: file.clone(),
+        reason: slip.into(),
+    }]);
+    app.open_midi_profile_picker().unwrap();
+    assert!(lights(&mut app).is_empty());
+    assert_eq!(app.status(), slip);
+    assert_eq!(app.midi_profile_problem().as_deref(), Some(slip));
     assert_eq!(
         app.active_midi_profile(),
         one_knob(20, FeedbackProtocol::None)
@@ -1410,9 +1413,13 @@ fn editing_the_profile_in_use_takes_effect_when_the_picker_opens() {
     assert!(app.capture_mut().midi_pickup_ready(id, 0.0, 1.0));
 
     let edited = one_knob(21, FeedbackProtocol::ArturiaDaw);
-    offer(vec![edited.clone()], Vec::new());
-    let out = app.open_midi_profile_picker().unwrap();
-    assert_eq!(out.midi_feedback[0], MidiFeedback::InitDawMode(true));
+    offer(edited.clone());
+    // Choosing one that isn't there reads the folder too, and the lights still follow.
+    app.apply(Action::SetMidiProfile {
+        profile: "nowhere".into(),
+    })
+    .unwrap_err();
+    assert_eq!(lights(&mut app)[0], MidiFeedback::InitDawMode(true));
     assert_eq!(app.active_midi_profile(), edited);
     assert_eq!(app.midi_profile_problem(), None);
     assert!(!app.capture_mut().midi_pickup_ready(id, 0.0, 1.0));
@@ -1477,4 +1484,83 @@ fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
     app.load_midi_profile_from_path(path).unwrap();
     app.save_active_midi_profile(path).unwrap();
     assert_eq!(io.load_midi_profile(path).unwrap().name, "Studio Keys");
+}
+
+#[test]
+fn saving_again_updates_the_controller_in_use_and_keeps_changes_made_by_hand() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "song/a.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let learn_and_save = |app: &mut App, slot, cc| {
+        app.capture_mut()
+            .arm_midi_learn(MidiTarget::FocusedMacro { slot });
+        turn(app, cc, 64);
+        app.open_file_hub_for_midi_profile_save();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+    };
+    let file = Path::new("controllers/my_controller.midi.json");
+    learn_and_save(&mut app, 0, 20);
+    let mut edited = io.load_midi_profile(file).unwrap();
+    assert_eq!(app.active_midi_profile(), edited);
+
+    // Named and given a knob in a text editor, with Cadence still running.
+    edited.name = "Studio Keys".into();
+    let by_hand = one_knob(30, FeedbackProtocol::None).mappings;
+    let both: Vec<_> = edited.mappings.iter().cloned().chain(by_hand).collect();
+    edited.set_mappings(both);
+    io.insert_midi_profile(file, edited);
+    learn_and_save(&mut app, 1, 21);
+
+    let saved = io.load_midi_profile(file).unwrap();
+    assert_eq!((&*saved.name, saved.mappings.len()), ("Studio Keys", 3));
+    assert_eq!(app.active_midi_profile(), saved);
+    assert!(app.config().midi_mappings.is_empty() && app.config().midi_profile_path.is_none());
+
+    // Learning on Generic again starts another controller.
+    app.apply(Action::SetMidiProfile {
+        profile: MidiProfile::GENERIC_ID.into(),
+    })
+    .unwrap();
+    learn_and_save(&mut app, 0, 40);
+    assert_eq!(app.active_midi_profile().id, "my_controller_2");
+    assert_eq!(io.load_midi_profile(file).unwrap(), saved);
+}
+
+#[test]
+fn a_copy_saved_somewhere_else_is_the_one_in_use() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    let listed = one_knob(20, FeedbackProtocol::None);
+    io.insert_midi_profile("controllers/studio.midi.json", listed);
+    app.apply(Action::SetMidiProfile {
+        profile: "studio".into(),
+    })
+    .unwrap();
+    let copy = Path::new("/gear/studio.midi.json");
+    app.save_active_midi_profile(copy).unwrap();
+    assert_eq!(app.config().midi_profile_path.as_deref(), Some(copy));
+
+    let edited = one_knob(21, FeedbackProtocol::None);
+    io.insert_midi_profile(copy, edited.clone());
+    app.open_midi_profile_picker().unwrap();
+    assert_eq!(app.active_midi_profile(), edited);
+}
+
+#[test]
+fn saving_leaves_a_file_that_cannot_be_read_as_it_was() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 0 });
+    turn(&mut app, 20, 64);
+    let file = Path::new("controllers/studio.midi.json");
+    let slip = b"{\"name\":\"Studio\"";
+    io.insert_file(file, slip.to_vec());
+    let err = app.save_active_midi_profile(file).unwrap_err();
+    assert!(format!("{err:#}").contains("studio.midi.json"), "{err:#}");
+    assert_eq!(io.read_bounded(file, 1024).unwrap(), slip);
+    assert_eq!(app.config().midi_mappings.len(), 1);
 }

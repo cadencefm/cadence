@@ -72,7 +72,7 @@ impl App {
     fn listed_midi_profile(&self, id: &str) -> Result<MidiProfile> {
         let controllers = self.controllers();
         controllers.find(id).cloned().with_context(|| {
-            let ids: Vec<&str> = controllers.profiles().iter().map(|p| &*p.id).collect();
+            let ids: Vec<&str> = controllers.profiles().map(|p| &*p.id).collect();
             format!("No MIDI profile '{id}'; use {}", ids.join(", "))
         })
     }

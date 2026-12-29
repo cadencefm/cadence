@@ -68,6 +68,7 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 | 1 | `cargo fmt --all -- --check` | Uniform formatting across all crates, tests, and examples |
 | 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Zero lint warnings across default features (`audio`, `midi`, `gui`, `rbs`) |
 | 3 | `cargo clippy --no-default-features --all-targets -- -D warnings` | Zero lint warnings in minimal headless configuration |
+| 3a | `cargo clippy --workspace -- -D warnings` | The program builds without the test fixtures that tests and examples switch on |
 | 4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Rustdoc rejects warnings such as unresolved references to Rust items. |
 | 5 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
 | 5a | `cargo test -p cadence-engine --no-default-features --lib` | Run the engine unit suite, including silent metering, without device backends. Linux CI checks this independently of the root headless build. |

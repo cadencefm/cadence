@@ -735,7 +735,7 @@ fn run() -> Result<()> {
     }
     let user_config = config_load.config;
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
-    let mut startup_warning = config_load.warning;
+    let mut startup_warnings: Vec<String> = config_load.warning.into_iter().collect();
     let library = |path: &Path| {
         if args.sample_roots_only {
             SampleLibrary::from_roots_only(&args.sample_dir, Some(path))
@@ -747,6 +747,12 @@ fn run() -> Result<()> {
             )
         }
     };
+    let batch_mode = args.script.is_some()
+        || args.key_script.is_some()
+        || args.render.is_some()
+        || args.stems.is_some()
+        || args.check
+        || args.output.is_some();
     let io = host::FormatsHostIo::default_os();
     let import = args
         .import
@@ -770,15 +776,17 @@ fn run() -> Result<()> {
         )
     } else {
         let blank = || Project::empty_with_config(&user_config);
-        let project = if args.empty {
-            blank()
-        } else {
-            launch_song().unwrap_or_else(|err| {
+        let project = match (!args.empty).then(launch_song) {
+            None => blank(),
+            Some(Ok(song)) => song,
+            // A render or check of nothing would look like a success.
+            Some(Err(err)) if batch_mode => return Err(err),
+            Some(Err(err)) => {
                 let warning = format!("Started a blank song: {err:#}");
                 eprintln!("cadence: warning: {warning}");
-                startup_warning.get_or_insert(warning);
+                startup_warnings.push(warning);
                 blank()
-            })
+            }
         };
         let suggested = PathBuf::from("cadence-project.json");
         let samples = library(&suggested);
@@ -813,12 +821,6 @@ fn run() -> Result<()> {
         app.set_status(status);
         has_custom_status = true;
     }
-    let batch_mode = args.script.is_some()
-        || args.key_script.is_some()
-        || args.render.is_some()
-        || args.stems.is_some()
-        || args.check
-        || args.output.is_some();
     let mut stream_request = user_config.audio_stream_request();
     if let Some(dev) = &args.audio_device {
         let trimmed = dev.trim();
@@ -834,7 +836,7 @@ fn run() -> Result<()> {
         app.apply_config(user_config)?;
         if let Some(problem) = app.midi_profile_problem() {
             eprintln!("cadence: warning: {problem}");
-            startup_warning.get_or_insert(problem);
+            startup_warnings.push(problem);
         }
         app.set_config_persist_on_change(!config_corrupt_on_disk);
     }
@@ -843,7 +845,7 @@ fn run() -> Result<()> {
             if let Err(err) = app.record_recent_project(opened) {
                 let msg = format!("{err:#}");
                 eprintln!("cadence: warning: {msg}");
-                startup_warning.get_or_insert(msg);
+                startup_warnings.push(msg);
             }
         }
     }
@@ -867,7 +869,8 @@ fn run() -> Result<()> {
         }
         session_dir = Some(dir);
     }
-    if let Some(warning) = startup_warning.take() {
+    if !startup_warnings.is_empty() {
+        let warning = startup_warnings.join(" · ");
         if has_custom_status {
             app.set_status(format!("{warning} · {}", app.status()));
         } else {

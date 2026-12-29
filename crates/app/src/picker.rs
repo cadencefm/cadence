@@ -1810,9 +1810,13 @@ impl App {
     }
 
     pub(crate) fn open_midi_profile_picker(&mut self) -> Result<Outcome> {
-        let out = self.rescan_controllers();
+        self.rescan_controllers();
         let profiles = self.controllers().profiles();
-        let ids: Vec<String> = profiles.iter().map(|prof| prof.id.clone()).collect();
+        let ids: Vec<String> = self
+            .controllers()
+            .profiles()
+            .map(|p| p.id.clone())
+            .collect();
         let mut items: Vec<(Id, String, String)> = (0..)
             .zip(profiles)
             .map(|(i, prof)| {
@@ -1843,8 +1847,8 @@ impl App {
         };
         let cursor = current.unwrap_or(0) as usize;
         let problem = self.midi_profile_problem().or_else(|| {
-            let warnings = self.controllers().warnings();
-            warnings.first().map(|warning| warning.text.clone())
+            let mut warnings = self.controllers().warnings();
+            warnings.next().map(str::to_owned)
         });
         self.open_picker(Picker {
             purpose: Purpose::MidiProfile { ids },
@@ -1855,7 +1859,7 @@ impl App {
         if let Some(problem) = problem {
             self.set_status(problem);
         }
-        Ok(out)
+        Ok(Outcome::default())
     }
 
     pub(crate) fn open_slice_to_kit_picker(
