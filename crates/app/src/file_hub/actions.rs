@@ -9,6 +9,14 @@ use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
 use std::collections::HashMap;
 
+/// What saving does with a file that is already there and isn't the one in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OtherFile {
+    Leave,
+    /// The musician has agreed to replace it.
+    Replace,
+}
+
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
     pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
@@ -94,16 +102,29 @@ impl App {
     }
 
     /// Save the active MIDI profile, learned controls included, and go on using it from its file.
-    pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
-        if self.io().exists(path) {
+    pub(crate) fn save_active_midi_profile(&mut self, path: &Path, other: OtherFile) -> Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let there = self.io().exists(path);
+        if there {
             let read = self.io().load_midi_profile(path);
-            read.with_context(|| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                format!("Left {name} as it was, because Cadence cannot read it")
-            })?;
+            read.with_context(|| format!("Left {name} as it was, because Cadence cannot read it"))?;
         }
-        // Changes made to the file by hand since the last look belong in what is saved.
-        self.rescan_controllers();
+        // Changes made to the file by hand since the last look belong in what is saved, a repair
+        // included. Once the file has gone, the copy in use is the only one.
+        let in_use = self.active_midi_profile_file();
+        if in_use.is_none_or(|file| self.io().load_midi_profile(&file).is_ok()) {
+            self.rescan_controllers();
+        }
+        let place = |path: &Path| self.io().canonicalize(path).ok();
+        let in_use = self
+            .active_midi_profile_file()
+            .filter(|file| place(file).is_some_and(|file| place(path) == Some(file)));
+        ensure!(
+            !there || in_use.is_some() || other == OtherFile::Replace,
+            "{name} is another controller. Choose another name, or press F to replace it."
+        );
+        // Typed in another letter case, it is still the same file.
+        let path = in_use.as_deref().unwrap_or(path);
         let mut prof = self.active_midi_profile();
         let id = MidiProfile::id_for_file(path);
         if prof.id != id {
@@ -278,7 +299,8 @@ impl App {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.midi_profile_path = path.display().to_string();
                 }
-                self.save_active_midi_profile(&path)?;
+                // The system's own dialog asks before it hands over a file that is already there.
+                self.save_active_midi_profile(&path, OtherFile::Replace)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveTake { .. } => {
@@ -488,7 +510,7 @@ impl App {
                 }
                 4 => {
                     let path = PathBuf::from(&hub.midi_profile_path);
-                    self.save_active_midi_profile(&path)?;
+                    self.save_active_midi_profile(&path, OtherFile::Leave)?;
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);

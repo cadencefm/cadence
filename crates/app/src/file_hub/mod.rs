@@ -3,7 +3,7 @@
 //! Save & Portable Bundle exporter, `.rbs` & Preset importer, and Master / Per-Channel
 //! Stems WAV exporter — 100% pure data (native OS dialogs stay behind `HostBridge` via
 //! `FileDialogRequest`).
-mod actions;
+pub(crate) mod actions;
 mod browse;
 
 use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome};

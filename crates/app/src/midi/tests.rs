@@ -1,3 +1,4 @@
+use crate::file_hub::{actions::OtherFile, FileDialogRequest};
 use crate::*;
 use cadence_core::material::Project;
 use cadence_core::midi_map::{
@@ -1458,7 +1459,8 @@ fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
     };
     learn(&mut app, 0, 20);
     let path = Path::new("controllers/studio.midi.json");
-    app.save_active_midi_profile(path).unwrap();
+    app.save_active_midi_profile(path, OtherFile::Leave)
+        .unwrap();
     let mut saved = io.load_midi_profile(path).unwrap();
     assert_eq!((&*saved.id, &*saved.name), ("studio", "studio"));
 
@@ -1468,7 +1470,8 @@ fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
 
     // Another control learned on top joins it without taking the first one's place.
     learn(&mut app, 1, 21);
-    app.save_active_midi_profile(path).unwrap();
+    app.save_active_midi_profile(path, OtherFile::Leave)
+        .unwrap();
     let sources = |profile: &MidiProfile| profile.mappings.iter().map(|m| m.source).collect();
     let cc = |cc| MidiSource::Cc {
         channel: Some(0),
@@ -1482,7 +1485,8 @@ fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
     saved.name = "Studio Keys".into();
     io.insert_midi_profile(path, saved);
     app.load_midi_profile_from_path(path).unwrap();
-    app.save_active_midi_profile(path).unwrap();
+    app.save_active_midi_profile(path, OtherFile::Leave)
+        .unwrap();
     assert_eq!(io.load_midi_profile(path).unwrap().name, "Studio Keys");
 }
 
@@ -1540,7 +1544,8 @@ fn a_copy_saved_somewhere_else_is_the_one_in_use() {
     })
     .unwrap();
     let copy = Path::new("/gear/studio.midi.json");
-    app.save_active_midi_profile(copy).unwrap();
+    app.save_active_midi_profile(copy, OtherFile::Leave)
+        .unwrap();
     assert_eq!(app.config().midi_profile_path.as_deref(), Some(copy));
 
     let edited = one_knob(21, FeedbackProtocol::None);
@@ -1559,8 +1564,85 @@ fn saving_leaves_a_file_that_cannot_be_read_as_it_was() {
     let file = Path::new("controllers/studio.midi.json");
     let slip = b"{\"name\":\"Studio\"";
     io.insert_file(file, slip.to_vec());
-    let err = app.save_active_midi_profile(file).unwrap_err();
+    let err = app
+        .save_active_midi_profile(file, OtherFile::Leave)
+        .unwrap_err();
     assert!(format!("{err:#}").contains("studio.midi.json"), "{err:#}");
     assert_eq!(io.read_bounded(file, 1024).unwrap(), slip);
     assert_eq!(app.config().midi_mappings.len(), 1);
+}
+
+#[test]
+fn saving_after_the_file_has_gone_keeps_everything_in_use() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let file = Path::new("controllers/studio.midi.json");
+    for path in [file, Path::new("controllers/other.midi.json")] {
+        io.insert_midi_profile(file, one_knob(20, FeedbackProtocol::ArturiaDaw));
+        app.apply(Action::SetMidiProfile {
+            profile: "studio".into(),
+        })
+        .unwrap();
+        io.remove_file(file).unwrap();
+        app.capture_mut()
+            .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
+        turn(&mut app, 50, 64);
+        app.save_active_midi_profile(path, OtherFile::Leave)
+            .unwrap();
+        let saved = io.load_midi_profile(path).unwrap();
+        assert_eq!(saved.feedback, FeedbackProtocol::ArturiaDaw);
+        assert_eq!(saved.mappings.len(), 2);
+        assert_eq!(app.active_midi_profile(), saved);
+    }
+}
+
+#[test]
+fn a_profile_repaired_after_launch_keeps_its_controls_when_saved() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let file = Path::new("/gear/studio.midi.json");
+    io.insert_file(file, b"{\"name\":".to_vec());
+    app.preferences_mut().profile_path(file);
+    app.reread_custom_midi_profile();
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
+    turn(&mut app, 50, 64);
+
+    io.insert_midi_profile(file, one_knob(20, FeedbackProtocol::ArturiaDaw));
+    app.save_active_midi_profile(file, OtherFile::Leave)
+        .unwrap();
+    let saved = io.load_midi_profile(file).unwrap();
+    assert_eq!(saved.feedback, FeedbackProtocol::ArturiaDaw);
+    assert_eq!(saved.mappings.len(), 2);
+}
+
+#[test]
+fn saving_leaves_another_controller_alone_unless_told_to_replace_it() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let file = Path::new("controllers/studio.midi.json");
+    let studio = one_knob(20, FeedbackProtocol::ArturiaDaw);
+    io.insert_midi_profile(file, studio.clone());
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 0 });
+    turn(&mut app, 40, 64);
+
+    let err = app
+        .save_active_midi_profile(file, OtherFile::Leave)
+        .unwrap_err();
+    assert!(err.to_string().contains("studio.midi.json"), "{err:#}");
+    assert_eq!(io.load_midi_profile(file).unwrap(), studio);
+    assert_eq!(app.config().midi_mappings.len(), 1);
+
+    let request = FileDialogRequest::SaveMidiProfile {
+        default_name: "studio.midi.json".into(),
+    };
+    app.apply_file_dialog_result(request, file.to_owned())
+        .unwrap();
+    let replaced = io.load_midi_profile(file).unwrap();
+    assert_eq!(replaced.feedback, FeedbackProtocol::None);
+    assert_eq!(app.active_midi_profile(), replaced);
 }

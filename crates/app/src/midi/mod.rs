@@ -187,6 +187,16 @@ impl App {
         }
     }
 
+    /// The file that the active profile came from.
+    pub(crate) fn active_midi_profile_file(&self) -> Option<PathBuf> {
+        let custom = self.midi().custom_profile().is_some();
+        let custom = self.config().midi_profile_path.clone().filter(|_| custom);
+        custom.or_else(|| {
+            let id = self.active_midi_profile().id;
+            self.controllers().file(&id).map(Path::to_owned)
+        })
+    }
+
     /// Where the active profile is saved unless the musician chooses another place. Controls
     /// learned on Generic MIDI make a new controller, which leaves Generic as it was.
     pub(crate) fn own_midi_profile_file(&self) -> Option<PathBuf> {
