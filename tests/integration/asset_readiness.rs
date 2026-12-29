@@ -60,30 +60,46 @@ fn check(path: &Path, cwd: &Path) -> std::process::Output {
 }
 
 #[test]
-fn a_musicians_own_presets_and_grooves_win_over_the_shipped_ones() {
-    use cadence_formats::filter_grooves::{discover_filter_grooves, save_filter_grooves_file};
+fn a_musicians_own_presets_win_and_a_render_plays_the_grooves_the_editor_does() {
+    use cadence_formats::filter_grooves::{load_filter_grooves_for, save_filter_grooves_file};
     let folder = tempfile::tempdir().unwrap();
-    let own = folder.path().canonicalize().unwrap();
-    let grooves = own.join("filter_grooves.json");
-    let neutral = cadence_core::filter_patterns::FilterEnvPreset::neutral(1);
-    save_filter_grooves_file(&grooves, &[neutral]).unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let bank = |folder: &str| {
+        let presets = root.join(folder);
+        fs::create_dir_all(&presets).unwrap();
+        let path = presets.join("filter_grooves.json");
+        let neutral = cadence_core::filter_patterns::FilterEnvPreset::neutral(1);
+        save_filter_grooves_file(&path, &[neutral]).unwrap();
+        (presets, path)
+    };
+    let ((own, own_grooves), (_, song_grooves)) = (bank("own"), bank("song/presets"));
     let config = cadence_core::config::UserConfig {
         preset_dirs: vec![own.display().to_string()],
         ..Default::default()
     };
     let shipped = cadence_formats::resources::bundled_root().unwrap();
     let shipped = shipped.join("presets").canonicalize().unwrap();
+    let shipped_grooves = shipped.join("filter_grooves.json");
 
-    // Running from the source folder puts a song that was never saved beside the shipped presets.
-    for song in [
-        PathBuf::from("cadence-project.json"),
-        shipped.with_file_name("untitled.json"),
+    for (song, grooves) in [
+        // Running from the source folder puts a song that was never saved beside the shipped presets.
+        (PathBuf::from("cadence-project.json"), &shipped_grooves),
+        (shipped.with_file_name("untitled.json"), &shipped_grooves),
+        (root.join("song/song.json"), &song_grooves),
+        (root.join("elsewhere.json"), &own_grooves),
     ] {
         let roots = cadence_formats::presets::default_preset_roots(&[], Some(&song), &config);
-        assert_eq!(roots.first(), Some(&own), "{}", song.display());
-        assert_eq!(roots.last(), Some(&shipped), "{}", song.display());
-        let found = discover_filter_grooves(Some(&song), &config);
-        assert_eq!(found.source_path(), Some(grooves.as_path()));
+        let place = |folder| roots.iter().position(|root| root == folder).unwrap();
+        assert!(place(&own) < place(&shipped), "{}", song.display());
+
+        let render = load_filter_grooves_for(&song, &roots);
+        let library = SampleLibrary::from_roots_only(&[], Some(&song));
+        let mut editor = common::app_with_os_io(Project::empty(), song.clone(), library);
+        editor.apply_config(config.clone()).unwrap();
+        for bank in [&render, editor.filter_grooves()] {
+            let found = bank.source_path().unwrap().canonicalize().unwrap();
+            assert_eq!(&found, grooves, "{}", song.display());
+        }
     }
 }
 

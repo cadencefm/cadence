@@ -795,25 +795,17 @@ fn run() -> Result<()> {
         )
     };
     let save_path = app.document().save_path().clone();
-    let custom_presets = (!args.preset_dir.is_empty()).then(|| {
-        let catalog = cadence_formats::presets::discover_presets(
-            &args.preset_dir,
-            Some(&save_path),
-            &user_config,
-        );
-        let grooves =
-            cadence_formats::filter_grooves::load_filter_grooves_from_roots(catalog.roots());
-        (catalog, grooves)
-    });
-    let process_grooves = match &custom_presets {
-        Some((_, grooves)) => grooves.clone(),
-        None => {
-            cadence_formats::filter_grooves::discover_filter_grooves(Some(&save_path), &user_config)
-        }
-    };
-    app.set_filter_grooves(process_grooves);
-    if let Some((catalog, _)) = custom_presets {
-        app.set_preset_catalog(catalog);
+    let preset_roots = cadence_formats::presets::default_preset_roots(
+        &args.preset_dir,
+        Some(&save_path),
+        &user_config,
+    );
+    app.set_filter_grooves(cadence_formats::filter_grooves::load_filter_grooves_for(
+        &save_path,
+        &preset_roots,
+    ));
+    if !args.preset_dir.is_empty() {
+        app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&preset_roots));
     }
     if let Some(status) = import_status {
         app.set_status(status);

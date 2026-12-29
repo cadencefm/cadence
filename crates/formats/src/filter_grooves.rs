@@ -3,7 +3,6 @@
 
 use crate::dto::config::{FilterEnvPresetDto, FilterGrooveFileDto};
 use anyhow::{ensure, Context, Result};
-use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{
     FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
 };
@@ -83,11 +82,10 @@ pub fn load_filter_grooves_from_roots(roots: &[PathBuf]) -> FilterGrooveCatalog 
     FilterGrooveCatalog::empty().with_warnings(warnings)
 }
 
-/// Discover `filter_grooves.json` across default preset roots cleanly.
-pub fn discover_filter_grooves(
-    project_path: Option<&Path>,
-    config: &UserConfig,
-) -> FilterGrooveCatalog {
-    let roots = crate::presets::default_preset_roots(&[], project_path, config);
-    load_filter_grooves_from_roots(&roots)
+/// The bank a song plays with: the one in its own `presets` folder, where the editor saves it,
+/// or else the first in `roots`.
+pub fn load_filter_grooves_for(song: &Path, roots: &[PathBuf]) -> FilterGrooveCatalog {
+    let mut ranked = vec![store::folder_of(song).join("presets")];
+    ranked.extend_from_slice(roots);
+    load_filter_grooves_from_roots(&ranked)
 }
