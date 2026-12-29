@@ -13,11 +13,11 @@ pub(crate) enum ConfirmAction {
     Project(ProjectRequest),
     LoadTake {
         path: PathBuf,
-        generation: u64,
+        performance: u64,
     },
     Delete(PendingRemoval),
     DiscardTake {
-        generation: u64,
+        performance: u64,
     },
     ClearMidiMappings,
     ChangeMidiProfile(ProfileChange),
@@ -221,11 +221,11 @@ impl App {
         let Some(action) = self.overlays_mut().take_confirm() else {
             return Ok(Outcome::default());
         };
-        if let ConfirmAction::LoadTake { generation, .. }
-        | ConfirmAction::DiscardTake { generation } = &action
+        if let ConfirmAction::LoadTake { performance, .. }
+        | ConfirmAction::DiscardTake { performance } = &action
         {
             ensure!(
-                *generation == self.session().takes().generation,
+                *performance == self.session().takes().performance(),
                 "Take changed. Choose the take action again."
             );
         }

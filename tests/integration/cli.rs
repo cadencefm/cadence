@@ -28,7 +28,7 @@ mod iron_circuit;
 fn save(project: &Project, path: &Path) {
     let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(path));
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
-        .save_project(&Destination::unused(path))
+        .save_project(&cadence_app::Approved::unused(path))
         .unwrap();
 }
 
@@ -573,6 +573,36 @@ fn batch_output_waits_for_the_project_choice() {
     write_script(&path, &[tempo, new, json!({"keys":["y"]})]);
     assert_success(&run("--key-script"));
     assert_eq!(load_project(&target).unwrap().title.as_str(), "Next");
+}
+
+#[test]
+fn a_script_that_ends_on_a_question_has_not_done_its_work() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let taken = dir.path().join("taken.json");
+    fs::write(&taken, "somebody else's song").unwrap();
+    let mut steps =
+        vec![json!({"keys":["Ctrl+Shift+s","Down","e","Ctrl+u",{"text":taken},"Enter","Enter"]})];
+    for mode in ["--script", "--key-script"] {
+        write_script(&path, &steps);
+        let run = example_command(dir.path())
+            .arg(mode)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{mode}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains("question unanswered"));
+        assert_eq!(fs::read(&taken).unwrap(), b"somebody else's song");
+    }
+    steps.push(json!({"keys":["y"]}));
+    write_script(&path, &steps);
+    let run = example_command(dir.path())
+        .arg("--key-script")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_success(&run);
+    load_project(&taken).unwrap();
 }
 
 #[test]
@@ -1922,7 +1952,8 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&first));
     let app = common::app_with_os_io(rebuilt.clone(), first, lib);
     let comparison = temp.path().join("resaved.json");
-    app.save_project(&Destination::unused(&comparison)).unwrap();
+    app.save_project(&cadence_app::Approved::unused(&comparison))
+        .unwrap();
     assert_eq!(rebuilt, load_project(&comparison).unwrap());
     assert!(!temp.path().join("samples").exists());
 }

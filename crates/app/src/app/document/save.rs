@@ -81,7 +81,7 @@ impl App {
     }
 
     /// Export a project copy without changing Quick Save or undo.
-    pub fn save_project(&self, to: &Destination) -> Result<()> {
+    pub fn save_project(&self, to: &Approved) -> Result<()> {
         let parent = absolute_parent_with_io(self.io().as_ref(), to.path())?;
         let (saved, _) = self.saved_project(&parent);
         atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), to)
@@ -107,7 +107,7 @@ impl App {
             None
         };
         paths.validate()?;
-        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), to.to())?;
+        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), to)?;
         self.record_save(saved, parent, path.clone(), &paths);
         if let Some(prepared) = takes {
             self.session_mut().finish_take_move(prepared);

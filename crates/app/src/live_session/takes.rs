@@ -4,7 +4,6 @@ use crate::{overrides::GrowingKeeps, Document, HostIo};
 use anyhow::{Context, Result};
 use cadence_core::assets::SampleRelocation;
 use cadence_core::live::{Change, Landed, Performance};
-use cadence_core::store::Destination;
 use cadence_core::take::{Take, TakeJournal};
 use std::path::PathBuf;
 
@@ -102,7 +101,7 @@ impl LiveSession {
     pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
         self.takes.session_dir = Some(dir);
     }
-    pub(crate) fn save_take(&mut self, io: &dyn HostIo, to: &Destination) -> Result<Take> {
+    pub(crate) fn save_take(&mut self, io: &dyn HostIo, to: &crate::Approved) -> Result<Take> {
         self.takes.save(io, to, self.perf.next_step)
     }
 

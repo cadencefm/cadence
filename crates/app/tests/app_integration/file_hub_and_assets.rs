@@ -813,7 +813,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn write_atomic(
             &self,
-            to: &Destination,
+            to: &cadence_app::Approved,
             max_bytes: u64,
             payload: &[u8],
         ) -> anyhow::Result<()> {
@@ -842,7 +842,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_document(
             &self,
-            to: &Destination,
+            to: &cadence_app::Approved,
             project: &Project,
             flags: &cadence_core::mixer::LiveFlags,
         ) -> anyhow::Result<()> {
@@ -853,7 +853,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_preset(
             &self,
-            to: &Destination,
+            to: &cadence_app::Approved,
             preset: &cadence_core::presets::RackPreset,
         ) -> anyhow::Result<()> {
             self.0.save_preset(to, preset)
@@ -888,10 +888,10 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_filter_grooves_file(
             &self,
-            path: &Path,
+            bank: &cadence_app::Approved,
             grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
         ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
-            self.0.save_filter_grooves_file(path, grooves)
+            self.0.save_filter_grooves_file(bank, grooves)
         }
         fn discover_midi_profiles(&self) -> cadence_core::midi_map::MidiProfileCatalog {
             self.0.discover_midi_profiles()
@@ -904,7 +904,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_midi_profile(
             &self,
-            to: &Destination,
+            to: &cadence_app::Approved,
             profile: &cadence_core::midi_map::MidiProfile,
         ) -> anyhow::Result<()> {
             self.0.save_midi_profile(to, profile)
@@ -916,7 +916,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             asset_base: &Path,
             library: &cadence_core::sampler::SampleLibrary,
             resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
-            folder: &Destination,
+            folder: &cadence_app::Approved,
         ) -> anyhow::Result<cadence_core::store::BundleReport> {
             self.0
                 .save_portable_bundle(project, flags, asset_base, library, resolved, folder)
@@ -939,7 +939,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_take(
             &self,
-            to: &Destination,
+            to: &cadence_app::Approved,
             take: &cadence_core::take::Take,
         ) -> anyhow::Result<()> {
             self.0.save_take(to, take)

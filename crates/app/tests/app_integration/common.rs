@@ -13,7 +13,6 @@ use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{write_wav_with_metadata, SampleData, SampleLibrary, SampleMetadata};
-use cadence_core::store::Destination;
 use cadence_core::store::{self, BundleReport};
 use cadence_core::take::{Take, TakeJournalSink};
 use std::collections::HashMap;
@@ -70,7 +69,12 @@ impl HostIo for TestOsHostIo {
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         store::read_bounded(path, max_bytes)
     }
-    fn write_atomic(&self, to: &Destination, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    fn write_atomic(
+        &self,
+        to: &cadence_app::Approved,
+        max_bytes: u64,
+        payload: &[u8],
+    ) -> Result<()> {
         to.write(max_bytes, payload)
     }
     fn create_dir_all(&self, path: &Path) -> Result<()> {
@@ -93,13 +97,18 @@ impl HostIo for TestOsHostIo {
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         cadence_formats::project::load_document(path)
     }
-    fn save_document(&self, to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()> {
+    fn save_document(
+        &self,
+        to: &cadence_app::Approved,
+        project: &Project,
+        flags: &LiveFlags,
+    ) -> Result<()> {
         cadence_formats::project::save_document(to, project, flags)
     }
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         cadence_formats::presets::load_preset(path)
     }
-    fn save_preset(&self, to: &Destination, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, to: &cadence_app::Approved, preset: &RackPreset) -> Result<()> {
         cadence_formats::presets::save_preset(to, preset)
     }
     fn discover_presets(
@@ -126,10 +135,10 @@ impl HostIo for TestOsHostIo {
     }
     fn save_filter_grooves_file(
         &self,
-        path: &Path,
+        bank: &cadence_app::Approved,
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
-        cadence_formats::filter_grooves::save_filter_grooves_file(path, grooves)
+        cadence_formats::filter_grooves::save_filter_grooves_file(bank.path(), grooves)
     }
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         let shipped = repo_root().join("controllers");
@@ -139,7 +148,7 @@ impl HostIo for TestOsHostIo {
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         cadence_formats::midi_profile::load_midi_profile(path)
     }
-    fn save_midi_profile(&self, to: &Destination, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(&self, to: &cadence_app::Approved, profile: &MidiProfile) -> Result<()> {
         cadence_formats::midi_profile::save_midi_profile(to, profile)
     }
     fn save_portable_bundle(
@@ -149,7 +158,7 @@ impl HostIo for TestOsHostIo {
         asset_base: &Path,
         library: &SampleLibrary,
         resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        folder: &Destination,
+        folder: &cadence_app::Approved,
     ) -> Result<BundleReport> {
         cadence_formats::bundle::save_portable_bundle(
             project, flags, asset_base, library, resolved, folder,
@@ -168,7 +177,7 @@ impl HostIo for TestOsHostIo {
             cadence_formats::take::load_take(path)
         }
     }
-    fn save_take(&self, to: &Destination, take: &Take) -> Result<()> {
+    fn save_take(&self, to: &cadence_app::Approved, take: &Take) -> Result<()> {
         cadence_formats::take::save_take(to, take)
     }
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {

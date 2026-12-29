@@ -493,7 +493,8 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
-    app.save_project(&Destination::unused(&proj_path)).unwrap();
+    app.save_project(&cadence_app::Approved::unused(&proj_path))
+        .unwrap();
     let saved = String::from_utf8(read_bounded(&proj_path, MAX_PROJECT_BYTES).unwrap()).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());

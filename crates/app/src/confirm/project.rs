@@ -112,7 +112,8 @@ impl App {
         let elsewhere = [self.io().current_dir().ok(), self.io().home_dir()];
         let mut folders = std::iter::once(beside.clone()).chain(elsewhere.into_iter().flatten());
         folders
-            .find(|dir| !shipped(dir))
+            // Opened from the Dock, the current folder is the top of the disk.
+            .find(|dir| dir.parent().is_some() && !shipped(dir))
             .unwrap_or_else(|| beside.clone())
     }
 

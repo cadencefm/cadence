@@ -1,7 +1,6 @@
 //! End-to-end tests for universal `/` search semantics across overlays,
 //! Help overlay formatting/scroll/search behavior, and live hints accuracy.
 use crate::common::{self, demo_app, hermetic_app_with_roots, snap_view};
-use cadence_core::store::Destination;
 
 use cadence_app::view::{HelpEntry, OverlayView};
 use cadence_app::workflow::SoundChoice;
@@ -36,13 +35,17 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     p_alpha.title = cadence_core::domain::SongName::parse("Alpha Project").unwrap();
     let app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
-        .save_project(&Destination::unused(dir.path().join("alpha-song.json")))
+        .save_project(&cadence_app::Approved::unused(
+            dir.path().join("alpha-song.json"),
+        ))
         .unwrap();
     let mut p_beta = Project::demo();
     p_beta.title = cadence_core::domain::SongName::parse("Beta Project").unwrap();
     let app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
-        .save_project(&Destination::unused(dir.path().join("beta-song.json")))
+        .save_project(&cadence_app::Approved::unused(
+            dir.path().join("beta-song.json"),
+        ))
         .unwrap();
 
     let mut app = hermetic_app_with_roots(

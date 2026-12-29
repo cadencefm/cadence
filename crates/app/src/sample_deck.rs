@@ -1394,7 +1394,7 @@ impl App {
         let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
         let updated =
             update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
-        let own = Destination::replacing(&resolved);
+        let own = Approved::sample_in_use(&sample);
         self.io()
             .write_atomic(&own, MAX_SAMPLE_FILE_BYTES, &updated)
             .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
@@ -1606,7 +1606,7 @@ impl App {
             .unwrap_or(&sample.name);
         let (rel_path, abs_path) =
             self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
-        let new = Destination::unused(&abs_path);
+        let new = Approved::unused(&abs_path);
         self.io()
             .write_atomic(&new, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
