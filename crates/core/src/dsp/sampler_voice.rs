@@ -87,8 +87,19 @@ fn resolve_loop_bounds(
     (l_start, l_end)
 }
 
-/// Zero-allocation sample playback cursor supporting One-Shot (`Off`) with
-/// click-free 1.5 ms end-of-region tail fade, crossfaded `Forward` looping, and
+/// Gain that brings the last 1.5 ms of a one-shot down to silence, so a cut through a loud sound
+/// doesn't click. A hit shorter than 3 ms fades over its second half, which leaves its attack whole.
+#[inline]
+fn end_fade(pos: f64, start: usize, end: usize, step_ratio: f64, sample_rate: f64) -> f64 {
+    const FADE_SECONDS: f64 = 0.0015;
+    let end = end as f64;
+    let half = (end - start as f64) * 0.5 / step_ratio;
+    let remaining = (end - pos) / step_ratio;
+    (remaining / half.min(FADE_SECONDS * sample_rate)).clamp(0.0, 1.0)
+}
+
+/// Zero-allocation sample playback cursor supporting One-Shot (`Off`) with a short
+/// click-free fade at the end of the region, crossfaded `Forward` looping, and
 /// crossfaded `PingPong` looping.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerCursor {
@@ -173,9 +184,7 @@ impl SamplerCursor {
                     return [0.0, 0.0];
                 }
                 let raw = sample_hermite_stereo_f64(sample, self.pos, start, end);
-                let remain_out = (end as f64 - self.pos).max(0.0) / step_ratio.max(1e-6);
-                let fade_out = (0.0015 * sr).max(8.0);
-                let tail = (remain_out / fade_out).clamp(0.0, 1.0);
+                let tail = end_fade(self.pos, start, end, step_ratio.max(1e-6), sr);
                 self.pos += step_ratio;
                 [raw[0] * tail, raw[1] * tail]
             }
@@ -327,6 +336,55 @@ mod tests {
             "expected faded tail, got {last}"
         );
         assert_eq!(cursor.step(&sample, region, 1.0, sr), [0.0, 0.0]);
+    }
+
+    /// Play a one-shot of `sample[start..end]` to its end.
+    fn play(sample: &SampleData, start: usize, end: usize, step_ratio: f64) -> Vec<f64> {
+        let region = SamplerRegion {
+            sample_start: start,
+            sample_end: end,
+            ..SamplerRegion::default()
+        };
+        let mut cursor = SamplerCursor::new(start, true);
+        let next = || {
+            let y = cursor.step(sample, region, step_ratio, 48_000.0)[0];
+            cursor.is_playing().then_some(y)
+        };
+        std::iter::from_fn(next).collect()
+    }
+
+    #[test]
+    fn a_hit_keeps_its_attack_however_short_it_is_cropped() {
+        let mut hit = vec![0.0; 480];
+        hit[100] = 0.5;
+        let sample = make_sample(hit, None, 48_000);
+        for frames in [1, 2, 16, 72, 144, 300] {
+            let heard = play(&sample, 100, 100 + frames, 1.0);
+            assert_eq!(heard.len(), frames);
+            assert_eq!(heard[0], 0.5, "cropped to {frames} frames");
+        }
+    }
+
+    #[test]
+    fn a_cut_through_a_loud_sound_fades_only_at_its_end_and_without_a_jump() {
+        let sample = make_sample(vec![0.8; 4_800], None, 48_000);
+        let cuts = [
+            (4_800, 1.0),
+            (4_800, 4.0),
+            (4_800, 0.5),
+            (96, 1.0),
+            (96, 4.0),
+        ];
+        for (frames, step_ratio) in cuts {
+            let heard = play(&sample, 0, frames, step_ratio);
+            let out = frames as f64 / step_ratio;
+            let gentlest = 0.8 / (out * 0.5).min(72.0);
+            let jumps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+            assert!(jumps.fold(0.0, f64::max) <= gentlest * 1.001);
+            assert!(*heard.last().unwrap() <= gentlest * 1.001);
+            let whole = heard.len() - (out * 0.5).min(72.0) as usize;
+            assert!(heard[..whole].iter().all(|y| (y - 0.8).abs() < 1e-6));
+        }
     }
 
     #[test]
