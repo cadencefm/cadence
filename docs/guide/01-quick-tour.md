@@ -150,7 +150,7 @@ Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset.
 
 ## Project compatibility
 
-Cadence v0.3.4 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
+Cadence v0.3.5 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
 
 Before changing builds, back up the original files, recordings and referenced samples together. Keep the executable or exact source revision that wrote them. Use that build to [render a mix or stems](08-cli-scripting-and-live-ctl.md#render-audio) or [render a take](07-performing-and-takes.md#capture-a-take). Changing the version number in a file does not update its contents.
 
