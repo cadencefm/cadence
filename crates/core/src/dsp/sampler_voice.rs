@@ -366,15 +366,24 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_through_a_loud_sound_reaches_silence_without_a_jump() {
+    fn a_cut_through_a_loud_sound_fades_only_at_its_end_and_without_a_jump() {
         let sample = make_sample(vec![0.8; 4_800], None, 48_000);
-        for (frames, step_ratio) in [(4_800, 1.0), (4_800, 4.0), (4_800, 0.5), (96, 1.0)] {
+        let cuts = [
+            (4_800, 1.0),
+            (4_800, 4.0),
+            (4_800, 0.5),
+            (96, 1.0),
+            (96, 4.0),
+        ];
+        for (frames, step_ratio) in cuts {
             let heard = play(&sample, 0, frames, step_ratio);
             let out = frames as f64 / step_ratio;
             let gentlest = 0.8 / (out * 0.5).min(72.0);
             let jumps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
             assert!(jumps.fold(0.0, f64::max) <= gentlest * 1.001);
             assert!(*heard.last().unwrap() <= gentlest * 1.001);
+            let whole = heard.len() - (out * 0.5).min(72.0) as usize;
+            assert!(heard[..whole].iter().all(|y| (y - 0.8).abs() < 1e-6));
         }
     }
 
