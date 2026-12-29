@@ -290,7 +290,7 @@ impl GuiOutcomeHooks {
     fn handle_midi_impl(&mut self, app: &mut App, outcome: &Outcome) -> Vec<RackNoteOff> {
         let mut request = MidiConnectRequest::default();
         if outcome.midi_rescan {
-            match MidiInventory::probe(&mut MidiPortScanner::default(), &self.midi_watch()) {
+            match MidiInventory::probe(&mut MidiPortScanner::open(), &self.midi_watch()) {
                 Err(err) => app.set_status(format!("MIDI rescan failed: {err:#}")),
                 Ok(ports) => {
                     let midi = format!(
@@ -737,6 +737,8 @@ pub fn run_gui(
     ctl: Option<CtlServer>,
 ) -> Result<()> {
     #[cfg(feature = "midi")]
+    let mut midi_scanner = MidiPortScanner::open();
+    #[cfg(feature = "midi")]
     let (midi_in_conn, midi_out_conn) = {
         let ins = cadence_engine::midi::list_ports().unwrap_or_default();
         let outs = cadence_engine::midi::list_output_ports().unwrap_or_default();
@@ -821,7 +823,6 @@ pub fn run_gui(
         recorder: HostRecorder::default(),
     };
     #[cfg(feature = "midi")]
-    let mut midi_scanner = MidiPortScanner::default();
     let mut bridge = EngineBridge {
         engine,
         hooks,

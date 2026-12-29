@@ -342,7 +342,7 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 
 #[cfg(feature = "midi")]
 mod device {
-    use super::absence::Absence;
+    use super::absence::{self, Absence};
     use super::ring;
     use super::{encode_feedback, MidiMessage, ReceivedMidi};
     use anyhow::{anyhow, ensure, Context, Result};
@@ -478,13 +478,22 @@ mod device {
 
     /// Lists the ports as often as it is asked. macOS holds on to a little memory each time MIDI
     /// is opened, for as long as the editor runs, so keep one of these for repeated scans.
-    #[derive(Default)]
     pub struct MidiPortScanner {
         input: Option<midir::MidiInput>,
         output: Option<midir::MidiOutput>,
     }
 
     impl MidiPortScanner {
+        /// Starts listening for devices that come and go. Open the first one on the thread that
+        /// runs the window, because the system reports there. It can then work on any thread.
+        pub fn open() -> Self {
+            absence::listen();
+            Self {
+                input: None,
+                output: None,
+            }
+        }
+
         pub fn inputs(&mut self, watch: &MidiPortWatch) -> Result<MidiPortScan> {
             let device = match &mut self.input {
                 Some(device) => device,
@@ -588,12 +597,12 @@ mod device {
     }
 
     pub fn list_ports() -> Result<Vec<String>> {
-        let scan = MidiPortScanner::default().inputs(&MidiPortWatch::default());
+        let scan = MidiPortScanner::open().inputs(&MidiPortWatch::default());
         Ok(scan?.names)
     }
 
     pub fn list_output_ports() -> Result<Vec<String>> {
-        let scan = MidiPortScanner::default().outputs(&MidiPortWatch::default());
+        let scan = MidiPortScanner::open().outputs(&MidiPortWatch::default());
         Ok(scan?.names)
     }
 
@@ -964,14 +973,15 @@ mod device {
             fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
                 let _turn = take_turns();
                 let name = unique("usb");
-                let mut scanner = MidiPortScanner::default();
+                let mut scanner = MidiPortScanner::open();
                 let first = scanner.inputs(&MidiPortWatch::default()).unwrap();
                 assert!(!first.names.contains(&name));
                 let client = coremidi::Client::new(&name).unwrap();
                 let device = client.virtual_source(&name).unwrap();
-                let input = connect_exact(&name).unwrap();
                 let offline = coremidi::Properties::offline();
                 for unplugged in [false, true, false] {
+                    device.set_property(&offline, false).unwrap();
+                    let input = connect_exact(&name).unwrap();
                     device.set_property(&offline, unplugged).unwrap();
                     assert_eq!(input.is_connected(), !unplugged);
                     let watch = MidiPortWatch::new(Some(&input), None);

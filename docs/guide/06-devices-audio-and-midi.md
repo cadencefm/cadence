@@ -135,7 +135,7 @@ Open it in a text editor to change a note or a velocity. If the good part starts
 
 The file keeps played time. It does not know the song’s tempo or bar lines.
 
-Other devices can come and go while you record. If the controller itself is unplugged, the recording ends within a few seconds, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
+Other devices can come and go while you record. If the controller itself is unplugged and stays that way, the recording ends within a few seconds, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
 
 ## Set studio defaults
 

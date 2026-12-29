@@ -1,5 +1,5 @@
-//! The system tells a program about its devices on the thread that opens MIDI first, and only while
-//! that thread runs an event loop. This has a program to itself so that the test is that thread.
+//! The system reports devices to one thread of a program, and only while it runs an event loop. This
+//! has a program to itself so that the test is that thread.
 #![cfg(all(target_os = "macos", feature = "midi"))]
 
 use cadence_engine::midi::{connect_exact, connect_output_exact, MidiPortScanner, MidiPortWatch};
@@ -18,11 +18,11 @@ const SETTLE: Duration = Duration::from_millis(600);
 fn a_controller_unplugged_and_straight_back_has_lost_its_connections() {
     let unique = |name| format!("cadence-test {name} {}", std::process::id());
     let (keys, pads) = (unique("keys"), unique("pads"));
+    let mut scanner = MidiPortScanner::open();
     let client = Client::new(&keys).unwrap();
     let source = client.virtual_source(&keys).unwrap();
     let destination = client.virtual_destination(&keys, |_| {}).unwrap();
     let unrelated = client.virtual_source(&pads).unwrap();
-    let mut scanner = MidiPortScanner::default();
     let (input, output) = (
         connect_exact(&keys).unwrap(),
         connect_output_exact(&keys).unwrap(),
