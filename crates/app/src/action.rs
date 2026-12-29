@@ -868,7 +868,7 @@ pub enum Action {
     CancelAudioRecord,
     /// Cycle software input monitoring (`Off` -> `Auto (Armed)` -> `On`).
     CycleInputMonitor,
-    /// Switch to the MIDI controller profile whose file has this ID.
+    /// Switch to the MIDI controller profile in the file of this name, without `.midi.json`.
     SetMidiProfile {
         profile: String,
     },

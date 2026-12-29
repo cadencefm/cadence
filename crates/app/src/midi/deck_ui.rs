@@ -68,7 +68,7 @@ impl App {
         Outcome::default()
     }
 
-    /// Find a controller profile by the ID in its file.
+    /// Find a controller profile by the name of its file.
     fn listed_midi_profile(&self, id: &str) -> Result<MidiProfile> {
         let controllers = self.controllers();
         controllers.find(id).cloned().with_context(|| {

@@ -7,8 +7,9 @@ use cadence_core::runtime::MidiMessage;
 
 /// The demo with the shipped MiniLab 3 profile among its controllers.
 fn app_with_minilab() -> App {
-    let file = include_bytes!("../../../../controllers/minilab3-daw.midi.json");
-    let profile = cadence_formats::midi_profile::parse_midi_profile_json(file).unwrap();
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../controllers/minilab3_daw.midi.json");
+    let profile = cadence_formats::midi_profile::load_midi_profile(&path).unwrap();
     let io = MemoryHostIo::default();
     io.set_controllers(MidiProfileCatalog::new([profile], Vec::new()));
     App::new_with_host_io(Project::demo(), "test.json".into(), Arc::new(io)).unwrap()
@@ -1335,4 +1336,21 @@ fn a_controller_added_while_running_is_offered_and_a_missing_one_falls_back_to_g
     })
     .unwrap();
     assert_eq!(app.active_midi_profile(), MidiProfile::default());
+}
+
+#[test]
+fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    let path = Path::new("controllers/studio.midi.json");
+    app.save_active_midi_profile(path).unwrap();
+    let mut saved = io.load_midi_profile(path).unwrap();
+    assert_eq!((&*saved.id, &*saved.name), ("studio", "studio"));
+
+    // Saving to the same file again keeps the name the musician gave it.
+    saved.name = "Studio Keys".into();
+    io.insert_midi_profile(path, saved);
+    app.load_midi_profile_from_path(path).unwrap();
+    app.save_active_midi_profile(path).unwrap();
+    assert_eq!(io.load_midi_profile(path).unwrap().name, "Studio Keys");
 }

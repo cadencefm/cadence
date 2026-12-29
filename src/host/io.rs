@@ -276,7 +276,7 @@ impl HostIo for FormatsHostIo {
         let bytes = self
             .read_bounded(path, MAX_MIDI_PROFILE_BYTES)
             .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        cadence_formats::midi_profile::parse_midi_profile_json(&bytes)
+        cadence_formats::midi_profile::parse_midi_profile_json(path, &bytes)
     }
 
     fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {

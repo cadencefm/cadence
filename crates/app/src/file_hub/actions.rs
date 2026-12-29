@@ -5,6 +5,7 @@ use super::{
     FileHubTab,
 };
 use crate::*;
+use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
 use std::collections::HashMap;
 
@@ -95,6 +96,12 @@ impl App {
     /// Save the active MIDI profile (including user-learned bindings) to `path` and persist its path in `UserConfig`.
     pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
         let mut prof = self.active_midi_profile();
+        let id = MidiProfile::id_for_file(path);
+        if prof.id != id {
+            // A file of its own makes this a profile of its own, listed beside the original.
+            prof.name.clone_from(&id);
+            prof.id = id;
+        }
         prof.mappings = self
             .effective_midi_mappings()
             .into_iter()

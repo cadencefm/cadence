@@ -300,7 +300,6 @@ impl From<FeedbackProtocolDto> for FeedbackProtocol {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiProfileDto {
-    pub id: String,
     pub name: String,
     #[serde(default)]
     pub feedback: FeedbackProtocolDto,
@@ -315,7 +314,6 @@ pub struct MidiProfileDto {
 impl From<&MidiProfile> for MidiProfileDto {
     fn from(p: &MidiProfile) -> Self {
         Self {
-            id: p.id.clone(),
             name: p.name.clone(),
             feedback: p.feedback.into(),
             pad_channel: p.pad_channel,
@@ -325,20 +323,21 @@ impl From<&MidiProfile> for MidiProfileDto {
     }
 }
 
-impl From<MidiProfileDto> for MidiProfile {
-    fn from(mut dto: MidiProfileDto) -> Self {
-        let taken: HashSet<u64> = dto.mappings.iter().map(|m| m.id).collect();
-        let unnumbered = dto.mappings.iter_mut().filter(|m| m.id == 0);
+impl MidiProfileDto {
+    /// The file's name supplies the profile's `id`.
+    pub fn into_profile(mut self, id: String) -> MidiProfile {
+        let taken: HashSet<u64> = self.mappings.iter().map(|m| m.id).collect();
+        let unnumbered = self.mappings.iter_mut().filter(|m| m.id == 0);
         for (mapping, id) in unnumbered.zip((1..).filter(|id| !taken.contains(id))) {
             mapping.id = id;
         }
-        Self {
-            id: dto.id,
-            name: dto.name,
-            feedback: dto.feedback.into(),
-            pad_channel: dto.pad_channel,
-            pad_notes: dto.pad_notes,
-            mappings: dto.mappings.into_iter().map(Into::into).collect(),
+        MidiProfile {
+            id,
+            name: self.name,
+            feedback: self.feedback.into(),
+            pad_channel: self.pad_channel,
+            pad_notes: self.pad_notes,
+            mappings: self.mappings.into_iter().map(Into::into).collect(),
         }
     }
 }

@@ -308,9 +308,8 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     assert!(shipped.profiles().len() > 1);
     for prof in shipped.profiles() {
         let bytes = write_midi_profile_json(prof).unwrap();
-        let parsed = parse_midi_profile_json(&bytes).unwrap();
-        assert_eq!(*prof, parsed);
         let p = dir.path().join(format!("{}.midi.json", prof.id));
+        assert_eq!(parse_midi_profile_json(&p, &bytes).unwrap(), *prof);
         save_midi_profile(&p, prof).unwrap();
         assert_eq!(load_midi_profile(&p).unwrap(), *prof);
     }

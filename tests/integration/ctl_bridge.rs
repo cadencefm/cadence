@@ -186,7 +186,8 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
-    let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
+    let parsed_midi =
+        cadence_formats::midi_profile::parse_midi_profile_json(midi_path, &midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
         .unwrap();

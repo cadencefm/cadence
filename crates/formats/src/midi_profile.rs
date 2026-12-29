@@ -20,10 +20,10 @@ pub fn write_midi_profile_json(profile: &MidiProfile) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Parse and validate a [`MidiProfile`] from JSON bytes.
-pub fn parse_midi_profile_json(bytes: &[u8]) -> Result<MidiProfile> {
+/// Parse and validate the [`MidiProfile`] that the file at `path` holds in `bytes`.
+pub fn parse_midi_profile_json(path: &Path, bytes: &[u8]) -> Result<MidiProfile> {
     let dto: MidiProfileDto = serde_json::from_slice(bytes).context("Parsing MIDI profile JSON")?;
-    let profile = MidiProfile::from(dto);
+    let profile = dto.into_profile(MidiProfile::id_for_file(path));
     profile.validate()?;
     Ok(profile)
 }
@@ -41,7 +41,7 @@ pub fn save_midi_profile(path: &Path, profile: &MidiProfile) -> Result<()> {
 pub fn load_midi_profile(path: &Path) -> Result<MidiProfile> {
     let bytes = read_bounded(path, MAX_MIDI_PROFILE_BYTES)
         .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-    parse_midi_profile_json(&bytes)
+    parse_midi_profile_json(path, &bytes)
 }
 
 /// Read the profiles in the musician's `controllers` folder, beside their configuration, and
@@ -59,8 +59,8 @@ pub fn discover_midi_profiles() -> MidiProfileCatalog {
     discover_midi_profiles_in(&folders)
 }
 
-/// Read every `.midi.json` file under `folders`. Where two folders hold a profile with the same
-/// ID, the earlier folder's is used. A missing folder holds none.
+/// Read every `.midi.json` file under `folders`. Where two folders hold a file with the same
+/// name, the earlier folder's is used. A missing folder holds none.
 pub fn discover_midi_profiles_in(folders: &[PathBuf]) -> MidiProfileCatalog {
     let mut found = Vec::new();
     let mut warnings = Vec::new();
@@ -76,9 +76,9 @@ pub fn discover_midi_profiles_in(folders: &[PathBuf]) -> MidiProfileCatalog {
                 Err(err) => warnings.push(format!("Skipped controller {name}: {err:#}")),
                 Ok(profile) => match here.get(&profile.id) {
                     Some(first) => warnings.push(format!(
-                        "Skipped controller {name}: {} already has the id '{}'",
-                        first.file_name().unwrap_or_default().to_string_lossy(),
-                        profile.id
+                        "Skipped controller {}: {} has the same name",
+                        path.display(),
+                        first.display()
                     )),
                     None => {
                         here.insert(profile.id.clone(), path.clone());

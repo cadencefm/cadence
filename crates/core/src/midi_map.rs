@@ -4,6 +4,7 @@
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
 use std::collections::HashSet;
+use std::path::Path;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
@@ -437,6 +438,13 @@ impl Default for MidiProfile {
 
 impl MidiProfile {
     pub const GENERIC_ID: &'static str = "generic";
+
+    /// A profile is known by its file: `studio.midi.json` holds the profile `studio`.
+    pub fn id_for_file(path: &Path) -> String {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name.strip_suffix(".json").unwrap_or(&name);
+        stem.strip_suffix(".midi").unwrap_or(stem).into()
+    }
 
     pub fn validate(&self) -> Result<()> {
         crate::params::validate_entity_name(&self.id, 64, "MIDI profile id")?;
