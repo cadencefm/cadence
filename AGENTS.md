@@ -69,7 +69,7 @@ Use the [follow-up workflow](CONTRIBUTING.md#follow-ups) when starting work and 
 
 ## 4. Verification Gates (Before Completing Work)
 
-Before landing code, have someone who did not write it read the whole diff against the hard invariants and smell radar. The reviewer independently picks a plausible next caller and tries the most tempting mistake. Show where Rust rejects it or which behavior exposes it. Resolve findings before landing. For performance claims, measure the same operation on the same project and build profile before and after.
+Before landing code, have someone who did not write it read the whole diff against the hard invariants and smell radar. The reviewer independently picks a plausible next caller and tries the most tempting mistake. Show where Rust rejects it or which behavior exposes it. The reviewer also asks: **what was changed only to satisfy a check?** If a name, wording or structure changed to get past a test or lint that was wrong, undo it and fix or remove the check in the same change. Resolve findings before landing. For performance claims, measure the same operation on the same project and build profile before and after.
 
 Run all applicable gates after your final edit and report exact results:
 1. `cargo fmt --all -- --check`
