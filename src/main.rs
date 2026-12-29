@@ -815,10 +815,8 @@ fn run() -> Result<()> {
     if let Some((catalog, _)) = custom_presets {
         app.set_preset_catalog(catalog);
     }
-    let mut has_custom_status = false;
     if let Some(status) = import_status {
         app.set_status(status);
-        has_custom_status = true;
     }
     let mut stream_request = user_config.audio_stream_request();
     if let Some(dev) = &args.audio_device {
@@ -863,19 +861,12 @@ fn run() -> Result<()> {
             recovery = host::RecoverySync::new(lock)?;
             if let Some(notice) = recovery.notice() {
                 app.set_status(notice);
-                has_custom_status = true;
             }
         }
         session_dir = Some(dir);
     }
     if !startup_warnings.is_empty() {
-        let warning = startup_warnings.join(" · ");
-        if has_custom_status {
-            app.set_status(format!("{warning} · {}", app.status()));
-        } else {
-            app.set_status(warning);
-            has_custom_status = true;
-        }
+        app.prepend_status_warning(startup_warnings.join(" · "));
     }
     if let Some(path) = &args.script {
         let bytes = cadence_core::store::read_bounded(path, MAX_SCRIPT_BYTES)
@@ -1027,11 +1018,7 @@ fn run() -> Result<()> {
         return result;
     }
     if let Some(warning) = warning {
-        if has_custom_status {
-            app.set_status(format!("{warning} · {}", app.status()));
-        } else {
-            app.set_status(warning);
-        }
+        app.prepend_status_warning(warning);
     }
     #[cfg(feature = "gui")]
     {

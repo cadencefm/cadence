@@ -83,9 +83,13 @@ fn stdio(directory: &Path, input: Vec<u8>) -> Output {
 }
 
 fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
-    let mut child = cadence(directory)
-        .args(["--stdio", "--silent"])
-        .args(args)
+    let mut command = cadence(directory);
+    command.args(["--stdio", "--silent"]).args(args);
+    feed(&mut command, input)
+}
+
+fn feed(command: &mut Command, input: Vec<u8>) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -303,6 +307,22 @@ fn recovered_status_tells_what_each_way_of_keeping_the_work_does() {
         "Undo reverts",
     ] {
         assert!(status(&state).contains(promise), "{}", status(&state));
+    }
+
+    // Something else that went wrong at launch comes first, but doesn't take its place.
+    let settings = work.dir.path().join("settings.json");
+    fs::write(&settings, r#"{"midi_profile":"studio_keys"}"#).unwrap();
+    let mut command = cadence(work.dir.path());
+    command
+        .env("CADENCE_CONFIG_PATH", settings)
+        .args(["--stdio", "--silent", "--recover"])
+        .args(["--project", "song.json", "--session-dir", "session"]);
+    let ask = format!("{}\n", json!({"action":{"op":"get_state"}}));
+    let output = feed(&mut command, ask.into_bytes());
+    assert_success(&output);
+    let state = responses(&output).pop().unwrap();
+    for said in ["studio_keys", "Save replaces the saved song"] {
+        assert!(status(&state).contains(said), "{}", status(&state));
     }
 
     let beside = work.dir.path().join("recovered.json");
