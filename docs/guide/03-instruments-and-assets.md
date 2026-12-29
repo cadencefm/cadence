@@ -126,7 +126,7 @@ Use `5` to open the **Sample** lens. Its overview locates the visible part of a 
 
 ### Editing a file
 
-Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. Undo restores the original file reference, crop, loop and cues. If you need only part of a recording, set the crop first and choose **Trim Sample Crop to New WAV** before processing the shorter file.
+Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. Undo restores the original file reference, crop, loop and cues. The new file is 16-bit. If a float recording peaks above full scale, use **Normalize** first, because the other edits clip those peaks. If you need only part of a recording, set the crop first and choose **Trim Sample Crop to New WAV** before processing the shorter file.
 
 **Write Sample RIFF Cue/Loop Metadata** updates the source WAV in place. The audio frames stay intact. This writes root, loop and cue information to disk, outside the project’s undo history. Work on a copy if you need the original metadata.
 

@@ -97,8 +97,8 @@ Use **Toggle Output Monitor Scope** to inspect the stereo output. The monitor ha
 
 Open **File Hub** → **Export Audio**. Use the up and down arrows to select a row. Press `E` to edit options, then use the left and right arrows to change values. Check the time range, sample rate and destination before choosing the render action. If a mix or stems from an earlier export are there already, you can [keep both](01-quick-tour.md#save-and-share).
 
-- **Master Stereo WAV** writes a single stereo file. Choose the full song, the current loop region or a custom number of bars from the start.
-- **Master + Voice Rack Stems** writes `00-Master.wav` and individual Voice Rack renders into a directory. Muting a rack or a bus above it excludes that rack’s stem. Lanes sharing a Voice Rack share its stem. Shared compressors and other effects can respond differently to an isolated part, so summing the stems can sound different from the Master file.
+- **Master Stereo WAV** writes a single 16-bit stereo file. Peaks above `0 dB` clip in the file, so check the Master level first. Choose the full song, the current loop region or a custom number of bars from the start.
+- **Master + Voice Rack Stems** writes `00-Master.wav` and individual Voice Rack renders into a directory, also at 16 bits. Muting a rack or a bus above it excludes that rack’s stem. Lanes sharing a Voice Rack share its stem. Shared compressors and other effects can respond differently to an isolated part, so summing the stems can sound different from the Master file.
 - **Active Take** replays the recorded performance into a separate stereo WAV with two extra bars for effect tails. Changing back to an arrangement range restores the previous export mode and destination. To keep the performance editable, also [save the take](07-performing-and-takes.md#capture-a-take).
 
 [Next · Modulation and live values](05-macros-and-modulation.md)

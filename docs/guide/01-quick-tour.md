@@ -50,7 +50,7 @@ For an exact-length part, a particular existing rack or a custom start and phase
 
 ## Save and share
 
-`Cmd/Ctrl+S` saves the active document. `Cmd/Ctrl+Shift+S` opens Save As. Use **File Hub** with `Cmd/Ctrl+F` or `Cmd/Ctrl+O`. Outside text entry, `1` through `5` select **Quick Open**, **Browse**, **Save & Bundle**, **Import** and **Export Audio**. Use a portable bundle when the song depends on external samples. Check the missing-file count before sharing. `Cmd/Ctrl+Shift+E` opens audio export.
+`Cmd/Ctrl+S` saves the active document. `Cmd/Ctrl+Shift+S` opens Save As. With **Take** focused it saves the take, and with **Devices → MIDI** focused it saves the controller profile, so check the row before you press `Enter`. Use **File Hub** with `Cmd/Ctrl+F` or `Cmd/Ctrl+O`. Outside text entry, `1` through `5` select **Quick Open**, **Browse**, **Save & Bundle**, **Import** and **Export Audio**. Use a portable bundle when the song depends on external samples. Check the missing-file count before sharing. `Cmd/Ctrl+Shift+E` opens audio export.
 
 Undo and redo stay within the open project. Starting, opening or importing a project gives it a fresh history. **Save As** keeps your edits available to undo and makes the new file the destination for subsequent saves. Undoing back to the saved music clears the unsaved marker if the mute and solo settings also match.
 
@@ -150,7 +150,7 @@ Drag a dial to change it, hold `Shift` for fine control or `Alt`-click to reset.
 
 ## Project compatibility
 
-Cadence v0.3.4 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
+Cadence v0.3.5 uses **project format 3**. Projects, bundles, recovery snapshots and takes containing earlier project formats cannot be opened or automatically converted. This includes v0.2.0 files and format 2 saves from development branches.
 
 Before changing builds, back up the original files, recordings and referenced samples together. Keep the executable or exact source revision that wrote them. Use that build to [render a mix or stems](08-cli-scripting-and-live-ctl.md#render-audio) or [render a take](07-performing-and-takes.md#capture-a-take). Changing the version number in a file does not update its contents.
 

@@ -26,7 +26,7 @@ All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, 
 | `saturate` | `Drive` (`Tape`/`HardClip`/`Fold`, 4× oversampling on the driven component, direct dry input) | Waveshaper transfer curves, `soft_knee_guard`, `voice_guard` (`C¹` transparent inside `[-4, 4]`, bounded inside `(-8, 8)`) |
 | `lofi` | `LoFiProcessor` (continuous mid-tread bit quantizer + phase-accumulating ZOH decimator with `quiet()` tail state) | Quantizer transfer curve (`2..24` bits, `500..48k Hz`) |
 | `resonator` | `ModalResonator` (sample-rate-invariant stereo 32-mode complex damped phasor bank: `String`/`Bar`/`Membrane`/`Plate`) | Analytical mode descriptors & RT60 decay bounds (`15..8_000 ms`) |
-| `sampler_voice` | `SamplerCursor`, `SamplerRegion` (4-point Catmull-Rom cubic Hermite stereo playback with crossfaded `Forward`/`PingPong` loops) | Cubic Hermite stereo interpolation |
+| `sampler_voice` | `SamplerCursor`, `SamplerRegion` (4-point Catmull-Rom cubic Hermite stereo playback with crossfaded `Forward`/`PingPong` loops). A one-shot fades over its last `1.5 ms`, or over its second half when it lasts less than `3 ms` at the speed it plays, so a short hit keeps its attack | Cubic Hermite stereo interpolation |
 | `dynamics` | `Compressor`, lookahead `Limiter` | Soft-knee gain-reduction computer (`6 dB` comp / `2 dB` limiter), `limiter_lookahead_frames` (`1.5 ms`) |
 | `chorus` | `Chorus`, `QuadratureLfo` | Quadrature LFO phase evaluation (`0°..90°` spread) |
 | `delay` | `Delay`, `DelayLine` (integer/linear/cubic Hermite, O(1) validity reset) | Raised-cosine delay-time crossfade, `PingPong`/`Stereo` blend |

@@ -12,7 +12,7 @@ One hand points, the other stays near `W A S D`. [Try it in the Quick Tour](guid
 
 ## Quick Start
 
-> **Before upgrading**, check [project compatibility](guide/01-quick-tour.md#project-compatibility). Cadence v0.3.4 uses project format 3.
+> **Before upgrading**, check [project compatibility](guide/01-quick-tour.md#project-compatibility). Cadence v0.3.5 uses project format 3.
 
 Install stable Rust, Git and [Git LFS](https://git-lfs.com/) for the factory audio. On Linux, install Vulkan support and the ALSA development tools (`libasound2-dev` and `pkg-config` on Debian or Ubuntu).
 
