@@ -108,6 +108,12 @@ pub fn save_portable_bundle(
     resolved_samplers: &HashMap<ModuleSampleKey, PathBuf>,
     target_dir: &Path,
 ) -> Result<BundleReport> {
+    let project_path = target_dir.join("project.json");
+    ensure!(
+        !project_path.is_symlink(),
+        "{} links to a song kept somewhere else. Choose another folder for the bundle.",
+        project_path.display()
+    );
     std::fs::create_dir_all(target_dir)
         .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
     let samples_dir = target_dir.join("samples");
@@ -193,7 +199,6 @@ pub fn save_portable_bundle(
     }
 
     bundled.validate()?;
-    let project_path = target_dir.join("project.json");
     write_atomic(&project_path, MAX_PROJECT_BYTES, |buf| {
         write_document_json(&mut *buf, &bundled, flags)
     })?;

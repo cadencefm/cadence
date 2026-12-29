@@ -1198,7 +1198,10 @@ impl SampleLibrary {
     /// Rebase project-relative assets when opening another score in this session.
     /// The project's samples directory precedes configured library aliases.
     pub fn set_project_path(&mut self, path: &Path) {
-        let parent = path
+        let song = crate::store::follow_link(path);
+        let parent = song
+            .as_deref()
+            .unwrap_or(path)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));

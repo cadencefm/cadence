@@ -32,8 +32,13 @@ pub(crate) fn atomic_save_with_io(
     io.save_document(path, project, flags)
 }
 
+/// The folder that relative names in `path` start from. For a linked file, that is where the file
+/// it points to is.
 pub(crate) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<PathBuf> {
-    let parent = path
+    let file = io.canonicalize(path);
+    let parent = file
+        .as_deref()
+        .unwrap_or(path)
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));

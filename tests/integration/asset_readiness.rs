@@ -59,6 +59,38 @@ fn check(path: &Path, cwd: &Path) -> std::process::Output {
         .unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let (kept, desk) = (root.join("songs/kept"), root.join("desk"));
+    fs::create_dir_all(&kept).unwrap();
+    fs::create_dir(&desk).unwrap();
+    tone(&kept.join("samples/tone.wav"));
+    let song = kept.join("project.json");
+    save(&sampled_project("samples/tone.wav"), &song);
+    let link = desk.join("project.json");
+    std::os::unix::fs::symlink("../songs/kept/project.json", &link).unwrap();
+    assert!(check(&link, &root).status.success());
+
+    let library = SampleLibrary::from_roots_only(&[], Some(&link));
+    let mut app = common::app_with_os_io(load_project(&link).unwrap(), link.clone(), library);
+    app.apply(Action::SetTempo { bpm: 97.0 }).unwrap();
+    app.apply(Action::Save { path: link.clone() }).unwrap();
+    assert!(link.is_symlink());
+    let tempo = cadence_core::domain::Bpm::new(97.0).unwrap();
+    assert_eq!(load_project(&song).unwrap().bpm, tempo);
+    for path in [&song, &link] {
+        assert!(check(path, &root).status.success(), "{}", path.display());
+    }
+
+    // A bundle has to hold its own song.
+    let before = fs::read(&song).unwrap();
+    assert!(app.save_portable_bundle_to(&desk).is_err());
+    assert_eq!(fs::read(&song).unwrap(), before);
+}
+
 #[test]
 fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     let folder = tempfile::tempdir().unwrap();

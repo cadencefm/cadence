@@ -5,6 +5,7 @@
 //! parent directory, rename) and one bounded reader.
 use anyhow::{bail, ensure, Context, Result};
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -284,6 +285,18 @@ impl BoundedFileWalker {
     }
 }
 
+/// The file that a link at `path` points to, or `path` itself. A linked file's neighbors, such as
+/// a song's samples, are beside the file it points to.
+pub fn follow_link(path: &Path) -> Result<Cow<'_, Path>> {
+    if !path.is_symlink() {
+        return Ok(path.into());
+    }
+    let file = path.canonicalize();
+    Ok(file
+        .with_context(|| format!("Finding what {} links to", path.display()))?
+        .into())
+}
+
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing
 /// writes over `max_bytes` before touching disk. A linked file stays linked, and
 /// what it links to is written.
@@ -294,14 +307,7 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         path.display(),
         payload.len()
     );
-    let linked = match path.is_symlink() {
-        true => Some(
-            path.canonicalize()
-                .with_context(|| format!("Finding what {} links to", path.display()))?,
-        ),
-        false => None,
-    };
-    let path = linked.as_deref().unwrap_or(path);
+    let path = &*follow_link(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
