@@ -246,8 +246,8 @@ impl App {
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::ChangeMidiProfile(change) => self.confirm_midi_profile(change),
-            ConfirmAction::ResetSettings(_) => {
-                self.reset_config()?;
+            ConfirmAction::ResetSettings(costs) => {
+                self.confirm_reset_config(&costs)?;
                 Ok(Outcome::default())
             }
         }

@@ -107,24 +107,23 @@ crate::define_choice_enum! {
 }
 
 impl MidiValueMode {
-    /// Decode a relative encoder delta in ticks (`+1`, `-1`, etc.) for relative modes.
+    /// How far an endless encoder turned, in clicks. Zero is no movement, and `None` means that
+    /// this mode isn't for encoders.
     pub fn decode_relative_delta(self, raw: u8) -> Option<i16> {
+        let value = i16::from(raw);
         match self {
-            Self::RelativeSigned => match raw {
-                1..=63 => Some(i16::from(raw)),
-                65..=127 => Some(i16::from(raw) - 128),
-                _ => None,
-            },
-            Self::RelativeOffset64 => {
-                let d = i16::from(raw) - 64;
-                (d != 0).then_some(d)
-            }
-            Self::RelativeSkip63 => match raw {
-                1..=63 => Some((i16::from(raw) - 63).min(-1)),
-                65..=127 => Some(i16::from(raw) - 64),
-                _ => None,
-            },
-            _ => None,
+            Self::RelativeSigned => Some(match raw {
+                1..=63 => value,
+                65..=127 => value - 128,
+                _ => 0,
+            }),
+            Self::RelativeOffset64 => Some(value - 64),
+            Self::RelativeSkip63 => Some(match raw {
+                1..=63 => (value - 63).min(-1),
+                65..=127 => value - 64,
+                _ => 0,
+            }),
+            Self::Absolute | Self::Trigger | Self::Toggle | Self::Momentary => None,
         }
     }
 }
@@ -203,7 +202,28 @@ pub enum MidiTarget {
 }
 
 impl MidiTarget {
+    fn validate(self) -> Result<()> {
+        let (what, index, count) = match self {
+            Self::FocusedMacro { slot } | Self::ProjectMacro { slot } => {
+                ("macro slot", slot, crate::macros::MAX_PROJECT_MACROS)
+            }
+            Self::LaneGain { lane_index }
+            | Self::LaunchLaneSlot { lane_index, .. }
+            | Self::MuteLane { lane_index }
+            | Self::SoloLane { lane_index } => ("lane", lane_index, crate::material::MAX_LANES),
+            Self::LaunchSection { index } => ("section", index, crate::material::MAX_SECTIONS),
+            Self::Param { .. } | Self::Transport { .. } => return Ok(()),
+        };
+        ensure!(
+            index < count,
+            "MIDI mapping {what} {index} must be within 0..={}, since counting starts at 0",
+            count - 1
+        );
+        Ok(())
+    }
+
     pub fn default_label(self) -> String {
+        let nth = |index: usize| index.saturating_add(1);
         match self {
             Self::Param { address } => match address {
                 ParamRef::Rack { param, .. } => format!("Rack · {}", param.label()),
@@ -245,17 +265,17 @@ impl MidiTarget {
                     format!("Section #{section} · {}", slot.label())
                 }
             },
-            Self::FocusedMacro { slot } => format!("Focused Macro {}", slot + 1),
-            Self::ProjectMacro { slot } => format!("Project Macro {}", slot + 1),
-            Self::LaneGain { lane_index } => format!("Lane {} Gain", lane_index + 1),
+            Self::FocusedMacro { slot } => format!("Focused Macro {}", nth(slot)),
+            Self::ProjectMacro { slot } => format!("Project Macro {}", nth(slot)),
+            Self::LaneGain { lane_index } => format!("Lane {} Gain", nth(lane_index)),
             Self::Transport { action } => format!("Transport · {}", action.label()),
-            Self::LaunchSection { index } => format!("Section {}", index + 1),
+            Self::LaunchSection { index } => format!("Section {}", nth(index)),
             Self::LaunchLaneSlot {
                 lane_index,
                 slot_index,
-            } => format!("Lane {} · Slot {}", lane_index + 1, slot_index + 1),
-            Self::MuteLane { lane_index } => format!("Mute Lane {}", lane_index + 1),
-            Self::SoloLane { lane_index } => format!("Solo Lane {}", lane_index + 1),
+            } => format!("Lane {} · Slot {}", nth(lane_index), nth(slot_index)),
+            Self::MuteLane { lane_index } => format!("Mute Lane {}", nth(lane_index)),
+            Self::SoloLane { lane_index } => format!("Solo Lane {}", nth(lane_index)),
         }
     }
 }
@@ -299,6 +319,7 @@ impl MidiMapping {
             "MIDI mapping label must be <= 80 printable characters"
         );
         self.source.validate()?;
+        self.target.validate()?;
         ensure!(
             self.min.is_finite() && (0.0..=1.0).contains(&self.min),
             "MIDI mapping min {} must be finite and within 0..=1",
@@ -612,14 +633,14 @@ impl MidiProfileCatalog {
     /// Where a file or its folder can no longer be read, keep what it last held. A slip while
     /// editing one then costs nothing that was working. The profile `in_use` stays even once its
     /// file has gone, unless the musician has it in another. One that came with Cadence under the
-    /// same name waits until they choose something else.
+    /// same name waits until they choose something else, or takes over at once if it is the same.
     #[must_use]
     pub fn keeping(mut self, last: &Self, in_use: Option<&str>) -> Self {
         let used = in_use.and_then(|id| Some((id, last.file(id)?)));
         let gone = used.filter(|(id, path)| {
             let file = self.file(id);
-            let unread = self.unreadable.iter().any(|u| path.starts_with(&u.path));
-            file != Some(path) && !self.is_own(file) && !unread
+            let same = self.find(id) == last.find(id);
+            file != Some(path) && !self.is_own(file) && !self.is_unreadable(path) && !same
         });
         if let Some((id, path)) = gone {
             self.unreadable.push(Unreadable {
@@ -630,7 +651,7 @@ impl MidiProfileCatalog {
         }
         for kept in &last.listed {
             let Some(file) = &kept.file else { continue };
-            if !self.unreadable.iter().any(|u| file.starts_with(&u.path)) {
+            if !self.is_unreadable(file) {
                 continue;
             }
             let kept = ListedProfile {
@@ -648,6 +669,10 @@ impl MidiProfileCatalog {
 
     fn position(&self, id: &str) -> Option<usize> {
         self.listed.iter().position(|l| l.profile.id == id)
+    }
+
+    fn is_unreadable(&self, file: &Path) -> bool {
+        self.unreadable.iter().any(|u| file.starts_with(&u.path))
     }
 
     fn is_own(&self, file: Option<&Path>) -> bool {
@@ -672,13 +697,17 @@ impl MidiProfileCatalog {
         self.listed[self.position(id)?].file.as_deref()
     }
 
-    /// Whether the profile `id` would be lost without this copy, because its file is no longer
-    /// there and no other file holds the same, as one that was renamed does.
-    pub fn is_only_copy(&self, id: &str) -> bool {
-        let gone = self.listed.iter().find(|l| l.gone && l.profile.id == id);
-        gone.is_some_and(|gone| {
-            let mut others = self.listed.iter().filter(|l| !l.gone && l.file.is_some());
-            !others.any(|other| other.profile.does_the_same_as(&gone.profile))
+    /// Whether the file of the listed profile `id` is no longer there.
+    pub fn is_gone(&self, id: &str) -> bool {
+        self.position(id).is_some_and(|at| self.listed[at].gone)
+    }
+
+    /// Whether a file that can be read holds the same as `profile`, under whatever name.
+    pub fn holds(&self, profile: &MidiProfile) -> bool {
+        self.listed.iter().any(|listed| {
+            let file = listed.file.as_deref();
+            file.is_some_and(|file| !self.is_unreadable(file))
+                && listed.profile.does_the_same_as(profile)
         })
     }
 
@@ -814,7 +843,7 @@ mod tests {
         let next = next.keeping(&last, Some("solo"));
         assert_eq!(next.find("solo").unwrap().name, "My solo");
         assert_eq!(next.problem("solo"), Some("Permission denied"));
-        assert!(!next.is_only_copy("solo"));
+        assert!(!next.is_gone("solo"));
         // The musician's own version, if there is one, is in the folder that can't be read.
         assert_eq!(next.problem("faders"), Some("Permission denied"));
     }
@@ -838,11 +867,12 @@ mod tests {
         };
         let used = catalog([shipped(), closed]).keeping(&used, Some("solo"));
         assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
-        assert!(used.is_only_copy("solo") && !used.is_only_copy("keys"));
+        let solo = used.find("solo").unwrap();
+        assert!(used.is_gone("solo") && !used.holds(solo) && !used.is_gone("keys"));
         // Renamed, it is still in a file.
         let renamed = holds(OWN, "encore", "My solo");
         let used = catalog([renamed, shipped()]).keeping(&used, Some("solo"));
-        assert!(used.find("solo").is_some() && !used.is_only_copy("solo"));
+        assert!(used.is_gone("solo") && used.holds(used.find("solo").unwrap()));
         let left = catalog([shipped()]).keeping(&used, Some("keys"));
         assert!(left.find("solo").is_none());
 
@@ -852,6 +882,11 @@ mod tests {
         let left = catalog([shipped()]).keeping(&used, Some("generic"));
         assert_eq!(left.find("keys").unwrap().name, "Shipped keys");
         assert_eq!(left.problem("keys"), None);
+
+        // Unless it never differed, so there is nothing to keep.
+        let copied = catalog([holds(OWN, "keys", "Shipped keys"), shipped()]);
+        let used = catalog([shipped()]).keeping(&copied, Some("keys"));
+        assert!(!used.is_gone("keys") && used.problem("keys").is_none());
 
         // Moved within your own folder, it carries on from there.
         let moved = holds(&format!("{OWN}/stage"), "keys", "Moved keys");
@@ -887,34 +922,46 @@ mod tests {
 
     #[test]
     fn relative_modes_decode_a_click_each_way() {
-        assert_eq!(
-            MidiValueMode::RelativeSigned.decode_relative_delta(1),
-            Some(1)
-        );
-        assert_eq!(
-            MidiValueMode::RelativeSigned.decode_relative_delta(127),
-            Some(-1)
-        );
-        assert_eq!(
-            MidiValueMode::RelativeOffset64.decode_relative_delta(65),
-            Some(1)
-        );
-        assert_eq!(
-            MidiValueMode::RelativeOffset64.decode_relative_delta(63),
-            Some(-1)
-        );
-        assert_eq!(
-            MidiValueMode::RelativeOffset64.decode_relative_delta(64),
-            None
-        );
+        for (mode, right, left, still) in [
+            (MidiValueMode::RelativeSigned, 1, 127, 64),
+            (MidiValueMode::RelativeOffset64, 65, 63, 64),
+            (MidiValueMode::RelativeSkip63, 65, 62, 64),
+        ] {
+            for (raw, clicks) in [(right, 1), (left, -1), (still, 0)] {
+                assert_eq!(
+                    mode.decode_relative_delta(raw),
+                    Some(clicks),
+                    "{mode:?} {raw}"
+                );
+            }
+        }
+        assert_eq!(MidiValueMode::Absolute.decode_relative_delta(65), None);
     }
 
     #[test]
-    fn relative_signed_64_is_none_and_validation_rejects_bad_mappings_and_nan() {
-        assert_eq!(
-            MidiValueMode::RelativeSigned.decode_relative_delta(64),
-            None
-        );
+    fn a_number_past_the_last_slot_is_named_as_the_mistake_it_is() {
+        let source = MidiSource::Cc {
+            channel: None,
+            cc: 74,
+        };
+        let check =
+            |target| MidiMapping::new(1, source, MidiValueMode::Absolute, target).validate();
+        assert!(check(MidiTarget::FocusedMacro { slot: 7 }).is_ok());
+        for target in [
+            MidiTarget::FocusedMacro { slot: 8 },
+            MidiTarget::ProjectMacro { slot: usize::MAX },
+        ] {
+            let mistake = check(target).unwrap_err().to_string();
+            assert!(mistake.contains("0..=7"), "{mistake}");
+        }
+        assert!(check(MidiTarget::MuteLane {
+            lane_index: crate::material::MAX_LANES
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn validation_rejects_bad_mappings_and_nan() {
         let mut mapping = MidiMapping {
             id: 1,
             source: MidiSource::Cc {

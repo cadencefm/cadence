@@ -192,6 +192,8 @@ fn turning_the_minilab_selector_back_returns_to_the_same_control() {
             assert_eq!(app.control_cursor(), expected, "sent {value}");
         }
     }
+    turn(&mut app, 28, 64);
+    assert_eq!(app.control_cursor(), 4, "64 is no movement");
 }
 
 #[test]
@@ -1710,8 +1712,26 @@ fn leaving_a_controller_asks_about_exactly_what_would_be_lost() {
         ask(&mut app, listed("generic")).unwrap(),
         "Switch profile to Generic MIDI? Loses Tour Keys, whose file can't be read."
     );
+    app.press_keys(["Esc"]).unwrap();
+
+    // Moved in among the listed ones, it isn't lost at all.
+    let moved = Path::new("controllers/tour.midi.json");
+    io.insert_midi_profile(moved, named("Tour Keys"));
+    let question = ask(&mut app, listed("generic")).unwrap();
+    assert!(!question.contains("Loses"), "{question}");
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
+
+    // `0` on the Profile row is one more way to leave.
+    assert_eq!(ask(&mut app, listed("tour")), None);
+    io.remove_file(moved).unwrap();
+    app.capture_mut()
+        .select_midi_row(super::MidiDeckRow::Profile.index(), 0);
+    app.reset_midi_deck_row().unwrap();
+    assert_eq!(
+        app.confirm_prompt().unwrap().1,
+        "Switch profile to Generic MIDI? Loses Tour Keys, whose file is gone."
+    );
 }
 
 #[test]
@@ -1742,7 +1762,15 @@ fn resetting_settings_asks_before_a_controller_is_lost() {
     assert_eq!(app.active_midi_profile().id, "studio");
     assert_eq!(app.config().midi_mappings.len(), 1);
 
-    app.press_keys(["r", "y"]).unwrap();
+    // Another one learned while the question is open is asked about too.
+    app.press_keys(["r"]).unwrap();
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 2 });
+    turn(&mut app, 51, 64);
+    app.press_keys(["y"]).unwrap();
+    let (_, question) = app.confirm_prompt().unwrap();
+    assert!(question.contains("Clears 2 user mappings."), "{question}");
+    app.press_keys(["y"]).unwrap();
     assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
     assert!(app.config().midi_mappings.is_empty());
 }

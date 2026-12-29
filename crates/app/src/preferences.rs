@@ -232,7 +232,17 @@ impl App {
         self.open_confirm_overlay(crate::confirm::ConfirmAction::ResetSettings(costs));
     }
 
-    pub(crate) fn reset_config(&mut self) -> Result<()> {
+    /// The musician agreed to a reset that costs `agreed`. Ask again if it has come to cost
+    /// something else, such as a control learned while the question was open.
+    pub(crate) fn confirm_reset_config(&mut self, agreed: &[String]) -> Result<()> {
+        if self.midi_profile_reset_costs() == agreed {
+            return self.reset_config();
+        }
+        self.request_reset_config();
+        Ok(())
+    }
+
+    fn reset_config(&mut self) -> Result<()> {
         self.activate_config(self.preferences().defaults_for_reset())?;
         self.reload_sample_library_from_config();
         let owners = self.owners();

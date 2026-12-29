@@ -83,7 +83,7 @@ impl App {
             self.preferences_mut().listed_profile(profile.id);
             self.activate_midi_profile(None);
         } else {
-            self.preferences_mut().profile_path(path);
+            self.remember_midi_profile_file(path);
             self.activate_midi_profile(Some(profile));
         }
         self.maybe_persist_config();
@@ -121,18 +121,19 @@ impl App {
         Ok(ProfileChange { to, profile, costs })
     }
 
-    /// The profile in use, if no file holds it any more and `next` isn't the same.
+    /// The profile in use, if no file holds the same any more and nor does `next`.
     fn lost_midi_profile(&self, next: &MidiProfile) -> Option<String> {
         let in_use = self.active_midi_profile();
         let why = if self.midi().custom_profile().is_some() {
             let unread = self.midi().custom_profile_error().is_some();
             unread.then_some("can't be read")
         } else {
-            let gone = self.controllers().is_only_copy(&in_use.id);
+            let gone = self.controllers().is_gone(&in_use.id);
             gone.then_some("is gone")
         }?;
-        let lost = !next.does_the_same_as(&in_use);
-        lost.then(|| format!("Loses {}, whose file {why}.", in_use.name))
+        // Renamed or moved, it is still there under another name.
+        let kept = next.does_the_same_as(&in_use) || self.controllers().holds(&in_use);
+        (!kept).then(|| format!("Loses {}, whose file {why}.", in_use.name))
     }
 
     fn learned_midi_cost(&self) -> Option<String> {
@@ -176,12 +177,18 @@ impl App {
             profile.mappings.len()
         ));
         self.activate_midi_profile(Some(profile));
-        self.preferences_mut().profile_path(path);
+        self.remember_midi_profile_file(path);
         self.maybe_persist_config();
         Outcome {
             midi_feedback: self.force_midi_feedback_sync(),
             ..Outcome::default()
         }
+    }
+
+    /// Name the file by its full path, since a later session may start in another folder.
+    fn remember_midi_profile_file(&mut self, path: &Path) {
+        let full = crate::host_io::canonical_location(self.io(), path);
+        self.preferences_mut().profile_path(&full);
     }
 
     fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
