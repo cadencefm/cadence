@@ -377,7 +377,7 @@ mod tests {
         for path in [&ours, &theirs] {
             std::fs::write(path, b"kick").unwrap();
         }
-        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o000)).unwrap();
         let mut names = SampleNames::of(&samples).unwrap();
         assert_eq!(names.place(&ours).unwrap().0, "kick-2.wav");
     }
