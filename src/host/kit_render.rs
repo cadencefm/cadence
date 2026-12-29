@@ -347,8 +347,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             resolved_voices.push((rack, resolve_rack_voice(rack)?, midi, choke_group));
         }
     }
-    let groove_roots = opts
-        .source_project
+    let song = cadence_core::store::follow_link(opts.source_project)?;
+    let groove_roots = song
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| vec![p.to_path_buf(), p.join("presets")])
@@ -368,7 +368,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
             cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
         );
-        let preset_dir = out_preset.parent().filter(|p| !p.as_os_str().is_empty());
+        let preset = cadence_core::store::follow_link(out_preset)?;
+        let preset_dir = preset.parent().filter(|p| !p.as_os_str().is_empty());
         // Fail fast before rendering audio or creating output directories if sample locators would be non-portable.
         portable_kit_locator(&out_samples.join("01-voice.wav"), preset_dir)?;
 
@@ -750,6 +751,96 @@ mod tests {
             .to_string()
             .contains("1-zone Voice Rack"));
         assert!(!media.exists());
+    }
+
+    /// A song that links elsewhere sounds like the real one, grooves of its own included, and a
+    /// kit saved through a link names its samples from where it really is.
+    #[cfg(unix)]
+    #[test]
+    fn a_kit_from_a_linked_song_uses_the_grooves_beside_the_real_one() {
+        use cadence_core::filter_patterns::FilterEnvPreset;
+        use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+        use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch};
+        use cadence_core::music::NoteEvent;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let mut rack = Rack::voice(1, "Bass", RackPatch::default_synth());
+        rack.chain.push(EffectDevice {
+            id: 10,
+            name: "Filter".into(),
+            bypassed: false,
+            kind: EffectKind::Filter(FilterPatch {
+                env_pattern: 0,
+                cutoff_hz: 180.0,
+                env_amount: 1.0,
+                ..FilterPatch::default()
+            }),
+        });
+        let mut project = Project::empty();
+        project.bars = cadence_core::domain::BarCount::new(1).unwrap();
+        project.racks.push(rack);
+        project.nodes = vec![Node::named(
+            1,
+            "Notes",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::degree(0, 1)],
+            },
+        )];
+        let mut lane = Lane::new(1, "Main", 1);
+        lane.placements.push(Placement::new(1, 1, 0, 16));
+        project.lanes = vec![lane];
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        for folder in ["real", "link", "shipped", "kits", "desk"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        let song = |folder: &str| root.join(folder).join("project.json");
+        for folder in ["real", "shipped"] {
+            cadence_formats::project::save_document(&song(folder), &project, &LiveFlags::default())
+                .unwrap();
+        }
+        symlink(song("real"), song("link")).unwrap();
+        cadence_formats::filter_grooves::save_filter_grooves_file(
+            &root.join("real/filter_grooves.json"),
+            &[FilterEnvPreset {
+                id: 0,
+                name: "Closed".into(),
+                category: "Test".into(),
+                resolution: 16,
+                length: 16,
+                steps: vec![0; 16],
+                smooth_attack: false,
+            }],
+        )
+        .unwrap();
+        let kit = root.join("kits/kit.json");
+        fs::write(&kit, "{}").unwrap();
+        symlink(&kit, root.join("desk/kit.json")).unwrap();
+
+        let sound = |folder: &str| {
+            let samples = root.join("kits").join(folder);
+            let summary = render_kit(&KitRenderOptions {
+                source_project: &song(folder),
+                out_samples: Some(&samples),
+                out_preset: Some(&root.join("desk/kit.json")),
+                out_synth_preset: None,
+                out_voices_dir: None,
+                kit_name_override: None,
+                sample_rate: 48_000,
+                extra_sample_dirs: &[],
+                sample_roots_only: true,
+            })
+            .unwrap();
+            fs::read(&summary.voices[0].wav_path).unwrap()
+        };
+        let real = sound("real");
+        assert_ne!(real, sound("shipped"), "the song's own grooves shape it");
+        assert_eq!(real, sound("link"));
+        let kit = fs::read_to_string(kit).unwrap();
+        assert!(kit.contains("\"link/01-bass.wav\""), "{kit}");
     }
 
     #[test]
