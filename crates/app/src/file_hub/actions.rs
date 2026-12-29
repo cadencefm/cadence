@@ -4,6 +4,7 @@ use super::{
     slugify, ExportMode, ExportScopeKind, FileDialogRequest, FileEntryKind, FileHubState,
     FileHubTab,
 };
+use crate::midi::ProfileChoice;
 use crate::*;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
@@ -148,32 +149,6 @@ impl App {
         self.maybe_persist_config();
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
-    }
-
-    /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and Devices),
-    /// persisting `config.midi_profile_path` cleanly for future sessions.
-    pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let prof = self.io().load_midi_profile(path)?;
-        self.set_status(format!(
-            "Loaded MIDI profile '{}' ({} bindings)",
-            prof.name,
-            prof.mappings.len()
-        ));
-        self.activate_midi_profile(Some(prof));
-        self.preferences_mut().profile_path(path);
-        self.maybe_persist_config();
-        Ok(Outcome {
-            midi_feedback: self.force_midi_feedback_sync(),
-            ..Outcome::default()
-        })
-    }
-
-    /// Load a custom MIDI controller profile through FileHub (Open tab, Import tab, or
-    /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
-    pub(super) fn load_file_hub_midi_profile(&mut self, path: &Path) -> Result<Outcome> {
-        let out = self.load_midi_profile_from_path(path)?;
-        self.overlays_mut().take_file_hub();
-        Ok(out)
     }
 
     /// Load a Filter Groove Bank JSON file through FileHub (Browse tab, Import tab, or
@@ -368,7 +343,7 @@ impl App {
         // fall through to a project replacement prompt.
         match classify_json(path) {
             FileEntryKind::MidiProfile => {
-                return self.load_file_hub_midi_profile(path);
+                return self.request_midi_profile(ProfileChoice::File(path.to_owned()));
             }
             FileEntryKind::FilterGrooveBank => {
                 return self.load_file_hub_groove_bank(path);
@@ -380,7 +355,7 @@ impl App {
             _ => {}
         }
         // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then RackPreset.
-        if let Ok(out) = self.load_file_hub_midi_profile(path) {
+        if let Ok(out) = self.request_midi_profile(ProfileChoice::File(path.to_owned())) {
             return Ok(out);
         }
         if let Ok(out) = self.load_file_hub_groove_bank(path) {

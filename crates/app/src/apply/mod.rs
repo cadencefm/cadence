@@ -702,7 +702,7 @@ impl App {
             Action::StopAudioRecord => self.stop_audio_recording(),
             Action::CancelAudioRecord => self.cancel_audio_recording(),
             Action::CycleInputMonitor => self.cycle_input_monitor(),
-            Action::SetMidiProfile { profile } => self.apply_set_midi_profile(profile),
+            Action::SetMidiProfile { profile } => self.apply_set_midi_profile(&profile),
             Action::SetMidiPadMode { mode } => Ok(self.set_midi_pad_mode_choice(mode)),
             Action::SetMidiPickup { enabled } => Ok(self.set_midi_pickup_choice(enabled)),
             Action::ConfigureAudioInput {

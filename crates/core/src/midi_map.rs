@@ -527,6 +527,8 @@ struct ListedProfile {
     profile: MidiProfile,
     /// Generic MIDI has none until the musician saves their own.
     file: Option<PathBuf>,
+    /// The file is no longer there, so this is the only copy.
+    gone: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -552,6 +554,7 @@ impl MidiProfileCatalog {
             listed: vec![ListedProfile {
                 profile: MidiProfile::default(),
                 file: None,
+                gone: false,
             }],
             unreadable: Vec::new(),
             skipped: Vec::new(),
@@ -570,11 +573,15 @@ impl MidiProfileCatalog {
                     let reason = format!("Cannot use controller {}: {err:#}", file.display());
                     return self.add(MidiProfileFind::UnreadableFile { file, reason });
                 }
-                let file = Some(file);
-                match self.position(&profile.id) {
+                let found = ListedProfile {
+                    profile,
+                    file: Some(file),
+                    gone: false,
+                };
+                match self.position(&found.profile.id) {
                     Some(at) if self.listed[at].file.is_some() => {}
-                    Some(at) => self.listed[at] = ListedProfile { profile, file },
-                    None => self.listed.push(ListedProfile { profile, file }),
+                    Some(at) => self.listed[at] = found,
+                    None => self.listed.push(found),
                 }
             }
             MidiProfileFind::UnreadableFile { file, reason } => self.unreadable.push(Unreadable {
@@ -617,10 +624,14 @@ impl MidiProfileCatalog {
             if !self.unreadable.iter().any(|u| file.starts_with(&u.path)) {
                 continue;
             }
+            let kept = ListedProfile {
+                gone: gone.is_some_and(|(_, path)| path == file),
+                ..kept.clone()
+            };
             match self.position(&kept.profile.id) {
                 Some(at) if self.is_own(self.listed[at].file.as_deref()) => {}
-                Some(at) => self.listed[at] = kept.clone(),
-                None => self.listed.push(kept.clone()),
+                Some(at) => self.listed[at] = kept,
+                None => self.listed.push(kept),
             }
         }
         self
@@ -650,6 +661,11 @@ impl MidiProfileCatalog {
     /// The file that the listed profile `id` came from.
     pub fn file(&self, id: &str) -> Option<&Path> {
         self.listed[self.position(id)?].file.as_deref()
+    }
+
+    /// Whether the profile `id` is the only copy, because its file is no longer there.
+    pub fn file_is_gone(&self, id: &str) -> bool {
+        self.position(id).is_some_and(|at| self.listed[at].gone)
     }
 
     /// The file for the musician's own version of the profile `id`, there already or not.
@@ -784,6 +800,7 @@ mod tests {
         let next = next.keeping(&last, Some("solo"));
         assert_eq!(next.find("solo").unwrap().name, "My solo");
         assert_eq!(next.problem("solo"), Some("Permission denied"));
+        assert!(!next.file_is_gone("solo"));
         // The musician's own version, if there is one, is in the folder that can't be read.
         assert_eq!(next.problem("faders"), Some("Permission denied"));
     }
@@ -807,6 +824,7 @@ mod tests {
         };
         let used = catalog([shipped(), closed]).keeping(&used, Some("solo"));
         assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
+        assert!(used.file_is_gone("solo") && !used.file_is_gone("keys"));
         let left = catalog([shipped()]).keeping(&used, Some("keys"));
         assert!(left.find("solo").is_none());
 

@@ -5,9 +5,12 @@ mod deck_ui;
 mod dispatch;
 mod feedback;
 mod learn;
+mod profile_change;
 mod record;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use profile_change::{ProfileChange, ProfileChoice};
 
 use crate::verbs::ObjectVerb;
 use crate::*;
@@ -195,12 +198,6 @@ impl App {
             let id = self.active_midi_profile().id;
             self.controllers().file(&id).map(Path::to_owned)
         })
-    }
-
-    /// Whether the active profile's file has gone, so that leaving it would lose it.
-    pub(crate) fn midi_profile_is_the_only_copy(&self) -> bool {
-        let file = self.active_midi_profile_file();
-        file.is_some_and(|file| !self.io().exists(&file))
     }
 
     /// Where the active profile is saved unless the musician chooses another place. Controls

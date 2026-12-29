@@ -1,6 +1,7 @@
 //! Confirmation choices shared by keyboard, pointer, and the visible prompt.
 pub(crate) mod project;
 use crate::commands::ConfirmVerb;
+use crate::midi::ProfileChange;
 use crate::removal::PendingRemoval;
 use crate::*;
 use project::ProjectRequest;
@@ -13,7 +14,7 @@ pub(crate) enum ConfirmAction {
     Delete(PendingRemoval),
     DiscardTake { generation: u64 },
     ClearMidiMappings,
-    SwitchMidiProfile(String),
+    ChangeMidiProfile(ProfileChange),
 }
 
 #[derive(Clone, Copy)]
@@ -171,26 +172,8 @@ impl App {
                     ),
                 )
             }
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                let target_name = self
-                    .controllers()
-                    .find(target_id)
-                    .map_or(target_id, |profile| &profile.name);
-                let mut costs = Vec::new();
-                if self.midi_profile_is_the_only_copy() {
-                    let name = self.active_midi_profile().name;
-                    costs.push(format!("loses {name}, whose file is gone"));
-                } else if let Some(custom) = self.midi().custom_profile() {
-                    costs.push(format!("unloads custom profile '{}'", custom.name));
-                }
-                match self.config().midi_mappings.len() {
-                    0 => {}
-                    1 => costs.push("clears 1 user mapping".into()),
-                    n => costs.push(format!("clears {n} user mappings")),
-                }
-                let costs = costs.join(" and ");
-                let detail = format!("Switch profile to {target_name}? That {costs}.");
-                plain("Switch", "SWITCH MIDI PROFILE", detail)
+            ConfirmAction::ChangeMidiProfile(change) => {
+                plain("Switch", "SWITCH MIDI PROFILE", change.question())
             }
         }
     }
@@ -249,9 +232,7 @@ impl App {
             ConfirmAction::Delete(pending) => self.remove(pending.removal()),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                self.switch_midi_profile(&target_id, true)
-            }
+            ConfirmAction::ChangeMidiProfile(change) => self.change_midi_profile(change),
         }
     }
 }

@@ -35,11 +35,6 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
-        self.rescan_controllers();
-        self.switch_midi_profile(&profile, false)
-    }
-
     pub(crate) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,

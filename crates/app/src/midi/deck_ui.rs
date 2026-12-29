@@ -6,7 +6,7 @@
 //! - `↑`/`↓` walks smoothly across both groups; `Tab` jumps between groups; `←`/`→` cycles values.
 //! - Direct 1-click or `Enter` opens port/profile/mode picker (or toggles Pickup / arms MIDI Learn
 //!   on mapping rows); `0` resets.
-use super::MidiDeckRow;
+use super::{MidiDeckRow, ProfileChoice};
 use crate::*;
 use cadence_core::midi_map::{MidiFeedback, MidiPadMode, MidiProfile};
 
@@ -68,56 +68,6 @@ impl App {
         Outcome::default()
     }
 
-    /// Find a controller profile by the name of its file.
-    fn listed_midi_profile(&self, id: &str) -> Result<MidiProfile> {
-        let controllers = self.controllers();
-        controllers.find(id).cloned().with_context(|| {
-            let ids: Vec<&str> = controllers.profiles().map(|p| &*p.id).collect();
-            format!("No MIDI profile '{id}'; use {}", ids.join(", "))
-        })
-    }
-
-    /// Switch to the listed MIDI profile `id`, unloading any custom profile (and optionally
-    /// clearing custom user mappings when confirmed by the user).
-    pub(crate) fn switch_midi_profile(
-        &mut self,
-        id: &str,
-        clear_user_mappings: bool,
-    ) -> Result<Outcome> {
-        let prof = self.listed_midi_profile(id)?;
-        self.preferences_mut().listed_profile(prof.id);
-        if clear_user_mappings {
-            self.preferences_mut().clear_mappings();
-        }
-        self.activate_midi_profile(None);
-        self.maybe_persist_config();
-        self.set_status(format!(
-            "MIDI Profile → {} ({} bindings · feedback: {})",
-            prof.name,
-            prof.mappings.len(),
-            prof.feedback.label()
-        ));
-        Ok(Outcome {
-            midi_feedback: self.force_midi_feedback_sync(),
-            ..Outcome::default()
-        })
-    }
-
-    /// Guard switching listed profiles behind the Confirm overlay whenever a custom `.midi.json`
-    /// profile, user-learned mappings or the only copy of a profile would be discarded.
-    pub(crate) fn request_switch_midi_profile(&mut self, target_id: &str) -> Result<Outcome> {
-        let prof = self.listed_midi_profile(target_id)?;
-        let would_discard = self.midi().custom_profile().is_some()
-            || !self.config().midi_mappings.is_empty()
-            || (self.midi_profile_is_the_only_copy() && prof.id != self.active_midi_profile().id);
-        if would_discard {
-            self.open_confirm_overlay(ConfirmAction::SwitchMidiProfile(prof.id));
-            self.set_status(format!("Confirm switch to {}", prof.name));
-            return Ok(Outcome::default());
-        }
-        self.switch_midi_profile(&prof.id, false)
-    }
-
     /// Clear all user-learned MIDI mappings (called after Confirm).
     pub(crate) fn clear_user_midi_mappings(&mut self) -> Outcome {
         let count = self.preferences_mut().clear_mappings();
@@ -138,7 +88,9 @@ impl App {
         match MidiDeckRow::from_index(self.midi().cursor()) {
             Some(MidiDeckRow::In) => Ok(self.set_midi_in_port_choice(None)),
             Some(MidiDeckRow::Out) => Ok(self.set_midi_out_port_choice(None)),
-            Some(MidiDeckRow::Profile) => self.request_switch_midi_profile(MidiProfile::GENERIC_ID),
+            Some(MidiDeckRow::Profile) => {
+                self.request_midi_profile(ProfileChoice::Listed(MidiProfile::GENERIC_ID.into()))
+            }
             Some(MidiDeckRow::Pads) => Ok(self.set_midi_pad_mode_choice(MidiPadMode::Notes)),
             Some(MidiDeckRow::Pickup) => Ok(self.set_midi_pickup_choice(true)),
             None => {

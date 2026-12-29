@@ -1,3 +1,4 @@
+use super::ProfileChoice;
 use crate::file_hub::FileDialogRequest;
 use crate::*;
 use cadence_core::material::Project;
@@ -1492,7 +1493,8 @@ fn saving_learned_controls_to_a_new_file_makes_a_new_controller() {
     // Saving to the same file again keeps the name the musician gave it.
     saved.name = "Studio Keys".into();
     io.insert_midi_profile(path, saved);
-    app.load_midi_profile_from_path(path).unwrap();
+    app.request_midi_profile(ProfileChoice::File(path.into()))
+        .unwrap();
     save_profile(&mut app, path).unwrap();
     assert_eq!(io.load_midi_profile(path).unwrap().name, "Studio Keys");
 }
@@ -1594,14 +1596,6 @@ fn saving_after_the_file_has_gone_keeps_everything_in_use() {
         assert_eq!(app.active_midi_profile().id, "studio");
         let problem = app.midi_profile_problem().unwrap();
         assert!(problem.contains("studio.midi.json"), "{problem}");
-        // Nothing learned is waiting, but leaving would drop the only copy.
-        assert!(app.config().midi_mappings.is_empty());
-        app.request_switch_midi_profile(MidiProfile::GENERIC_ID)
-            .unwrap();
-        let (_, asked) = app.confirm_prompt().unwrap();
-        assert!(asked.contains(&app.active_midi_profile().name), "{asked}");
-        app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.active_midi_profile().id, "studio");
         app.capture_mut()
             .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
         turn(&mut app, 50, 64);
@@ -1611,6 +1605,85 @@ fn saving_after_the_file_has_gone_keeps_everything_in_use() {
         assert_eq!(saved.mappings.len(), 2);
         assert_eq!(app.active_midi_profile(), saved);
     }
+}
+
+/// However the musician leaves a controller, the question names what would be lost and nothing
+/// else, and staying keeps it.
+#[test]
+fn leaving_a_controller_asks_about_exactly_what_would_be_lost() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let named = |name: &str| MidiProfile {
+        name: name.into(),
+        ..one_knob(20, FeedbackProtocol::ArturiaDaw)
+    };
+    let studio = Path::new("controllers/studio.midi.json");
+    let tour = Path::new("/gear/tour.midi.json");
+    io.insert_midi_profile(studio, named("Studio Keys"));
+    io.insert_midi_profile(tour, named("Tour Keys"));
+    let listed = |id: &str| ProfileChoice::Listed(id.into());
+    let ask = |app: &mut App, to: ProfileChoice| {
+        app.request_midi_profile(to).unwrap();
+        app.confirm_prompt().map(|(_, question)| question)
+    };
+
+    // The file is there, so there is nothing to ask.
+    assert_eq!(ask(&mut app, listed("studio")), None);
+    assert_eq!(ask(&mut app, listed("generic")), None);
+    assert_eq!(ask(&mut app, listed("studio")), None);
+
+    io.remove_file(studio).unwrap();
+    assert_eq!(ask(&mut app, listed("studio")), None);
+    for (to, question) in [
+        (
+            listed("generic"),
+            "Switch profile to Generic MIDI? Loses Studio Keys, whose file is gone.",
+        ),
+        (
+            ProfileChoice::File(tour.into()),
+            "Switch profile to Tour Keys? Loses Studio Keys, whose file is gone.",
+        ),
+    ] {
+        assert_eq!(ask(&mut app, to).as_deref(), Some(question));
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.active_midi_profile().name, "Studio Keys");
+    }
+
+    // With a control learned on top, choosing the same profile again costs only that.
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
+    turn(&mut app, 50, 64);
+    assert_eq!(
+        ask(&mut app, listed("generic")).unwrap(),
+        "Switch profile to Generic MIDI? Loses Studio Keys, whose file is gone. \
+         Clears 1 user mapping."
+    );
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(
+        ask(&mut app, listed("studio")).unwrap(),
+        "Switch profile to Studio Keys? Clears 1 user mapping."
+    );
+    app.press_keys(["y"]).unwrap();
+    assert_eq!(app.active_midi_profile().name, "Studio Keys");
+    assert!(app.config().midi_mappings.is_empty());
+
+    // Agreeing loads the chosen file. One on a drive that has gone away is lost the same way.
+    ask(&mut app, ProfileChoice::File(tour.into())).unwrap();
+    app.press_keys(["y"]).unwrap();
+    assert_eq!(app.active_midi_profile().name, "Tour Keys");
+    assert_eq!(
+        ask(&mut app, listed("generic")).unwrap(),
+        "Switch profile to Generic MIDI? Unloads custom profile 'Tour Keys'."
+    );
+    app.press_keys(["Esc"]).unwrap();
+    io.remove_file(tour).unwrap();
+    assert_eq!(
+        ask(&mut app, listed("generic")).unwrap(),
+        "Switch profile to Generic MIDI? Loses Tour Keys, whose file can't be read."
+    );
+    app.press_keys(["y"]).unwrap();
+    assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
 }
 
 #[test]

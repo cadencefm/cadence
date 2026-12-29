@@ -4,6 +4,7 @@ use super::links_ui::LinkMenuAction;
 use super::verbs::Replace;
 use super::*;
 use crate::layout::TileId;
+use crate::midi::ProfileChoice;
 use crate::preview_browser::{FilterListKeyOutcome, FilterPicker};
 use crate::view::GraphCable;
 use cadence_core::domain::{NoteGate, Velocity};
@@ -2759,7 +2760,7 @@ impl App {
             Purpose::MidiProfile { ids } => {
                 let chosen = chosen as usize;
                 if let Some(id) = ids.get(chosen) {
-                    self.request_switch_midi_profile(id)?
+                    self.request_midi_profile(ProfileChoice::Listed(id.clone()))?
                 } else if chosen == ids.len() {
                     self.open_file_hub_for_midi_profile_load();
                     Outcome::default()
