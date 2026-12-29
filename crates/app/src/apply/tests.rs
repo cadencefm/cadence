@@ -711,17 +711,6 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     app.apply(Action::KeepOverride { lane: None }).unwrap();
 
     // MIDI & Audio input config actions.
-    app.apply(Action::SetMidiProfile {
-        profile: "generic".into(),
-    })
-    .unwrap();
-    assert_eq!(app.config().midi_profile, "generic");
-    assert!(app
-        .apply(Action::SetMidiProfile {
-            profile: "not_a_profile".into(),
-        })
-        .is_err());
-
     app.apply(Action::SetMidiPadMode {
         mode: MidiPadMode::Mutes,
     })

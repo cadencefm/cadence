@@ -222,6 +222,18 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
         );
     }
 
+    // A new song is checked too, here and for its sound.
+    let mut songs: Vec<String> = std::fs::read_dir(repo_root().join("examples"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().join("project.json").is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    let mut checked: Vec<&str> = EXAMPLES.iter().map(|example| example.slug).collect();
+    songs.sort();
+    checked.sort_unstable();
+    assert_eq!(checked, songs);
+
     for example in EXAMPLES {
         let dir = repo_root().join("examples").join(example.slug);
         let project = dir.join("project.json");

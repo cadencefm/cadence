@@ -563,7 +563,7 @@ impl App {
                                 .into()
                         }
                         _ => {
-                            "Start a project or open a recent song, demo or take"
+                            "Start a project or open a recent song, example or take"
                                 .into()
                         }
                     });

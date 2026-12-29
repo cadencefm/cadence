@@ -138,7 +138,7 @@ Core audio verification is deliberately decoupled from the example projects so n
    - Self-contained multi-bar synthetic rig exercising all 8 non-neutral studio processors, chained bus routing, parallel sends, sidechain ducking, chained PDC, sleeping channels under continuous automation, fractional sub-step offsets, drum choke groups, mono legato, per-note `Control` locks, and off-RT hot-swaps.
    - Verifies arbitrary block-size parity (`1..512`), `CheckedAllocator` zero-RT-allocation/drop proofs, deterministic parallel stem exports, transport-step preservation across device reconfigures, and sleeping-vs-awake output/meter parity.
 4. **Example Signal Hygiene & Mixed-Meter Timing (`tests/audio_invariants.rs`):**
-   - Validates all shipped example songs (*Meridian*, *Afterglow*, *Shared Ground*, *Midnight Pulse*, *Iron Circuit*, *Glass Cathedral*, *Fivefold Live* song + take, and *Signal Garden*) for schema validity, repo-relative asset portability, finite audible levels, zero digital clipping (`!clipped` and `0` full-scale samples), bounded DC offset, and clean tail decay, plus sample-accurate mixed-meter and fractional sub-step timing.
+   - Validates every song in `examples/`, and the takes shipped with them, for schema validity, repo-relative asset portability, finite audible levels, zero digital clipping (`!clipped` and `0` full-scale samples), bounded DC offset, and clean tail decay, plus sample-accurate mixed-meter and fractional sub-step timing.
 
 ---
 
