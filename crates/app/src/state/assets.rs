@@ -12,6 +12,7 @@ use cadence_core::assets::{
 };
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
+use cadence_core::midi_map::MidiProfileCatalog;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{module_sample_key, ModuleKind, ModuleSampleKey, RackZone};
 use cadence_core::runtime::SampleBank;
@@ -68,12 +69,13 @@ pub(crate) enum CatalogRefresh {
     Grooves,
 }
 
-/// Discovered sample/preset/groove catalogs, decoded sample bank, asset issues, and background sample loader.
+/// Discovered sample/preset/groove/controller catalogs, decoded sample bank, asset issues, and background sample loader.
 pub struct AssetCatalogs {
     library: SampleLibrary,
     sample_rows: crate::generation::Generation,
     presets: Presets,
     filter_grooves: FilterGrooveCatalog,
+    controllers: MidiProfileCatalog,
     samples: HashMap<ModuleSampleKey, Arc<SampleData>>,
     waveforms: Waveforms,
     issues: Vec<SampleIssue>,
@@ -107,6 +109,7 @@ impl AssetCatalogs {
             sample_rows: Default::default(),
             presets,
             filter_grooves,
+            controllers: io.discover_midi_profiles(),
             samples: HashMap::new(),
             waveforms: Waveforms::default(),
             issues: Vec::new(),
@@ -117,6 +120,14 @@ impl AssetCatalogs {
 
     pub(crate) fn filter_grooves(&self) -> &FilterGrooveCatalog {
         &self.filter_grooves
+    }
+
+    pub(crate) fn controllers(&self) -> &MidiProfileCatalog {
+        &self.controllers
+    }
+
+    pub(crate) fn rescan_controllers(&mut self, io: &dyn HostIo) {
+        self.controllers = io.discover_midi_profiles();
     }
 
     fn install_presets(&mut self, presets: Presets) {

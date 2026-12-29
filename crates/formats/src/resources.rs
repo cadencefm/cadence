@@ -2,7 +2,7 @@
 //! its whole tree, so missing content never leaks in from the build checkout.
 use std::path::{Path, PathBuf};
 
-/// Parent of `presets`, `factory-samples` and `examples` for this executable.
+/// Parent of `presets`, `controllers`, `factory-samples` and `examples` for this executable.
 pub fn bundled_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     resolve(

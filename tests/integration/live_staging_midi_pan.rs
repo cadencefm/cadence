@@ -1058,6 +1058,10 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
 fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let io = Arc::new(MemoryHostIo::new(dir.path()));
+    let controllers = cadence_formats::midi_profile::discover_midi_profiles_in(&[
+        crate::common::repo_root().join("controllers"),
+    ]);
+    io.set_controllers(controllers.clone());
     let mut app = App::new_with_host_io(
         Project::demo(),
         dir.path().join("midi_deck.json"),
@@ -1223,17 +1227,17 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`w` must toggle invert on selected user mapping"
     );
 
-    // Switching built-in Profile while user mappings exist triggers Confirm overlay!
+    // Switching Profile while user mappings exist triggers Confirm overlay!
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
     .unwrap();
-    keys(&mut app, ["Down", "Enter"]);
+    keys(&mut app, ["Up", "Enter"]);
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
-        "Switching built-in Profile with user mappings must open Confirm overlay"
+        "Switching Profile with user mappings must open Confirm overlay"
     );
     keys(&mut app, ["Esc"]);
     assert_eq!(app.mode_name(), "STUDIO");
@@ -1328,8 +1332,8 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`x` must delete the focused user mapping"
     );
 
-    // 8. Built-in `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
-    let std_profile = cadence_core::midi_map::MidiProfile::standard_cc();
+    // 8. `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
+    let std_profile = controllers.find("standard_cc").unwrap();
     let master_cc = std_profile
         .mappings
         .iter()
@@ -1373,7 +1377,8 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 #[test]
 fn playing_a_controller_without_a_profile_of_its_own_sends_it_nothing() {
     for profile in ["generic", "standard_cc"] {
-        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+        let mut app =
+            crate::common::app_with_controllers(Project::demo(), PathBuf::from("test.json"));
         let mut sent = app
             .apply(Action::SetMidiProfile {
                 profile: profile.into(),

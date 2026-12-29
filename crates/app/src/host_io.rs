@@ -10,7 +10,7 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
-use cadence_core::midi_map::MidiProfile;
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
@@ -129,6 +129,7 @@ pub trait HostIo: Send + Sync {
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog>;
 
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog;
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile>;
     fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()>;
 
@@ -277,6 +278,9 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     ) -> Result<FilterGrooveCatalog> {
         (**self).save_filter_grooves_file(path, grooves)
     }
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        (**self).discover_midi_profiles()
+    }
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         (**self).load_midi_profile(path)
     }
@@ -350,6 +354,7 @@ struct MemoryFs {
     documents: BTreeMap<PathBuf, (Project, LiveFlags)>,
     presets_by_path: BTreeMap<PathBuf, RackPreset>,
     midi_profiles: BTreeMap<PathBuf, MidiProfile>,
+    controllers: MidiProfileCatalog,
     filter_grooves_by_path: BTreeMap<PathBuf, FilterGrooveCatalog>,
     takes: BTreeMap<PathBuf, Take>,
     samples: HashMap<PathBuf, Arc<SampleData>>,
@@ -535,6 +540,12 @@ impl MemoryHostIo {
     pub fn set_presets(&self, presets: PresetCatalog) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         fs.presets = presets;
+    }
+
+    /// What the `controllers` folders hold.
+    pub fn set_controllers(&self, controllers: MidiProfileCatalog) {
+        let mut fs = self.state.write().expect("MemoryHostIo lock");
+        fs.controllers = controllers;
     }
 
     pub fn set_filter_grooves(&self, filter_grooves: FilterGrooveCatalog) {
@@ -879,6 +890,11 @@ impl HostIo for MemoryHostIo {
         let stored = catalog.with_source_path(norm.clone());
         fs.filter_grooves_by_path.insert(norm, stored.clone());
         Ok(stored)
+    }
+
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        let fs = self.state.read().expect("MemoryHostIo lock");
+        fs.controllers.clone()
     }
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {

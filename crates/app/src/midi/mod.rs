@@ -12,7 +12,7 @@ mod tests;
 use crate::verbs::ObjectVerb;
 use crate::*;
 use cadence_core::midi_map::{
-    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
+    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile, MidiProfileCatalog,
 };
 use cadence_core::music::note_name;
 use cadence_core::runtime::{MidiInputEvent, MidiMessage, MidiPortScan};
@@ -125,12 +125,20 @@ impl App {
         self.focused_deck_kind() == Some(DeckKind::Midi)
     }
 
-    /// Active device profile (custom loaded JSON overrides built-in ID).
+    /// The controller profiles there are to choose from.
+    pub fn controllers(&self) -> &MidiProfileCatalog {
+        self.assets().controllers()
+    }
+
+    /// The profile loaded from a file of the musician's choice, else the chosen one from the
+    /// list. Generic MIDI stands in while a chosen profile is missing.
     pub fn active_midi_profile(&self) -> MidiProfile {
-        if let Some(custom) = self.midi().custom_profile() {
-            return custom.clone();
-        }
-        MidiProfile::by_id(&self.config().midi_profile)
+        let controllers = self.controllers();
+        self.midi()
+            .custom_profile()
+            .or_else(|| controllers.find(&self.config().midi_profile))
+            .unwrap_or_else(|| controllers.generic())
+            .clone()
     }
 
     /// Active feedback wire protocol from the current device profile.
@@ -162,6 +170,14 @@ impl App {
 
     pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
         self.capture_mut().activate_midi_profile(profile);
+        self.constrain_midi_rows();
+    }
+
+    /// Look for controller profiles added or edited since the last look.
+    pub(crate) fn rescan_controllers(&mut self) {
+        let owners = self.owners();
+        owners.assets.rescan_controllers(owners.io);
+        self.capture_mut().reset_midi_pickup();
         self.constrain_midi_rows();
     }
 

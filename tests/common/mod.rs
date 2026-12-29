@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
-use cadence_app::App;
+use cadence_app::{App, MemoryHostIo};
 use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::sampler::SampleLibrary;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Construct a disk-backed [`App`] wired to [`cadence::host::FormatsHostIo::default_os`].
 pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibrary) -> App {
@@ -21,6 +22,15 @@ pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibra
 /// Workspace root directory (`CARGO_MANIFEST_DIR`).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// An app that keeps its files in memory and offers the controllers that ship with Cadence.
+pub fn app_with_controllers(project: Project, path: PathBuf) -> App {
+    let io = MemoryHostIo::default();
+    io.set_controllers(cadence_formats::midi_profile::discover_midi_profiles_in(&[
+        repo_root().join("controllers"),
+    ]));
+    App::new_with_host_io(project, path, Arc::new(io)).unwrap()
 }
 
 /// Hermetic [`SampleLibrary`] pointing strictly at `factory-samples/` (plus optional project assets),

@@ -1,0 +1,28 @@
+{
+  "id": "minilab3_daw",
+  "name": "Arturia MiniLab 3 (DAW)",
+  "feedback": "arturia_daw",
+  "pad_channel": 9,
+  "pad_notes": [36, 37, 38, 39, 40, 41, 42, 43],
+  "mappings": [
+    { "source": { "kind": "cc", "channel": 0, "cc": 86 }, "target": { "kind": "focused_macro", "slot": 0 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 87 }, "target": { "kind": "focused_macro", "slot": 1 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 89 }, "target": { "kind": "focused_macro", "slot": 2 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 90 }, "target": { "kind": "focused_macro", "slot": 3 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 110 }, "target": { "kind": "focused_macro", "slot": 4 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 111 }, "target": { "kind": "focused_macro", "slot": 5 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 116 }, "target": { "kind": "focused_macro", "slot": 6 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 117 }, "target": { "kind": "focused_macro", "slot": 7 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 14 }, "target": { "kind": "lane_gain", "lane_index": 0 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 15 }, "target": { "kind": "lane_gain", "lane_index": 1 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 30 }, "target": { "kind": "lane_gain", "lane_index": 2 } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 31 }, "target": { "kind": "param", "address": { "kind": "out", "rack": { "kind": "master" }, "param": "gain" } } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 28 }, "mode": "relative_skip63", "target": { "kind": "transport", "action": "navigate_control" } },
+    { "source": { "kind": "cc", "channel": 0, "cc": 118 }, "mode": "trigger", "target": { "kind": "transport", "action": "confirm_control" } },
+    { "source": { "kind": "cc", "cc": 105 }, "mode": "trigger", "target": { "kind": "transport", "action": "loop_toggle" } },
+    { "source": { "kind": "cc", "cc": 106 }, "mode": "trigger", "target": { "kind": "transport", "action": "stop" } },
+    { "source": { "kind": "cc", "cc": 107 }, "mode": "trigger", "target": { "kind": "transport", "action": "play_pause" } },
+    { "source": { "kind": "cc", "cc": 108 }, "mode": "trigger", "target": { "kind": "transport", "action": "record" } },
+    { "source": { "kind": "cc", "cc": 109 }, "mode": "trigger", "target": { "kind": "transport", "action": "tap_tempo" } }
+  ]
+}

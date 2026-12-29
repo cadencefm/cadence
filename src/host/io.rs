@@ -9,7 +9,7 @@ use cadence_core::filter_patterns::{
     FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
 };
 use cadence_core::material::Project;
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog, MAX_MIDI_PROFILE_BYTES};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset, MAX_PRESET_BYTES};
 use cadence_core::rack::ModuleSampleKey;
@@ -263,6 +263,13 @@ impl HostIo for FormatsHostIo {
         let bytes = cadence_formats::filter_grooves::write_filter_grooves_json(catalog.grooves())?;
         self.write_atomic(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
         Ok(catalog.with_source_path(path.to_path_buf()))
+    }
+
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        match &self.backend {
+            StorageBackend::Os => cadence_formats::midi_profile::discover_midi_profiles(),
+            StorageBackend::Virtual(inner) => inner.discover_midi_profiles(),
+        }
     }
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {

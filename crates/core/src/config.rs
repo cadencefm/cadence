@@ -100,7 +100,7 @@ pub struct UserConfig {
     pub midi_in_port: Option<String>,
     /// Preferred MIDI output port name substring for LED/OLED feedback.
     pub midi_out_port: Option<String>,
-    /// Active built-in controller profile ID (`"generic"`, `"standard_cc"`, `"minilab3_daw"`).
+    /// ID of the chosen controller profile. It is kept while no profile has that ID.
     pub midi_profile: String,
     /// Optional path to a custom `.midi.json` controller profile (overrides `midi_profile` when set).
     pub midi_profile_path: Option<PathBuf>,
@@ -127,7 +127,7 @@ pub struct UserConfig {
 }
 
 fn default_midi_profile() -> String {
-    "generic".into()
+    crate::midi_map::MidiProfile::GENERIC_ID.into()
 }
 
 fn default_scale() -> String {

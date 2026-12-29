@@ -1113,8 +1113,10 @@ mod tests {
         let ambig_midi = PathBuf::from("/virtual/studio/controller.json");
         let corrupt_midi = PathBuf::from("/virtual/studio/corrupt.midi.json");
 
-        let mut profile = cadence_core::midi_map::MidiProfile::by_id("minilab3_daw");
-        profile.name = "Studio Rig".into();
+        let profile = cadence_core::midi_map::MidiProfile {
+            name: "Studio Rig".into(),
+            ..Default::default()
+        };
         io.insert_midi_profile(&valid_midi, profile.clone());
         io.insert_midi_profile(&ambig_midi, profile);
         io.insert_file(&corrupt_midi, b"{ corrupt midi profile");

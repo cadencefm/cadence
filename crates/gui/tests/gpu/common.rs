@@ -1,6 +1,6 @@
 pub use super::capture::{maybe_save_png, repo_root};
 use cadence_app::view::FrameView;
-use cadence_app::App;
+use cadence_app::{App, MemoryHostIo};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
@@ -17,11 +17,20 @@ use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULT_W: u32 = 1440;
 pub const DEFAULT_H: u32 = 860;
 pub const STATUS: &str = "Metal · 48 kHz";
+
+/// An app that keeps its files in memory and offers the controllers that ship with Cadence.
+pub fn app_with_controllers(project: Project, path: PathBuf) -> App {
+    let io = MemoryHostIo::default();
+    io.set_controllers(cadence_formats::midi_profile::discover_midi_profiles_in(&[
+        repo_root().join("controllers"),
+    ]));
+    App::new_with_host_io(project, path, Arc::new(io)).unwrap()
+}
 
 static GPU_POOL: OnceLock<Mutex<Vec<HeadlessGpu>>> = OnceLock::new();
 

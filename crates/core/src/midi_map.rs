@@ -415,207 +415,28 @@ pub struct MidiProfile {
     pub mappings: Vec<MidiMapping>,
 }
 
-fn default_pad_notes() -> [u8; 8] {
-    [36, 37, 38, 39, 40, 41, 42, 43]
-}
+/// General MIDI drums on channel 10.
+pub const DEFAULT_PAD_NOTES: [u8; 8] = [36, 37, 38, 39, 40, 41, 42, 43];
 
-impl MidiProfile {
-    pub const BUILTIN_IDS: [&'static str; 3] = ["generic", "standard_cc", "minilab3_daw"];
-
-    pub fn by_id(id: &str) -> Self {
-        match id.trim().to_ascii_lowercase().as_str() {
-            "standard_cc" | "standard" => Self::standard_cc(),
-            "minilab3" | "minilab3_daw" | "minilab_3" | "arturia_minilab3" => Self::minilab3_daw(),
-            _ => Self::generic(),
-        }
-    }
-
-    pub fn cycle_builtin_id(current: &str, dir: isize) -> &'static str {
-        let idx = Self::BUILTIN_IDS
-            .iter()
-            .position(|&p| p == current)
-            .unwrap_or(0) as isize;
-        let len = Self::BUILTIN_IDS.len() as isize;
-        Self::BUILTIN_IDS[(idx + dir).rem_euclid(len) as usize]
-    }
-
-    /// Minimal generic profile: clean canvas for MIDI Learn + universal MMC transport.
-    ///
-    /// The device behind it is unknown. A synth would play pad feedback as drums, and a loopback
-    /// port would return it as playing, so nothing is sent.
-    pub fn generic() -> Self {
+/// What applies when no profile file does: a clean canvas for MIDI Learn + universal MMC transport.
+///
+/// The device behind it is unknown. A synth would play pad feedback as drums, and a loopback
+/// port would return it as playing, so nothing is sent.
+impl Default for MidiProfile {
+    fn default() -> Self {
         Self {
-            id: "generic".into(),
+            id: Self::GENERIC_ID.into(),
             name: "Generic MIDI".into(),
             feedback: FeedbackProtocol::None,
-            pad_channel: Some(9), // Channel 10 (0-indexed 9) standard GM drum/pad channel
-            pad_notes: default_pad_notes(),
+            pad_channel: Some(9),
+            pad_notes: DEFAULT_PAD_NOTES,
             mappings: Vec::new(),
         }
     }
+}
 
-    /// Plain CC profile for the knobs and faders of a MiniLab 3 in its Arturia or User programs,
-    /// from Arturia's published chart, plus transport on CC 105..109. Other controllers can be set
-    /// to send the same numbers. As with [`Self::generic`], the device is unknown and is sent nothing.
-    pub fn standard_cc() -> Self {
-        let mut id = 1u64;
-        let mut next = || {
-            let v = id;
-            id += 1;
-            v
-        };
-        let mut mappings = Vec::new();
-        for (slot, cc) in [74, 71, 76, 77, 93, 18, 19, 16].into_iter().enumerate() {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc { channel: None, cc },
-                MidiValueMode::Absolute,
-                MidiTarget::FocusedMacro { slot },
-            ));
-        }
-        for (lane_index, cc) in [82, 83, 85].into_iter().enumerate() {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc { channel: None, cc },
-                MidiValueMode::Absolute,
-                MidiTarget::LaneGain { lane_index },
-            ));
-        }
-        mappings.push(MidiMapping::new(
-            next(),
-            MidiSource::Cc {
-                channel: None,
-                cc: 17,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::Out {
-                    rack: crate::mixer::RackRef::Master,
-                    param: crate::mixer::OutParam::Gain,
-                },
-            },
-        ));
-        for (cc, action) in [
-            (105, MidiTransportAction::LoopToggle),
-            (106, MidiTransportAction::Stop),
-            (107, MidiTransportAction::PlayPause),
-            (108, MidiTransportAction::Record),
-            (109, MidiTransportAction::TapTempo),
-        ] {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc { channel: None, cc },
-                MidiValueMode::Trigger,
-                MidiTarget::Transport { action },
-            ));
-        }
-        Self {
-            id: "standard_cc".into(),
-            name: "Standard CC".into(),
-            feedback: FeedbackProtocol::None,
-            pad_channel: Some(9),
-            pad_notes: default_pad_notes(),
-            mappings,
-        }
-    }
-
-    /// Data-driven profile for Arturia MiniLab 3 in DAW mode (Shift+Pad 3 → DAW):
-    /// 8 encoders → Focused Macros 1–8, 4 faders → Lanes 1–3 + Master,
-    /// Main encoder → scroll/confirm, Shift+Pads 4–8 → Transport,
-    /// plus OLED display & RGB pad/transport LED feedback via `FeedbackProtocol::ArturiaDaw`.
-    pub fn minilab3_daw() -> Self {
-        let mut id = 1u64;
-        let mut next = || {
-            let v = id;
-            id += 1;
-            v
-        };
-        let mut mappings = Vec::new();
-        // 8 knobs in MiniLab 3 DAW mode (Channel 1 = 0).
-        for (slot, cc) in [86, 87, 89, 90, 110, 111, 116, 117].into_iter().enumerate() {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc {
-                    channel: Some(0),
-                    cc,
-                },
-                MidiValueMode::Absolute,
-                MidiTarget::FocusedMacro { slot },
-            ));
-        }
-        // 4 faders in MiniLab 3 DAW mode: CCs 14, 15, 30, 31 (0x0E, 0x0F, 0x1E, 0x1F).
-        for (lane_index, cc) in [14, 15, 30].into_iter().enumerate() {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc {
-                    channel: Some(0),
-                    cc,
-                },
-                MidiValueMode::Absolute,
-                MidiTarget::LaneGain { lane_index },
-            ));
-        }
-        mappings.push(MidiMapping::new(
-            next(),
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 31,
-            },
-            MidiValueMode::Absolute,
-            MidiTarget::Param {
-                address: ParamRef::Out {
-                    rack: crate::mixer::RackRef::Master,
-                    param: crate::mixer::OutParam::Gain,
-                },
-            },
-        ));
-        // Main encoder turn (CC 28, relative) & click (CC 118, trigger).
-        mappings.push(MidiMapping::new(
-            next(),
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 28,
-            },
-            MidiValueMode::RelativeSkip63,
-            MidiTarget::Transport {
-                action: MidiTransportAction::NavigateControl,
-            },
-        ));
-        mappings.push(MidiMapping::new(
-            next(),
-            MidiSource::Cc {
-                channel: Some(0),
-                cc: 118,
-            },
-            MidiValueMode::Trigger,
-            MidiTarget::Transport {
-                action: MidiTransportAction::ConfirmControl,
-            },
-        ));
-        // Shift + Pads 4..8 transport CCs (105..109).
-        for (cc, action) in [
-            (105, MidiTransportAction::LoopToggle),
-            (106, MidiTransportAction::Stop),
-            (107, MidiTransportAction::PlayPause),
-            (108, MidiTransportAction::Record),
-            (109, MidiTransportAction::TapTempo),
-        ] {
-            mappings.push(MidiMapping::new(
-                next(),
-                MidiSource::Cc { channel: None, cc },
-                MidiValueMode::Trigger,
-                MidiTarget::Transport { action },
-            ));
-        }
-        Self {
-            id: "minilab3_daw".into(),
-            name: "Arturia MiniLab 3 (DAW)".into(),
-            feedback: FeedbackProtocol::ArturiaDaw,
-            pad_channel: Some(9),
-            pad_notes: default_pad_notes(),
-            mappings,
-        }
-    }
+impl MidiProfile {
+    pub const GENERIC_ID: &'static str = "generic";
 
     pub fn validate(&self) -> Result<()> {
         crate::params::validate_entity_name(&self.id, 64, "MIDI profile id")?;
@@ -646,16 +467,92 @@ impl MidiProfile {
     }
 }
 
+/// The controller profiles on offer, each with an ID of its own. Generic MIDI is always among
+/// them and comes first.
+#[derive(Clone, Debug)]
+pub struct MidiProfileCatalog {
+    profiles: Vec<MidiProfile>,
+    warnings: Vec<String>,
+}
+
+impl Default for MidiProfileCatalog {
+    fn default() -> Self {
+        Self::new([], Vec::new())
+    }
+}
+
+impl MidiProfileCatalog {
+    /// The first profile with an ID wins, so list a musician's own before those that ship with
+    /// Cadence.
+    pub fn new(found: impl IntoIterator<Item = MidiProfile>, mut warnings: Vec<String>) -> Self {
+        let mut profiles = vec![MidiProfile::default()];
+        let mut ids = HashSet::new();
+        for profile in found {
+            if let Err(err) = profile.validate() {
+                warnings.push(format!("Skipped controller {}: {err:#}", profile.name));
+            } else if ids.insert(profile.id.clone()) {
+                if profile.id == MidiProfile::GENERIC_ID {
+                    profiles[0] = profile;
+                } else {
+                    profiles.push(profile);
+                }
+            }
+        }
+        Self { profiles, warnings }
+    }
+
+    pub fn profiles(&self) -> &[MidiProfile] {
+        &self.profiles
+    }
+
+    pub fn find(&self, id: &str) -> Option<&MidiProfile> {
+        self.profiles.iter().find(|profile| profile.id == id)
+    }
+
+    pub fn generic(&self) -> &MidiProfile {
+        &self.profiles[0]
+    }
+
+    /// Why any file that looked like a profile is missing from the list.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn builtin_profiles_validate_and_decode_relative_modes() {
-        for id in MidiProfile::BUILTIN_IDS {
-            let prof = MidiProfile::by_id(id);
-            prof.validate().unwrap();
-        }
+    fn a_catalog_offers_generic_first_and_one_profile_for_each_id() {
+        let named = |id: &str, name: &str| MidiProfile {
+            id: id.into(),
+            name: name.into(),
+            ..MidiProfile::default()
+        };
+        let names = |catalog: &MidiProfileCatalog| -> Vec<String> {
+            let profiles = catalog.profiles().iter();
+            profiles.map(|profile| profile.name.clone()).collect()
+        };
+        assert_eq!(names(&MidiProfileCatalog::default()), ["Generic MIDI"]);
+        let catalog = MidiProfileCatalog::new(
+            [
+                named("keys", "My keys"),
+                named("generic", "My start"),
+                named("keys", "Shipped keys"),
+                named("pads", ""),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(names(&catalog), ["My start", "My keys"]);
+        assert_eq!(catalog.generic().name, "My start");
+        assert_eq!(catalog.find("keys").unwrap().name, "My keys");
+        assert!(catalog.find("pads").is_none());
+        assert_eq!(catalog.warnings().len(), 1);
+    }
+
+    #[test]
+    fn relative_modes_decode_a_click_each_way() {
         assert_eq!(
             MidiValueMode::RelativeSigned.decode_relative_delta(1),
             Some(1)
@@ -724,12 +621,16 @@ mod tests {
         cfg.midi_mappings.push(mapping);
         assert!(cfg.validate().is_err());
 
-        let mut padded_id = MidiProfile::generic();
-        padded_id.id = format!("{}{}", " ".repeat(80), "valid");
+        let padded_id = MidiProfile {
+            id: format!("{}{}", " ".repeat(80), "valid"),
+            ..MidiProfile::default()
+        };
         assert!(padded_id.validate().is_err());
 
-        let mut padded_name = MidiProfile::generic();
-        padded_name.name = format!("{}{}", " ".repeat(100), "Valid Name");
+        let padded_name = MidiProfile {
+            name: format!("{}{}", " ".repeat(100), "Valid Name"),
+            ..MidiProfile::default()
+        };
         assert!(padded_name.validate().is_err());
     }
 }

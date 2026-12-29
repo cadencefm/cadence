@@ -512,6 +512,11 @@ impl App {
         };
         let profile_detail = match &custom_profile_path {
             Some(path) => format!("{} · {path}", profile.feedback.label()),
+            None if profile.id != self.config().midi_profile => format!(
+                "no profile '{}' in controllers · feedback: {}",
+                self.config().midi_profile,
+                profile.feedback.label()
+            ),
             None => format!(
                 "{} bindings · feedback: {}",
                 profile.mappings.len(),

@@ -1,7 +1,18 @@
 use crate::*;
 use cadence_core::material::Project;
-use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback, MidiTarget, TransportLedKind};
+use cadence_core::midi_map::{
+    FeedbackProtocol, MidiFeedback, MidiProfile, MidiProfileCatalog, MidiTarget, TransportLedKind,
+};
 use cadence_core::runtime::MidiMessage;
+
+/// The demo with the shipped MiniLab 3 profile among its controllers.
+fn app_with_minilab() -> App {
+    let file = include_bytes!("../../../../controllers/minilab3-daw.midi.json");
+    let profile = cadence_formats::midi_profile::parse_midi_profile_json(file).unwrap();
+    let io = MemoryHostIo::default();
+    io.set_controllers(MidiProfileCatalog::new([profile], Vec::new()));
+    App::new_with_host_io(Project::demo(), "test.json".into(), Arc::new(io)).unwrap()
+}
 
 #[test]
 fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
@@ -83,7 +94,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
 
 #[test]
 fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+    let mut app = app_with_minilab();
     let out = app
         .apply(Action::SetMidiProfile {
             profile: "minilab3_daw".into(),
@@ -159,7 +170,7 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
 
 #[test]
 fn turning_the_minilab_selector_back_returns_to_the_same_control() {
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+    let mut app = app_with_minilab();
     app.apply(Action::SetMidiProfile {
         profile: "minilab3_daw".into(),
     })
@@ -1297,4 +1308,31 @@ fn merged_midi_outcomes_preserve_unrelated_attacks_and_releases() {
         if [a.midi,b.midi,c.midi,d.midi,e.midi] == [60,67,60,60,67])
     );
     assert_eq!(app.held_midi_notes(), [60]);
+}
+
+#[test]
+fn a_controller_added_while_running_is_offered_and_a_missing_one_falls_back_to_generic() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.apply_config(cadence_core::config::UserConfig {
+        midi_profile: "studio".into(),
+        ..app.config().clone()
+    })
+    .unwrap();
+    assert_eq!(app.active_midi_profile(), MidiProfile::default());
+
+    let studio = MidiProfile {
+        id: "studio".into(),
+        name: "Studio keys".into(),
+        ..MidiProfile::default()
+    };
+    io.set_controllers(MidiProfileCatalog::new([studio.clone()], Vec::new()));
+    app.open_midi_profile_picker().unwrap();
+    assert_eq!(app.active_midi_profile(), studio);
+
+    app.apply(Action::SetMidiProfile {
+        profile: MidiProfile::GENERIC_ID.into(),
+    })
+    .unwrap();
+    assert_eq!(app.active_midi_profile(), MidiProfile::default());
 }

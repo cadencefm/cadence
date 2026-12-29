@@ -868,7 +868,7 @@ pub enum Action {
     CancelAudioRecord,
     /// Cycle software input monitoring (`Off` -> `Auto (Armed)` -> `On`).
     CycleInputMonitor,
-    /// Switch the active built-in MIDI controller profile (`generic`, `standard_cc`, `minilab3_daw`).
+    /// Switch to the MIDI controller profile whose file has this ID.
     SetMidiProfile {
         profile: String,
     },

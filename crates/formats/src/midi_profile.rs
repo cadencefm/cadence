@@ -1,10 +1,15 @@
-//! On-disk JSON persistence for [`MidiProfile`] (`.midi.json`).
+//! On-disk JSON persistence and discovery for [`MidiProfile`] (`.midi.json`).
 
 use crate::dto::config::MidiProfileDto;
 use anyhow::{Context, Result};
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
-use cadence_core::store::{read_bounded, write_atomic};
-use std::path::Path;
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::store::{read_bounded, write_atomic, BoundedFileWalker};
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+/// Files and folders looked at in all, so that a stray link cannot stall the editor.
+const MAX_SCAN_ITEMS: usize = 1024;
 
 /// Validate and serialize a [`MidiProfile`] to pretty JSON bytes with a trailing newline.
 pub fn write_midi_profile_json(profile: &MidiProfile) -> Result<Vec<u8>> {
@@ -37,4 +42,57 @@ pub fn load_midi_profile(path: &Path) -> Result<MidiProfile> {
     let bytes = read_bounded(path, MAX_MIDI_PROFILE_BYTES)
         .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
     parse_midi_profile_json(&bytes)
+}
+
+/// Read the profiles in the musician's `controllers` folder, beside their configuration, and
+/// then those that ship with Cadence.
+pub fn discover_midi_profiles() -> MidiProfileCatalog {
+    let roots = [
+        crate::config::default_config_dir(),
+        crate::resources::bundled_root(),
+    ];
+    let folders: Vec<_> = roots
+        .into_iter()
+        .flatten()
+        .map(|root| root.join("controllers"))
+        .collect();
+    discover_midi_profiles_in(&folders)
+}
+
+/// Read every `.midi.json` file under `folders`. Where two folders hold a profile with the same
+/// ID, the earlier folder's is used. A missing folder holds none.
+pub fn discover_midi_profiles_in(folders: &[PathBuf]) -> MidiProfileCatalog {
+    let mut found = Vec::new();
+    let mut warnings = Vec::new();
+    let mut walker = BoundedFileWalker::new(MAX_SCAN_ITEMS);
+    for folder in folders {
+        let mut here: HashMap<String, PathBuf> = HashMap::new();
+        let _ = walker.walk_root(folder, |path, _| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.to_ascii_lowercase().ends_with(".midi.json") {
+                return ControlFlow::Continue(());
+            }
+            match load_midi_profile(&path) {
+                Err(err) => warnings.push(format!("Skipped controller {name}: {err:#}")),
+                Ok(profile) => match here.get(&profile.id) {
+                    Some(first) => warnings.push(format!(
+                        "Skipped controller {name}: {} already has the id '{}'",
+                        first.file_name().unwrap_or_default().to_string_lossy(),
+                        profile.id
+                    )),
+                    None => {
+                        here.insert(profile.id.clone(), path.clone());
+                        found.push(profile);
+                    }
+                },
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    if walker.hit_item_limit {
+        warnings.push(format!(
+            "Stopped looking for controllers after {MAX_SCAN_ITEMS} files"
+        ));
+    }
+    MidiProfileCatalog::new(found, warnings)
 }

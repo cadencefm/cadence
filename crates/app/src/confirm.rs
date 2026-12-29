@@ -166,13 +166,16 @@ impl App {
                     "Clear All",
                     "CLEAR USER MIDI MAPPINGS",
                     format!(
-                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
+                        "Clear {count} user MIDI mapping{}? The profile's own bindings remain.",
                         if count == 1 { "" } else { "s" }
                     ),
                 )
             }
             ConfirmAction::SwitchMidiProfile(target_id) => {
-                let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
+                let target_name = self
+                    .controllers()
+                    .find(target_id)
+                    .map_or(target_id, |profile| &profile.name);
                 let detail = match (
                     self.midi().custom_profile(),
                     self.config().midi_mappings.len(),
@@ -252,7 +255,7 @@ impl App {
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
-                Ok(self.apply_builtin_midi_profile(&target_id, true))
+                self.switch_midi_profile(&target_id, true)
             }
         }
     }

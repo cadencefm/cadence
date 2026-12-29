@@ -78,7 +78,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     io.insert_preset("/virtual/studio/neon-acid.json", custom_preset.clone());
 
     // Seed a MIDI profile `.json` to verify Open tab routes it cleanly too.
-    let midi_prof = MidiProfile::minilab3_daw();
+    let midi_prof = MidiProfile::default();
     io.insert_midi_profile("/virtual/studio/studio-pad.json", midi_prof);
 
     // Build an external PresetCatalog from a synthetic temp dir (Synth + Kit Rack) and wire into MemoryHostIo.
@@ -877,6 +877,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
         ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
             self.0.save_filter_grooves_file(path, grooves)
+        }
+        fn discover_midi_profiles(&self) -> cadence_core::midi_map::MidiProfileCatalog {
+            self.0.discover_midi_profiles()
         }
         fn load_midi_profile(
             &self,

@@ -1,6 +1,6 @@
 use crate::common::{
-    build_showcase_project, build_snapshot, rack_id_named, render_checked, repo_root, with_gpu,
-    write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+    app_with_controllers, build_showcase_project, build_snapshot, rack_id_named, render_checked,
+    repo_root, with_gpu, write_test_wav, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, ModuleVisualView, OverlayView, RackLensVisualView, RackTab};
 use cadence_app::workflow::SoundChoice;
@@ -520,7 +520,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
 
         // 4. Rack Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
         let (midi_proj, midi_path) = build_showcase_project();
-        let mut midi_app = App::new_in_memory(midi_proj, midi_path).unwrap();
+        let mut midi_app = app_with_controllers(midi_proj, midi_path);
         midi_app
             .apply(Action::SetMidiProfile {
                 profile: "minilab3_daw".into(),

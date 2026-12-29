@@ -420,14 +420,9 @@ impl Preferences {
     pub(crate) fn profile_path(&mut self, path: &Path) {
         self.config.midi_profile_path = Some(path.to_owned());
     }
-    pub(crate) fn builtin_profile(&mut self, id: &str, clear: bool) -> MidiProfile {
-        let profile = MidiProfile::by_id(id);
+    pub(crate) fn listed_profile(&mut self, id: String) {
         self.config.midi_profile_path = None;
-        self.config.midi_profile.clone_from(&profile.id);
-        if clear {
-            self.clear_mappings();
-        }
-        profile
+        self.config.midi_profile = id;
     }
 
     pub(crate) fn clear_mappings(&mut self) -> usize {

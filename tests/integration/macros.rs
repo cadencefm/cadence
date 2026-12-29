@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn app_demo() -> App {
-    App::new_in_memory(Project::demo(), PathBuf::from("macros.json")).unwrap()
+    crate::common::app_with_controllers(Project::demo(), PathBuf::from("macros.json"))
 }
 
 fn channel_rms_lr(pcm: &[[i16; 2]], start_frame: usize, end_frame: usize) -> (f32, f32) {

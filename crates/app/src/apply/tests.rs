@@ -712,10 +712,10 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
 
     // MIDI & Audio input config actions.
     app.apply(Action::SetMidiProfile {
-        profile: "minilab3_daw".into(),
+        profile: "generic".into(),
     })
     .unwrap();
-    assert_eq!(app.config().midi_profile, "minilab3_daw");
+    assert_eq!(app.config().midi_profile, "generic");
     assert!(app
         .apply(Action::SetMidiProfile {
             profile: "not_a_profile".into(),

@@ -1,6 +1,6 @@
 use crate::common::{
-    build_snapshot, lane_id_named, node_id_named, rack_id_named, render_checked, voice_param_addr,
-    with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    app_with_controllers, build_snapshot, lane_id_named, node_id_named, rack_id_named,
+    render_checked, voice_param_addr, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, DevicesTab};
 use cadence_app::{Action, App, DeckKind};
@@ -20,7 +20,7 @@ use cadence_gui::theme::Theme;
 use std::path::PathBuf;
 
 fn setup_macro_showcase_app() -> App {
-    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("macros_gpu.json")).unwrap();
+    let mut app = app_with_controllers(Project::demo(), PathBuf::from("macros_gpu.json"));
     app.apply_config(cadence_core::config::UserConfig {
         midi_pickup: false,
         show_output_monitor: app.monitor_visible(),
@@ -736,8 +736,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
 
-        let mut app =
-            App::new_in_memory(Project::demo(), PathBuf::from("devices_gpu.json")).unwrap();
+        let mut app = app_with_controllers(Project::demo(), PathBuf::from("devices_gpu.json"));
         app.apply(Action::Play { playing: true }).unwrap();
         assert!(app
             .observe_midi_ports(

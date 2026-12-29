@@ -7,7 +7,7 @@ use cadence_app::App;
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
-use cadence_core::midi_map::MidiProfile;
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
@@ -128,6 +128,9 @@ impl HostIo for TestOsHostIo {
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
         cadence_formats::filter_grooves::save_filter_grooves_file(path, grooves)
+    }
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        cadence_formats::midi_profile::discover_midi_profiles_in(&[repo_root().join("controllers")])
     }
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         cadence_formats::midi_profile::load_midi_profile(path)

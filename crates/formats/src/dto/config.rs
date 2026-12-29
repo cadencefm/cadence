@@ -6,10 +6,11 @@ use cadence_core::filter_patterns::FilterEnvPreset;
 use cadence_core::follow::FollowMode;
 use cadence_core::midi_map::{
     FeedbackProtocol, MidiMapping, MidiPadMode, MidiProfile, MidiSource, MidiTarget,
-    MidiTransportAction, MidiValueMode,
+    MidiTransportAction, MidiValueMode, DEFAULT_PAD_NOTES,
 };
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn default_one() -> f32 {
@@ -21,11 +22,11 @@ fn default_true() -> bool {
 }
 
 fn default_pad_notes() -> [u8; 8] {
-    [36, 37, 38, 39, 40, 41, 42, 43]
+    DEFAULT_PAD_NOTES
 }
 
 fn default_midi_profile() -> String {
-    "generic".into()
+    MidiProfile::GENERIC_ID.into()
 }
 
 fn default_scale() -> String {
@@ -214,9 +215,12 @@ impl From<MidiTargetDto> for MidiTarget {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiMappingDto {
-    pub id: u64,
+    /// A profile numbers any mapping that leaves this out.
     #[serde(default)]
-    pub label: String,
+    pub id: u64,
+    /// Named after its target when left out.
+    #[serde(default)]
+    pub label: Option<String>,
     pub source: MidiSourceDto,
     #[serde(default)]
     pub mode: ChoiceDto<MidiValueMode>,
@@ -235,7 +239,7 @@ impl From<&MidiMapping> for MidiMappingDto {
     fn from(m: &MidiMapping) -> Self {
         Self {
             id: m.id,
-            label: m.label.clone(),
+            label: Some(m.label.clone()),
             source: m.source.into(),
             mode: m.mode.into(),
             target: m.target.into(),
@@ -249,12 +253,13 @@ impl From<&MidiMapping> for MidiMappingDto {
 
 impl From<MidiMappingDto> for MidiMapping {
     fn from(dto: MidiMappingDto) -> Self {
+        let target = MidiTarget::from(dto.target);
         Self {
             id: dto.id,
-            label: dto.label,
+            label: dto.label.unwrap_or_else(|| target.default_label()),
             source: dto.source.into(),
             mode: dto.mode.into_inner(),
-            target: dto.target.into(),
+            target,
             min: dto.min,
             max: dto.max,
             invert: dto.invert,
@@ -321,7 +326,12 @@ impl From<&MidiProfile> for MidiProfileDto {
 }
 
 impl From<MidiProfileDto> for MidiProfile {
-    fn from(dto: MidiProfileDto) -> Self {
+    fn from(mut dto: MidiProfileDto) -> Self {
+        let taken: HashSet<u64> = dto.mappings.iter().map(|m| m.id).collect();
+        let unnumbered = dto.mappings.iter_mut().filter(|m| m.id == 0);
+        for (mapping, id) in unnumbered.zip((1..).filter(|id| !taken.contains(id))) {
+            mapping.id = id;
+        }
         Self {
             id: dto.id,
             name: dto.name,
