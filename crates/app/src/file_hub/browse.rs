@@ -1,6 +1,7 @@
 //! File Hub directory listing, bounded header peek/preview, row builders, and Quick/Browse/Import navigation.
 use super::{FileEntryKind, FileHubEntry, FileHubState, FileHubTab};
 use crate::*;
+use cadence_core::store::BundleFolder;
 use std::collections::HashSet;
 
 /// Maximum recent projects listed on the unfiltered Quick Open tab so Bundled Examples and
@@ -150,7 +151,8 @@ pub(super) fn is_take_jsonl_path(path: &Path) -> bool {
 }
 
 fn is_portable_bundle_dir(io: &dyn HostIo, dir: &Path) -> bool {
-    io.is_file(&dir.join("project.json")) && io.is_dir(&dir.join("samples"))
+    let bundle = BundleFolder::at(dir);
+    io.is_file(&bundle.project) && io.is_dir(&bundle.samples)
 }
 
 pub(super) fn classify_json(path: &Path) -> FileEntryKind {
@@ -184,10 +186,10 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
         FileEntryKind::ParentDir => "Go to parent directory".into(),
         FileEntryKind::Dir => format!("Folder · {}", path.display()),
         FileEntryKind::Bundle => {
-            let proj_preview =
-                peek_file_preview(io, &path.join("project.json"), FileEntryKind::Project);
+            let bundle = BundleFolder::at(path);
+            let proj_preview = peek_file_preview(io, &bundle.project, FileEntryKind::Project);
             let sample_count = io
-                .read_dir(&path.join("samples"))
+                .read_dir(&bundle.samples)
                 .map(|entries| entries.into_iter().filter(|e| e.is_file).count())
                 .unwrap_or(0);
             format!(
@@ -699,9 +701,8 @@ impl App {
                             self.navigate_file_hub_dir(hub, entry.path);
                         }
                         FileEntryKind::Bundle => {
-                            return self.request_project(ProjectRequest::Open(
-                                entry.path.join("project.json"),
-                            ));
+                            let song = BundleFolder::at(&entry.path).project;
+                            return self.request_project(ProjectRequest::Open(song));
                         }
                         FileEntryKind::Take => {
                             return self.load_or_confirm_take(entry.path);

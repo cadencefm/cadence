@@ -7,6 +7,7 @@ use cadence_core::params::{ParamRef, RackParam, ZoneParam};
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
 use cadence_core::score::ScoreWindow;
+use cadence_core::store::Destination;
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
 use cadence_formats::rbs::{
     import_rbs_bytes, import_rbs_bytes_with_presets, import_rbs_file, peek_rbs_header,
@@ -2699,7 +2700,12 @@ fn launch_import_save_as_leaves_a_neighboring_native_project_intact() {
     std::fs::write(&source, SyntheticRbs::new(2).build("Tour")).unwrap();
     let native = source.with_extension("cadence.json");
     let original = Project::empty();
-    cadence_formats::project::save_document(&native, &original, &LiveFlags::default()).unwrap();
+    cadence_formats::project::save_document(
+        &Destination::unused(&native),
+        &original,
+        &LiveFlags::default(),
+    )
+    .unwrap();
     let script = dir.path().join("save-on-quit.jsonl");
     std::fs::write(
         &script,

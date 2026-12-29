@@ -235,6 +235,7 @@ mod tests {
     use cadence_app::Action;
     use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
     use cadence_core::mixer::RackRef;
+    use cadence_core::store::Destination;
     use cadence_core::store::SessionDir;
     use cadence_formats::project::load_document;
     use std::path::Path;
@@ -297,7 +298,9 @@ mod tests {
 
         fn save(&mut self) {
             let path = self.app.document().save_path().clone();
-            self.act(Action::Save { path });
+            self.act(Action::Save {
+                to: Destination::unused(path),
+            });
             assert!(!self.app.dirty());
         }
 

@@ -1,6 +1,7 @@
 //! Performing over the arrangement through the real application session.
 use cadence_app::{Action, App, KeyStep, StageChoice};
 use cadence_core::domain::Velocity;
+use cadence_core::store::Destination;
 use cadence_core::{
     material::{
         Boundary, Edit, EditTiming, Id, Launchable, LiveFlags, Node, NodeBody, PhaseMode, Project,
@@ -456,7 +457,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
     .unwrap();
     advance(&mut app, 16);
     app.apply(Action::SaveTake {
-        path: Some(path.clone()),
+        to: Some(Destination::unused(path.clone())),
     })
     .unwrap();
     let take = load_take(&path).unwrap();
@@ -480,7 +481,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
             take.header.start_step,
             take.steps() + 16,
             Vec::new(),
-            &out,
+            &Destination::unused(&out),
             48_000,
         )
         .unwrap();
@@ -661,7 +662,7 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
         take.header.start_step,
         take.steps().min(128),
         Vec::new(),
-        &wav_path,
+        &Destination::unused(&wav_path),
         8_000,
     )
     .unwrap();
@@ -1125,7 +1126,7 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     assert!(app.playing());
 
     app.apply(Action::SaveTake {
-        path: Some(take_path.clone()),
+        to: Some(Destination::unused(take_path.clone())),
     })
     .unwrap();
     let take = load_take(&take_path).unwrap();
@@ -1149,7 +1150,7 @@ fn arbitrary_length_take_past_256_bars_compiles_and_renders() {
         advance(&mut app, 20 * 16);
     }
     app.apply(Action::SaveTake {
-        path: Some(take_path.clone()),
+        to: Some(Destination::unused(take_path.clone())),
     })
     .unwrap();
     let take = load_take(&take_path).unwrap();

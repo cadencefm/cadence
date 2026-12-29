@@ -17,6 +17,7 @@ use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::ParamRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::runtime::AudioSnapshot;
+use cadence_core::store::Destination;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -915,7 +916,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     let nested_save = PathBuf::from("/virtual/nested/remixed.json");
     let out = app
         .apply(Action::Save {
-            path: nested_save.clone(),
+            to: Destination::unused(nested_save.clone()),
         })
         .unwrap();
     assert!(out.samples_changed);
@@ -938,7 +939,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     let preset_path = PathBuf::from("/virtual/presets/kick.preset.json");
     app.apply(Action::SavePreset {
         rack: rack_id,
-        path: preset_path.clone(),
+        to: Destination::unused(preset_path.clone()),
     })
     .unwrap();
     let parsed = io.saved_preset(&preset_path).expect("saved preset");
@@ -1058,7 +1059,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     app.advance(1);
     app.apply(Action::Play { playing: false }).unwrap();
     app.apply(Action::SaveTake {
-        path: Some(saved_take.clone()),
+        to: Some(Destination::unused(saved_take.clone())),
     })
     .unwrap();
 

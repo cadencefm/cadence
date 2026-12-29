@@ -1,5 +1,6 @@
 use cadence_app::keys::{KeyCode, KeyEvent, KeyModifiers};
 use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_core::store::Destination;
 use cadence_core::{
     material::{Node, NodeBody, PhaseMode, Project, VoiceSlots},
     music::NoteEvent,
@@ -72,7 +73,7 @@ fn ids_are_never_reused_after_undo_or_loaded_project_history() {
         },
     ));
     cadence_formats::project::save_document(
-        &path,
+        &Destination::unused(&path),
         &other,
         &cadence_core::material::LiveFlags::default(),
     )
@@ -99,7 +100,7 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let mut other = a.project().clone();
     other.title = cadence_core::domain::SongName::parse("Other project").unwrap();
     cadence_formats::project::save_document(
-        &path,
+        &Destination::unused(&path),
         &other,
         &cadence_core::material::LiveFlags::default(),
     )

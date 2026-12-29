@@ -1,6 +1,7 @@
 //! Native project identities across documents, recovery and embedded take records.
 
 use cadence_core::material::{LiveFlags, Project, VERSION};
+use cadence_core::store::Destination;
 use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::TAKE_VERSION;
 use cadence_formats::preview::peek_json_summary;
@@ -87,7 +88,8 @@ fn rejected_bundle_and_session_files_are_left_intact() {
     assert!(recovery.contains(&snapshot.display().to_string()));
     let mut invalid = Project::empty();
     invalid.version = version;
-    assert!(save_document(&path, &invalid, &LiveFlags::default()).is_err());
+    let to = Destination::replacing(&path);
+    assert!(save_document(&to, &invalid, &LiveFlags::default()).is_err());
     assert_eq!(fs::read(path).unwrap(), bytes);
     assert_eq!(fs::read(snapshot).unwrap(), bytes);
 }

@@ -931,6 +931,15 @@ fn save_dialog(title: &str, suggested: &Path, kind: &str, extension: &str) -> Op
     dialog.save_file()
 }
 
+/// Open on `suggested` itself once it is there, and before that where it would go.
+fn folder_dialog(title: &str, suggested: &Path) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some(folder) = nearest_folder(&suggested.join("inside")) {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.pick_folder()
+}
+
 /// The folder `file` is in, or the closest one above it that is there.
 fn nearest_folder(file: &Path) -> Option<PathBuf> {
     let above = file.ancestors().skip(1);
@@ -957,9 +966,9 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
             "Cadence Project",
             "json",
         ),
-        FileDialogRequest::SaveBundleDir => rfd::FileDialog::new()
-            .set_title("Choose Folder for Portable Project Bundle")
-            .pick_folder(),
+        FileDialogRequest::SaveBundleDir { suggested } => {
+            folder_dialog("Choose Folder for Portable Project Bundle", suggested)
+        }
         FileDialogRequest::SaveRackPreset { suggested } => save_dialog(
             "Save Instrument Preset As",
             suggested,
@@ -985,9 +994,9 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
         FileDialogRequest::ExportWav { suggested } => {
             save_dialog("Export Stereo WAV", suggested, "WAV Audio", "wav")
         }
-        FileDialogRequest::ExportStemsDir => rfd::FileDialog::new()
-            .set_title("Choose Folder for Master + Voice Rack Stems")
-            .pick_folder(),
+        FileDialogRequest::ExportStemsDir { suggested } => {
+            folder_dialog("Choose Folder for Master + Voice Rack Stems", suggested)
+        }
         FileDialogRequest::PickSampleDir => rfd::FileDialog::new()
             .set_title("Add Sample Library Directory")
             .pick_folder(),

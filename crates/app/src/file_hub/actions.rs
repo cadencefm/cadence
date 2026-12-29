@@ -5,22 +5,34 @@ use super::{
     FileHubTab,
 };
 use crate::midi::ProfileChoice;
+use crate::saving::{AfterSave, Approved, Consent, Save};
 use crate::*;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
 use std::collections::HashMap;
 
-/// What saving does with a file that is already there and isn't the one in use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OtherFile {
-    Leave,
-    /// The musician has agreed to replace it.
-    Replace,
+impl FileHubState {
+    /// What follows a song saved from here. The question that waits for it stays in the sheet, so
+    /// a save that is called off can still be tried again.
+    fn when_saved(&self) -> AfterSave {
+        AfterSave::CloseHub(self.after_save.clone().map(Box::new))
+    }
+}
+
+impl ExportMode {
+    /// The system's dialog asks before it hands over a WAV that is there. Choosing a folder says
+    /// nothing about what is in it.
+    fn dialog_consent(self) -> Consent {
+        match self {
+            Self::MasterWav => Consent::Given,
+            Self::MasterAndStems => Consent::Ask,
+        }
+    }
 }
 
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
-    pub fn save_portable_bundle_to(&mut self, target_dir: &Path) -> Result<BundleReport> {
+    pub(crate) fn write_portable_bundle(&mut self, folder: &Approved) -> Result<BundleReport> {
         let resolved: HashMap<_, _>;
         let paths = if let Some(original) = self.overlays().preview_document(self.doc()) {
             &original.samples
@@ -33,7 +45,7 @@ impl App {
             self.doc(),
             self.committed_project(),
             paths,
-            target_dir,
+            folder.to(),
         )?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
@@ -51,15 +63,22 @@ impl App {
         Ok(report)
     }
 
-    /// Build a rich `ExportRequest` from custom parameters.
-    pub fn build_export_request(
+    fn active_rack_preset(&self, path: PathBuf) -> Result<Save> {
+        let rack = self
+            .active_voice_rack_id()
+            .context("Select a Voice Rack to save as a preset")?;
+        self.rack_preset(rack, path)
+    }
+
+    /// The song or take to export, checked before anything is asked or written.
+    pub(crate) fn plan_export(
         &self,
         path: PathBuf,
         mode: ExportMode,
         scope: ExportScopeKind,
         custom_bars: u32,
         sample_rate: u32,
-    ) -> Result<ExportRequest> {
+    ) -> Result<Save> {
         ensure!(
             scope.mode(mode) == mode,
             "Active Take exports a single stereo WAV"
@@ -95,33 +114,27 @@ impl App {
         if matches!(source, ExportSource::Arrangement { .. }) {
             self.ensure_samples_ready()?;
         }
-        Ok(ExportRequest {
+        Ok(Save::Export {
             path,
             source,
             sample_rate,
         })
     }
 
-    /// Save the active MIDI profile, learned controls included, and go on using it from its file.
-    fn save_active_midi_profile(&mut self, path: &Path, other: OtherFile) -> Result<()> {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let there = self.io().exists(path);
-        if there {
+    /// A slip in a profile edited by hand stays there to be mended, whoever asks to replace it.
+    pub(crate) fn check_midi_profile_readable(&self, path: &Path) -> Result<()> {
+        if self.io().exists(path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             let read = self.io().load_midi_profile(path);
             read.with_context(|| format!("Left {name} as it was, because Cadence cannot read it"))?;
         }
-        // Changes made to the file by hand since the last look belong in what is saved.
-        self.rescan_controllers();
-        let place = |path: &Path| self.io().canonicalize(path).ok();
-        let in_use = self
-            .active_midi_profile_file()
-            .filter(|file| place(file).is_some_and(|file| place(path) == Some(file)));
-        ensure!(
-            !there || in_use.is_some() || other == OtherFile::Replace,
-            "{name} is another controller. Choose another name, or press F to replace it."
-        );
-        // Typed in another letter case, it is still the same file.
-        let path = in_use.as_deref().unwrap_or(path);
+        Ok(())
+    }
+
+    /// Save the active MIDI profile, learned controls included, and go on using it from its file.
+    pub(crate) fn write_midi_profile(&mut self, to: &Approved) -> Result<()> {
+        let path = to.path();
+        self.check_midi_profile_readable(path)?;
         let mut prof = self.active_midi_profile();
         let id = MidiProfile::id_for_file(path);
         if prof.id != id {
@@ -131,7 +144,7 @@ impl App {
         }
         let mappings = self.effective_midi_mappings();
         prof.set_mappings(mappings.into_iter().map(|(mapping, _)| mapping));
-        self.io().save_midi_profile(path, &prof)?;
+        self.io().save_midi_profile(to.to(), &prof)?;
         self.use_saved_midi_profile(path, prof);
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
@@ -168,30 +181,12 @@ impl App {
             ),
             |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
         );
-        let export = self.build_export_request(path, mode, scope, custom_bars, sample_rate)?;
+        let shown = path.display().to_string();
+        let export = self.plan_export(path, mode, scope, custom_bars, sample_rate)?;
         if let Some(hub) = self.overlays_mut().file_hub_mut() {
-            hub.set_export_dest(export.path.display().to_string());
+            hub.set_export_dest(shown);
         }
-        Ok(Outcome {
-            export: Some(export),
-            ..Outcome::default()
-        })
-    }
-
-    /// Only a successful project save in the originating sheet can resume
-    /// its confirmation. A host save or another sheet cannot accept it.
-    fn save_hub_project(
-        &mut self,
-        path: PathBuf,
-        dispatch: Option<&mut FileHubState>,
-    ) -> Result<Outcome> {
-        let mut out = self.apply_save(path)?;
-        let mut frame = self.overlays_mut().take_file_hub();
-        let hub = dispatch.or(frame.as_deref_mut());
-        if let Some(action) = hub.and_then(|hub| hub.after_save.take()) {
-            out.merge(self.execute_confirmed_action(action)?);
-        }
-        Ok(out)
+        self.save(export, mode.dialog_consent())
     }
 
     fn finish_project_dialog(&mut self, request: &ProjectSaveRequest) -> Option<&mut FileHubState> {
@@ -236,41 +231,39 @@ impl App {
                     .finish_project_dialog(&request)
                     .context("Save As prompt is no longer active")?;
                 hub.save_as_path = path.display().to_string();
-                self.save_hub_project(path, None)
+                let then = hub.when_saved();
+                self.save(Save::Project { path, then }, Consent::Given)
             }
-            FileDialogRequest::SaveBundleDir => {
+            FileDialogRequest::SaveBundleDir { .. } => {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.bundle_dir = path.display().to_string();
                 }
-                self.save_portable_bundle_to(&path)?;
-                Ok(Outcome::default())
+                // Choosing a folder says nothing about what is in it.
+                self.save(Save::Bundle(path), Consent::Ask)
             }
             FileDialogRequest::SaveRackPreset { .. } => {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.preset_path = path.display().to_string();
                 }
-                self.save_active_rack_preset(&path)?;
-                Ok(Outcome::default())
+                self.save(self.active_rack_preset(path)?, Consent::Given)
             }
             FileDialogRequest::SaveMidiProfile { .. } => {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.midi_profile_path = path.display().to_string();
                 }
-                // The system's own dialog asks before it hands over a file that is already there.
-                self.save_active_midi_profile(&path, OtherFile::Replace)?;
-                Ok(Outcome::default())
+                self.save(Save::MidiProfile(path), Consent::Given)
             }
             FileDialogRequest::SaveTake { .. } => {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.take_path = path.display().to_string();
                 }
-                self.save_take_action(Some(path))
+                self.save_take_as(path, Consent::Given)
             }
             FileDialogRequest::ImportAsset => self.import_file_hub_asset(&path, false),
             FileDialogRequest::ExportWav { .. } => {
                 self.apply_export_dialog_result(ExportMode::MasterWav, path)
             }
-            FileDialogRequest::ExportStemsDir => {
+            FileDialogRequest::ExportStemsDir { .. } => {
                 self.apply_export_dialog_result(ExportMode::MasterAndStems, path)
             }
             FileDialogRequest::PickSampleDir => {
@@ -367,7 +360,9 @@ impl App {
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
-                2 => FileDialogRequest::SaveBundleDir,
+                2 => FileDialogRequest::SaveBundleDir {
+                    suggested: hub.bundle_dir.clone().into(),
+                },
                 3 => FileDialogRequest::SaveRackPreset {
                     suggested: suggested(&hub.preset_path, "instrument.preset.json"),
                 },
@@ -391,7 +386,9 @@ impl App {
                 ExportMode::MasterWav => FileDialogRequest::ExportWav {
                     suggested: suggested(hub.export_dest(), "mix.wav"),
                 },
-                ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
+                ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir {
+                    suggested: hub.export_dest().into(),
+                },
             },
         };
         self.set_status("Opening native OS file dialog…");
@@ -440,29 +437,24 @@ impl App {
                     } else {
                         PathBuf::from(&hub.save_as_path)
                     };
-                    ensure!(
-                        (!self.doc().is_untitled() && hub.after_save.is_none())
-                            || !self.io().exists(&path),
-                        "File already exists. Choose another path in Save Project As."
-                    );
-                    return self.save_hub_project(path, Some(hub));
+                    let then = hub.when_saved();
+                    return self.save(Save::Project { path, then }, Consent::Ask);
                 }
                 2 => {
                     let dir = PathBuf::from(&hub.bundle_dir);
-                    self.save_portable_bundle_to(&dir)?;
-                    return Ok(Outcome::default());
+                    return self.save(Save::Bundle(dir), Consent::Ask);
                 }
                 3 => {
                     let path = PathBuf::from(&hub.preset_path);
-                    self.save_active_rack_preset(&path)?;
+                    return self.save(self.active_rack_preset(path)?, Consent::Ask);
                 }
                 4 => {
                     let path = PathBuf::from(&hub.midi_profile_path);
-                    self.save_active_midi_profile(&path, OtherFile::Leave)?;
+                    return self.save(Save::MidiProfile(path), Consent::Ask);
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);
-                    return self.save_take_action(Some(path));
+                    return self.save_take_as(path, Consent::Ask);
                 }
                 _ => {}
             },
@@ -541,18 +533,14 @@ impl App {
                     hub.editing_field = Some(hub.export_dest().to_owned());
                 } else if hub.cursor == 4 {
                     hub.editing_export = false;
-                    let export = self.build_export_request(
+                    let export = self.plan_export(
                         PathBuf::from(hub.export_dest()),
                         hub.export_mode(),
                         hub.export_scope,
                         hub.export_custom_bars,
                         hub.export_sample_rate,
                     )?;
-                    self.set_status(format!("Rendering → {}…", export.path.display()));
-                    return Ok(Outcome {
-                        export: Some(export),
-                        ..Outcome::default()
-                    });
+                    return self.save(export, Consent::Ask);
                 } else {
                     adjust_row(hub, 1);
                 }

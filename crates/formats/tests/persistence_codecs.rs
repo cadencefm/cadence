@@ -23,6 +23,7 @@ use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{module_sample_key, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
+use cadence_core::store::Destination;
 use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
@@ -209,7 +210,7 @@ fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknow
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.json");
-    save_document(&path, &p, &flags).unwrap();
+    save_document(&Destination::unused(&path), &p, &flags).unwrap();
     let raw_text = fs::read_to_string(&path).unwrap();
     assert!(raw_text.ends_with('\n') && !raw_text.ends_with("\n\n"));
 
@@ -290,12 +291,12 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     let synth_path = dir.path().join("lead.preset.json");
     let mut synth_preset =
         RackPreset::new("My Synth", Some("Lead".into()), RackPatch::default_synth());
-    save_preset(&synth_path, &synth_preset).unwrap();
+    save_preset(&Destination::unused(&synth_path), &synth_preset).unwrap();
     assert_eq!(load_preset(&synth_path).unwrap(), synth_preset);
     assert_eq!(synth_preset.version, RACK_PRESET_VERSION);
     let prev = fs::read(&synth_path).unwrap();
     synth_preset.patch.cutoff_hz = f32::NAN;
-    assert!(save_preset(&synth_path, &synth_preset).is_err());
+    assert!(save_preset(&Destination::replacing(&synth_path), &synth_preset).is_err());
     assert_eq!(fs::read(&synth_path).unwrap(), prev);
 
     for tmpl in RackTemplate::ALL {
@@ -317,7 +318,7 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
         let bytes = write_midi_profile_json(prof).unwrap();
         let p = dir.path().join(format!("{}.midi.json", prof.id));
         assert_eq!(parse_midi_profile_json(&p, &bytes).unwrap(), *prof);
-        save_midi_profile(&p, prof).unwrap();
+        save_midi_profile(&Destination::unused(&p), prof).unwrap();
         assert_eq!(load_midi_profile(&p).unwrap(), *prof);
     }
     let huge_midi = dir.path().join("oversized.midi.json");
@@ -479,7 +480,7 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
         src_dir.path(),
         &library,
         &hints,
-        &bundle_dir,
+        &Destination::unused(&bundle_dir),
     )
     .unwrap();
     assert_eq!(report.samples_copied, 2);
@@ -525,10 +526,42 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
         src_dir.path(),
         &library,
         &hints,
-        &bundle_dir,
+        &Destination::replacing(&bundle_dir),
     )
     .unwrap_err();
     assert_eq!(files(), before);
+}
+
+#[test]
+fn a_bundle_keeps_every_other_sound_already_in_its_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("kick.wav");
+    fs::write(&source, b"RIFF0000WAVE").unwrap();
+    let mut kit = RackPatch::default_kit();
+    kit.zones = vec![RackZone::sample_pad(1, "Kick", 36, "./kick.wav")];
+    let mut project = Project::demo();
+    project.racks.push(Rack::voice(9999, "Kit", kit));
+
+    let folder = home.path().join("set");
+    fs::create_dir_all(folder.join("samples")).unwrap();
+    let theirs = folder.join("samples/kick.wav");
+    fs::write(&theirs, b"RIFF1111WAVE").unwrap();
+    let bundle = |to: &Destination| {
+        let library = SampleLibrary::from_roots_only(&[], None);
+        let flags = LiveFlags::default();
+        save_portable_bundle(&project, &flags, home.path(), &library, &HashMap::new(), to)
+    };
+    bundle(&Destination::unused(&folder)).unwrap();
+    // Bundled again, the same sound takes no second name.
+    bundle(&Destination::replacing(&folder)).unwrap();
+    assert_eq!(fs::read(&theirs).unwrap(), b"RIFF1111WAVE");
+    let ours = folder.join("samples/kick-2.wav");
+    assert_eq!(fs::read(ours).unwrap(), b"RIFF0000WAVE");
+    assert_eq!(fs::read_dir(folder.join("samples")).unwrap().count(), 2);
+
+    let song = fs::read(folder.join("project.json")).unwrap();
+    bundle(&Destination::unused(&folder)).unwrap_err();
+    assert_eq!(fs::read(folder.join("project.json")).unwrap(), song);
 }
 
 #[test]
@@ -776,7 +809,7 @@ fn preset_catalog_scanner_respects_priority_limits_and_skips_groove_banks() {
         )
         .unwrap();
     save_preset(
-        &proj_presets.join("synth/acid-303.json"),
+        &Destination::unused(proj_presets.join("synth/acid-303.json")),
         &RackPreset::new("Acid 303", Some("Bass".into()), p_override),
     )
     .unwrap();
@@ -793,12 +826,12 @@ fn preset_catalog_scanner_respects_priority_limits_and_skips_groove_banks() {
         )
         .unwrap();
     save_preset(
-        &global_presets.join("synth/acid-303.json"),
+        &Destination::unused(global_presets.join("synth/acid-303.json")),
         &RackPreset::new("Acid 303", Some("Bass".into()), p_global),
     )
     .unwrap();
     save_preset(
-        &global_presets.join("kits/tr-808.json"),
+        &Destination::unused(global_presets.join("kits/tr-808.json")),
         &RackPreset::new("TR-808", Some("Drum Kits".into()), RackPatch::default_kit()),
     )
     .unwrap();
@@ -838,7 +871,7 @@ fn preset_catalog_scanner_respects_priority_limits_and_skips_groove_banks() {
     let limit_dir = tempfile::tempdir().unwrap();
     for i in 0..12 {
         save_preset(
-            &limit_dir.path().join(format!("patch-{i:02}.json")),
+            &Destination::unused(limit_dir.path().join(format!("patch-{i:02}.json"))),
             &RackPreset::new(
                 format!("Patch {i:02}"),
                 Some("Synth".into()),
@@ -1239,7 +1272,7 @@ fn a_controllers_folder_that_cannot_be_opened_is_named_at_any_depth() {
     let shut = own.join("stage");
     fs::create_dir_all(&shut).unwrap();
     save_midi_profile(
-        &shut.join("keys.midi.json"),
+        &Destination::unused(shut.join("keys.midi.json")),
         MidiProfileCatalog::default().generic(),
     )
     .unwrap();

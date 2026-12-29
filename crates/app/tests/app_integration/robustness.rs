@@ -8,6 +8,7 @@ use cadence_core::material::{Edit, NodeBody, NodeValue, Project};
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::MidiMessage;
+use cadence_core::store::Destination;
 use cadence_formats::project::load_project;
 use cadence_formats::take::load_take;
 use std::fs;
@@ -170,9 +171,9 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     p2.title = cadence_core::domain::SongName::parse("Second Song").unwrap();
 
     let app1 = hermetic_app(p1.clone(), first.clone());
-    app1.save_project(&first).unwrap();
+    app1.save_project(&Destination::unused(&first)).unwrap();
     let app2 = hermetic_app(p2.clone(), second.clone());
-    app2.save_project(&second).unwrap();
+    app2.save_project(&Destination::unused(&second)).unwrap();
 
     // Open while performing silences the old song and seals the active take
     let mut app = hermetic_app(p1, first.clone());
@@ -301,7 +302,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     app.apply(Action::SaveTake {
-        path: Some(valid_take.clone()),
+        to: Some(Destination::unused(valid_take.clone())),
     })
     .unwrap();
     assert!(load_take(&valid_take).is_ok());

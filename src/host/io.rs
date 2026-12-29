@@ -14,7 +14,7 @@ use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset, MAX_PRESET_BYTES};
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use cadence_core::store::{self, BundleReport, MAX_PROJECT_BYTES};
+use cadence_core::store::{self, BundleFolder, BundleReport, Destination, MAX_PROJECT_BYTES};
 use cadence_core::take::{Take, TakeJournalSink, MAX_TAKE_BYTES};
 use cadence_formats::preview::peek_json_summary;
 use std::collections::HashMap;
@@ -130,10 +130,10 @@ impl HostIo for FormatsHostIo {
         }
     }
 
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    fn write_atomic(&self, to: &Destination, max_bytes: u64, payload: &[u8]) -> Result<()> {
         match &self.backend {
-            StorageBackend::Os { .. } => store::write_atomic_bytes(path, max_bytes, payload),
-            StorageBackend::Virtual(inner) => inner.write_atomic(path, max_bytes, payload),
+            StorageBackend::Os { .. } => to.write(max_bytes, payload),
+            StorageBackend::Virtual(inner) => inner.write_atomic(to, max_bytes, payload),
         }
     }
 
@@ -167,7 +167,8 @@ impl HostIo for FormatsHostIo {
             StorageBackend::Virtual(inner) => {
                 let bytes = cadence_formats::config::write_user_config_json(config)?;
                 let path = inner.save_user_config(config)?;
-                inner.write_atomic(&path, cadence_formats::config::MAX_CONFIG_BYTES, &bytes)?;
+                let own = Destination::replacing(&path);
+                inner.write_atomic(&own, cadence_formats::config::MAX_CONFIG_BYTES, &bytes)?;
                 Ok(path)
             }
         }
@@ -178,11 +179,11 @@ impl HostIo for FormatsHostIo {
         cadence_formats::project::parse_document_json(&bytes)
     }
 
-    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
+    fn save_document(&self, to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()> {
         project.validate()?;
         let mut payload = Vec::new();
         cadence_formats::project::write_document_json(&mut payload, project, flags)?;
-        self.write_atomic(path, MAX_PROJECT_BYTES, &payload)
+        self.write_atomic(to, MAX_PROJECT_BYTES, &payload)
     }
 
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
@@ -190,9 +191,9 @@ impl HostIo for FormatsHostIo {
         cadence_formats::presets::parse_preset_json(&bytes)
     }
 
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, to: &Destination, preset: &RackPreset) -> Result<()> {
         let bytes = cadence_formats::presets::write_preset_json(preset)?;
-        self.write_atomic(path, MAX_PRESET_BYTES, &bytes)
+        self.write_atomic(to, MAX_PRESET_BYTES, &bytes)
     }
 
     fn discover_presets(
@@ -266,7 +267,12 @@ impl HostIo for FormatsHostIo {
     ) -> Result<FilterGrooveCatalog> {
         let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
         let bytes = cadence_formats::filter_grooves::write_filter_grooves_json(catalog.grooves())?;
-        self.write_atomic(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
+        // The grooves already in the bank are among the ones being written.
+        self.write_atomic(
+            &Destination::replacing(path),
+            MAX_FILTER_GROOVES_BYTES,
+            &bytes,
+        )?;
         Ok(catalog.with_source_path(path.to_path_buf()))
     }
 
@@ -286,9 +292,9 @@ impl HostIo for FormatsHostIo {
         cadence_formats::midi_profile::parse_midi_profile_json(path, &bytes)
     }
 
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(&self, to: &Destination, profile: &MidiProfile) -> Result<()> {
         let bytes = cadence_formats::midi_profile::write_midi_profile_json(profile)?;
-        self.write_atomic(path, MAX_MIDI_PROFILE_BYTES, &bytes)
+        self.write_atomic(to, MAX_MIDI_PROFILE_BYTES, &bytes)
     }
 
     fn save_portable_bundle(
@@ -298,22 +304,23 @@ impl HostIo for FormatsHostIo {
         asset_base: &Path,
         library: &SampleLibrary,
         resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        target_dir: &Path,
+        folder: &Destination,
     ) -> Result<BundleReport> {
         match &self.backend {
             StorageBackend::Os { .. } => cadence_formats::bundle::save_portable_bundle(
-                project, flags, asset_base, library, resolved, target_dir,
+                project, flags, asset_base, library, resolved, folder,
             ),
             StorageBackend::Virtual(inner) => {
                 project.validate()?;
                 let mut buf = Vec::new();
                 cadence_formats::project::write_document_json(&mut buf, project, flags)?;
-                let dir = inner.canonicalize(target_dir)?;
-                inner.create_dir_all(&dir)?;
-                let samples_dir = dir.join("samples");
+                let BundleFolder {
+                    project: project_path,
+                    samples: samples_dir,
+                } = BundleFolder::at(&inner.canonicalize(folder.path())?);
+                let song = folder.with_path(&project_path);
+                inner.write_atomic(&song, MAX_PROJECT_BYTES, &buf)?;
                 inner.create_dir_all(&samples_dir)?;
-                let project_path = dir.join("project.json");
-                inner.write_atomic(&project_path, MAX_PROJECT_BYTES, &buf)?;
                 Ok(BundleReport {
                     project_path,
                     samples_dir,
@@ -337,7 +344,8 @@ impl HostIo for FormatsHostIo {
                 cadence_formats::take::open_disk_journal_sink(path.to_path_buf())
             }
             StorageBackend::Virtual(inner) => {
-                let target = path.to_path_buf();
+                // The journal took this name for itself when the take began.
+                let target = Destination::replacing(path);
                 let io = Arc::clone(inner);
                 Ok(Box::new(
                     cadence_formats::take::MemoryJsonlSink::with_on_seal(move |bytes| {
@@ -356,9 +364,9 @@ impl HostIo for FormatsHostIo {
             .with_context(|| format!("Parsing take {}", path.display()))
     }
 
-    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
+    fn save_take(&self, to: &Destination, take: &Take) -> Result<()> {
         let bytes = cadence_formats::take::write_take_jsonl(take)?;
-        self.write_atomic(path, MAX_TAKE_BYTES, &bytes)
+        self.write_atomic(to, MAX_TAKE_BYTES, &bytes)
     }
 
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {

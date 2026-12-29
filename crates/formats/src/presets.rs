@@ -7,7 +7,7 @@ use cadence_core::filter_patterns::is_filter_groove_bank_path;
 use cadence_core::presets::{
     preset_id_from_path, PresetCatalog, PresetEntry, RackPreset, MAX_PRESET_BYTES,
 };
-use cadence_core::store;
+use cadence_core::store::{self, Destination};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -39,10 +39,10 @@ pub fn load_preset(path: &Path) -> Result<RackPreset> {
 }
 
 /// Validate and atomically save a [`RackPreset`] to disk.
-pub fn save_preset(path: &Path, preset: &RackPreset) -> Result<()> {
+pub fn save_preset(to: &Destination, preset: &RackPreset) -> Result<()> {
     let bytes = write_preset_json(preset)?;
-    store::write_atomic_bytes(path, MAX_PRESET_BYTES, &bytes)
-        .with_context(|| format!("Saving preset {}", path.display()))
+    to.write(MAX_PRESET_BYTES, &bytes)
+        .with_context(|| format!("Saving preset {}", to.path().display()))
 }
 
 fn push_builtin_preset_roots(push_unique: &mut impl FnMut(PathBuf)) {

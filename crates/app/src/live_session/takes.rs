@@ -4,8 +4,9 @@ use crate::{overrides::GrowingKeeps, Document, HostIo};
 use anyhow::{Context, Result};
 use cadence_core::assets::SampleRelocation;
 use cadence_core::live::{Change, Landed, Performance};
+use cadence_core::store::Destination;
 use cadence_core::take::{Take, TakeJournal};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Both the rolling performance and the previous take can still be exported.
 pub(crate) struct PreparedTakeMove {
@@ -101,8 +102,8 @@ impl LiveSession {
     pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
         self.takes.session_dir = Some(dir);
     }
-    pub(crate) fn save_take(&mut self, io: &dyn HostIo, path: &Path) -> Result<Take> {
-        self.takes.save(io, path, self.perf.next_step)
+    pub(crate) fn save_take(&mut self, io: &dyn HostIo, to: &Destination) -> Result<Take> {
+        self.takes.save(io, to, self.perf.next_step)
     }
 
     pub(crate) fn current_take(&self) -> Option<Take> {
@@ -245,6 +246,7 @@ mod tests {
     use cadence_core::config::UserConfig;
     use cadence_core::live::Change;
     use cadence_core::material::Project;
+    use cadence_core::store::Destination;
     use cadence_core::take::{MemoryJournalSink, TakeJournal};
     use std::io::ErrorKind;
     use std::path::Path;
@@ -319,7 +321,11 @@ mod tests {
         assert!(app.in_confirm_mode());
         app.press_keys(["Esc"]).unwrap();
         let path = Path::new("rescued.take.jsonl");
-        let saved = app.save_take(path).unwrap();
+        app.apply(Action::SaveTake {
+            to: Some(Destination::unused(path)),
+        })
+        .unwrap();
+        let saved = app.current_take().unwrap();
         assert_eq!(saved.end_step, 12);
         assert_eq!(saved.events.len(), 1);
         assert_eq!(
@@ -345,7 +351,7 @@ mod tests {
         assert!(app.status().contains("Save Take"));
         assert_eq!(app.current_take().unwrap().end_step, 8);
         assert!(app.apply(Action::Play { playing: true }).is_err());
-        app.apply(Action::SaveTake { path: None }).unwrap();
+        app.apply(Action::SaveTake { to: None }).unwrap();
         app.apply(Action::Play { playing: true }).unwrap();
         assert_eq!(app.take_recording(), Some((0, 0)));
     }
@@ -374,7 +380,7 @@ mod tests {
         assert!(app.takes().require_saved_recovery().is_err());
         assert!(app.dirty());
         assert!(!app.request_quit().quit);
-        app.apply(Action::SaveTake { path: None }).unwrap();
+        app.apply(Action::SaveTake { to: None }).unwrap();
         assert!(app.takes().require_saved_recovery().is_ok());
         app.request_quit();
         assert!(app.press_keys(["y"]).unwrap()[0].quit);

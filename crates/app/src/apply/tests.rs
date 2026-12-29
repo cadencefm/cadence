@@ -89,7 +89,7 @@ fn project_prompt_and_save_as_own_input_until_the_choice_is_resolved() {
         assert!(app.apply(Action::SetTempo { bpm: 142.0 }).is_err());
         assert!(app
             .apply(Action::Save {
-                path: destination.clone()
+                to: Destination::replacing(destination.clone())
             })
             .is_err());
         app.apply_pointer_op(DragOp::SetRackFader {
@@ -218,7 +218,10 @@ fn new_project_undo_returns_to_its_initial_state_and_first_save_keeps_its_name()
     assert!(!app.apply(Action::Undo).unwrap().changed);
     app.apply(Action::Redo).unwrap();
     let path = PathBuf::from("/virtual/studio/new/song.json");
-    app.apply(Action::Save { path: path.clone() }).unwrap();
+    app.apply(Action::Save {
+        to: Destination::unused(path.clone()),
+    })
+    .unwrap();
     app.apply(Action::Undo).unwrap();
     assert!(app.dirty());
     assert!(!app.document().is_untitled());
@@ -759,7 +762,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     let preset_path = PathBuf::from("/virtual/studio/presets/custom_lead.json");
     app.apply(Action::SavePreset {
         rack: rack0,
-        path: preset_path.clone(),
+        to: Destination::unused(preset_path.clone()),
     })
     .unwrap();
     assert!(io.is_file(&preset_path));
@@ -790,7 +793,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
 
     let bundle_dir = PathBuf::from("/virtual/studio/export_bundle");
     app.apply(Action::SaveBundle {
-        dir: bundle_dir.clone(),
+        to: Destination::unused(bundle_dir.clone()),
     })
     .unwrap();
     assert!(io.is_file(&bundle_dir.join("project.json")));

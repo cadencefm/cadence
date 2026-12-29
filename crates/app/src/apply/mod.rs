@@ -1,5 +1,6 @@
 //! Action dispatch and shared preset I/O helpers.
 use crate::removal::Removal;
+use crate::saving::{AfterSave, Consent, Save};
 use crate::*;
 
 mod material;
@@ -187,8 +188,13 @@ impl App {
             Action::ReloadPresets => Ok(self.apply_reload_presets()),
             Action::LoadGrooveBank { path } => self.load_filter_groove_bank_from_path(&path),
             Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
-            Action::SaveBundle { dir } => self.apply_save_bundle(dir),
-            Action::SavePreset { rack, path } => self.apply_save_preset(rack, path),
+            Action::SaveBundle { to } => {
+                self.save(Save::Bundle(to.path().into()), Consent::from_script(&to))
+            }
+            Action::SavePreset { rack, to } => {
+                let preset = self.rack_preset(rack, to.path().into())?;
+                self.save(preset, Consent::from_script(&to))
+            }
             Action::Inspect { node } => Ok(Outcome {
                 inspection: Some(InspectionReport::Node(Box::new(self.inspect(node)))),
                 ..Outcome::default()
@@ -423,7 +429,10 @@ impl App {
             Action::SetTakeArmed { armed } => self.set_take_armed(armed),
             Action::ToggleTakeArmed => self.toggle_take_armed(),
             Action::DiscardTake => self.discard_take_action(),
-            Action::SaveTake { path } => self.save_take_action(path),
+            Action::SaveTake { to: None } => self.save_take_action(),
+            Action::SaveTake { to: Some(to) } => {
+                self.save_take_as(to.path().into(), Consent::from_script(&to))
+            }
             Action::LoadTake { path } => self.load_or_confirm_take(path),
             Action::KeepOverride { lane } => match lane {
                 Some(lane) => self.keep_override(lane),
@@ -589,13 +598,16 @@ impl App {
             Action::StopAudition => self.stop_audition(),
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
-            Action::Save { path } => self.apply_save(path),
+            Action::Save { to } => {
+                let (path, then) = (to.path().into(), AfterSave::Stay);
+                self.save(Save::Project { path, then }, Consent::from_script(&to))
+            }
             Action::Load { path } => self.request_project_action(ProjectRequest::Open(path)),
             Action::ImportExternal { path } => {
                 self.request_project_action(ProjectRequest::ImportExternal(path))
             }
             Action::New { title } => self.request_new_project(title),
-            Action::Export { path, bars } => self.apply_export(path, bars),
+            Action::Export { to, bars } => self.apply_export(&to, bars),
             Action::ZoneSelect { rack, zone } => self.apply_zone_select(rack, &zone),
             Action::ZoneStep { rack, delta } => self.apply_zone_step(rack, delta),
             Action::ZoneAdd {

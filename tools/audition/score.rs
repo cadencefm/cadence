@@ -1,6 +1,7 @@
 //! Short, editable factory scores shared by listening sessions and headroom tests.
 use anyhow::{ensure, Result};
 use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_core::store::Destination;
 use cadence_core::{
     assets::load_project_samples,
     domain::{BarCount, Bpm, SongName},
@@ -55,7 +56,7 @@ impl Library {
                 &self.root,
                 &self.samples,
                 &Default::default(),
-                target,
+                &Destination::unused(target),
             )?;
             ensure!(
                 saved.missing_samples.is_empty(),

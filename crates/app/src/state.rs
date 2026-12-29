@@ -800,7 +800,7 @@ impl TakeSession {
     pub(crate) fn save(
         &mut self,
         io: &dyn crate::HostIo,
-        path: &std::path::Path,
+        to: &cadence_core::store::Destination,
         next_step: u64,
     ) -> anyhow::Result<cadence_core::take::Take> {
         use anyhow::Context;
@@ -812,7 +812,7 @@ impl TakeSession {
         } else {
             &mut self.last_retention
         };
-        if let Err(error) = io.save_take(path, &take) {
+        if let Err(error) = io.save_take(to, &take) {
             if *retention != TakeRetention::Saved {
                 *retention = TakeRetention::NeedsRecovery;
             }

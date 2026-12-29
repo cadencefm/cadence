@@ -168,7 +168,7 @@ fn saving_mid_drag_makes_the_saved_level_reachable_with_undo() {
     app.begin_pointer_drag();
     app.apply_pointer_op(drag(0.6)).unwrap();
     app.apply(Action::Save {
-        path: "mix.json".into(),
+        to: Destination::unused("mix.json"),
     })
     .unwrap();
     let saved = app.project().clone();

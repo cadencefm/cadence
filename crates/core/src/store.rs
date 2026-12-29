@@ -84,6 +84,22 @@ pub enum FileMetadataSummary {
     Unknown,
 }
 
+/// Where a portable project keeps its song and its samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleFolder {
+    pub project: PathBuf,
+    pub samples: PathBuf,
+}
+
+impl BundleFolder {
+    pub fn at(folder: &Path) -> Self {
+        Self {
+            project: folder.join("project.json"),
+            samples: folder.join("samples"),
+        }
+    }
+}
+
 /// Summary returned after exporting a portable Cadence project bundle directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleReport {
@@ -306,6 +322,58 @@ pub fn folder_of(path: &Path) -> PathBuf {
     named.unwrap_or_else(|| Path::new(".")).to_path_buf()
 }
 
+/// Where a save goes, and what becomes of a file that is already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    path: PathBuf,
+    replace: bool,
+}
+
+impl Destination {
+    /// A name that is free. If a file turns up there first, the save fails and leaves it alone.
+    pub fn unused(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: false,
+        }
+    }
+
+    /// The file being updated, or one that the musician agreed to replace.
+    pub fn replacing(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: true,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn replaces(&self) -> bool {
+        self.replace
+    }
+
+    /// Another file of the same save, under the same terms.
+    pub fn with_path(&self, path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: self.replace,
+        }
+    }
+
+    /// Write `payload` here in one step, refused over `max_bytes`. A linked file stays linked, and
+    /// what it links to is written.
+    pub fn write(&self, max_bytes: u64, payload: &[u8]) -> Result<()> {
+        let staged = StagedFile::holding(&self.path, max_bytes, payload)?;
+        if self.replace {
+            staged.publish()
+        } else {
+            staged.publish_unused()
+        }
+    }
+}
+
 /// A finished file that waits beside `path` to take its place. Until it is published, `path` stays
 /// as it was, and dropping this instead leaves nothing behind.
 #[must_use = "publish the file to put it in place"]
@@ -372,6 +440,25 @@ impl StagedFile {
     fn parent(path: &Path) -> &Path {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         parent.unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Put the file in place only if nothing has its name yet.
+    pub fn publish_unused(self) -> Result<()> {
+        // Creating the file claims the name on every kind of disk, which a hard link would not.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.path)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => {
+                    anyhow::anyhow!("{} already exists", self.path.display())
+                }
+                _ => anyhow::Error::new(error).context(format!("Writing {}", self.path.display())),
+            })?;
+        let path = self.path.clone();
+        self.publish().inspect_err(|_| {
+            let _ = fs::remove_file(&path);
+        })
     }
 
     /// Put the file in place in one step.
@@ -663,6 +750,20 @@ impl SessionDir {
     }
 }
 
+/// `mix.wav` as `mix-2.wav`, for keeping a file beside one that has its name. What kind of file it
+/// is stays at the end, as in `bass-2.preset.json`.
+pub fn numbered(file: &Path, number: usize) -> PathBuf {
+    const KINDS: [&str; 4] = [".preset.json", ".midi.json", ".take.jsonl", ".cadence.json"];
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let kind = KINDS.into_iter().find(|kind| name.ends_with(kind));
+    let kind = kind.map_or_else(
+        || Path::new(&*name).extension().map_or(0, |ext| ext.len() + 1),
+        str::len,
+    );
+    let (stem, kind) = name.split_at(name.len() - kind);
+    file.with_file_name(format!("{stem}-{number}{kind}"))
+}
+
 /// Allocate a unique `.take.jsonl` path inside `takes_dir`, creating the directory if needed.
 pub fn next_session_take_path(takes_dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(takes_dir)
@@ -764,6 +865,32 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_name_keeps_what_kind_of_file_it_is() {
+        for (name, second) in [
+            ("songs/mix.wav", "songs/mix-2.wav"),
+            ("bass.preset.json", "bass-2.preset.json"),
+            ("jam.take.jsonl", "jam-2.take.jsonl"),
+            ("live.v2.json", "live.v2-2.json"),
+            ("README", "README-2"),
+        ] {
+            assert_eq!(numbered(Path::new(name), 2), Path::new(second));
+        }
+    }
+
+    #[test]
+    fn a_save_replaces_a_file_only_when_told_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep").join("kick.json");
+        Destination::unused(&path).write(64, b"first").unwrap();
+        let refused = Destination::unused(&path).write(64, b"second");
+        assert!(refused.unwrap_err().to_string().contains("already exists"));
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        Destination::replacing(&path).write(64, b"third").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"third");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
 
     #[test]
     fn write_atomic_enforces_size_limit_and_preserves_existing_file() {

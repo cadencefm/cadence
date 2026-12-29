@@ -133,7 +133,9 @@ pub enum FileDialogRequest {
         suggested: PathBuf,
         request: ProjectSaveRequest,
     },
-    SaveBundleDir,
+    SaveBundleDir {
+        suggested: PathBuf,
+    },
     SaveRackPreset {
         suggested: PathBuf,
     },
@@ -147,7 +149,9 @@ pub enum FileDialogRequest {
     ExportWav {
         suggested: PathBuf,
     },
-    ExportStemsDir,
+    ExportStemsDir {
+        suggested: PathBuf,
+    },
     PickSampleDir,
     PickPresetDir,
     PickWorkflowSampleFolder,
@@ -755,7 +759,7 @@ mod tests {
     use cadence_core::material::Project;
 
     #[test]
-    fn save_before_open_cannot_overwrite_the_untitled_destination() {
+    fn saving_before_opening_a_song_keeps_both_when_the_name_is_taken() {
         let io = Arc::new(MemoryHostIo::new("/virtual"));
         let mut app =
             App::new_with_host_io(Project::empty(), "song.json".into(), io.clone()).unwrap();
@@ -771,11 +775,20 @@ mod tests {
         app.apply_file_dialog_result(FileDialogRequest::OpenProject, target.clone())
             .unwrap();
         app.press_keys(["Enter"]).unwrap();
-        assert!(app.press_keys(["Enter"]).is_err());
-        assert_eq!(io.saved_document(&target).unwrap().0.bpm, bpm);
+        app.press_keys(["Enter"]).unwrap();
+        assert!(app.in_confirm_mode());
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.mode_name(), "FILES");
         assert_eq!(app.project().bpm.as_f64(), 137.0);
         assert!(app.dirty());
-        assert_eq!(app.mode_name(), "FILES");
+
+        // Kept beside it, the song is safe and the one that was chosen opens.
+        app.press_keys(["Enter", "Enter"]).unwrap();
+        assert_eq!(io.saved_document(&target).unwrap().0.bpm, bpm);
+        let kept = io.saved_document("/virtual/untitled-2.json").unwrap().0;
+        assert_eq!(kept.bpm.as_f64(), 137.0);
+        assert_eq!(app.document().save_path(), &target);
+        assert_eq!(app.project().bpm, bpm);
     }
 
     #[test]
@@ -896,10 +909,15 @@ mod tests {
         assert!(take.rows[4].label.contains("Stereo WAV"));
         assert_eq!(suggested_file(&mut app), take.rows[3].value);
         assert!(app
-            .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())
+            .apply_file_dialog_result(
+                FileDialogRequest::ExportStemsDir {
+                    suggested: "/virtual/export".into()
+                },
+                "/virtual/export".into()
+            )
             .is_err());
         assert!(app
-            .build_export_request(
+            .plan_export(
                 "/virtual/export".into(),
                 ExportMode::MasterAndStems,
                 ExportScopeKind::ActiveTake,
@@ -914,7 +932,7 @@ mod tests {
             .export
             .unwrap();
         assert_eq!(export.source, ExportSource::ActiveTake);
-        assert_eq!(export.path, PathBuf::from(&take.rows[3].value));
+        assert_eq!(export.destination.path(), Path::new(&take.rows[3].value));
         app.press_keys(["0", "Down", "e", "Right"]).unwrap();
         let restored = app.build_file_hub_view().unwrap();
         assert_eq!(restored.rows[0].value, stems.rows[0].value);
@@ -972,7 +990,7 @@ mod tests {
         // 3. Action::SaveBundle creates portable bundle directory + records recent project!
         let bundle_dir = PathBuf::from("/virtual/studio/export-bundle");
         app.apply(Action::SaveBundle {
-            dir: bundle_dir.clone(),
+            to: Destination::unused(bundle_dir.clone()),
         })
         .unwrap();
         assert!(io.saved_document(bundle_dir.join("project.json")).is_some());

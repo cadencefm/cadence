@@ -1,5 +1,6 @@
 use crate::common::demo_app;
 use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope};
+use cadence_core::store::Destination;
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
@@ -483,7 +484,10 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
 fn document_boundaries_clear_old_anchors_but_keep_the_preference() {
     let mut a = app(4);
     let path = a.document().save_path().clone();
-    a.apply(Action::Save { path: path.clone() }).unwrap();
+    a.apply(Action::Save {
+        to: Destination::unused(path.clone()),
+    })
+    .unwrap();
     follow(&mut a);
     a.observe_transport(83, 83 + 1, true, false);
     assert_eq!(a.pattern_view_page(20).unwrap().origin, PageOrigin::Held);

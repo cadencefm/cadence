@@ -7,6 +7,7 @@ use cadence_core::{
     material::{BarMap, Project},
     mixer::LiveFlags,
     sampler::SampleLibrary,
+    store::Destination,
 };
 use cadence_engine::audio::{render::render_bar_range_report, RenderReport};
 use cadence_formats::project::{load_document, save_document};
@@ -33,20 +34,10 @@ struct Options {
     write: bool,
 }
 
-// A long render must still own an unused destination at publication.
-fn create_new<T>(path: &Path, write: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+/// A name that is taken is reported before a long render, not after it.
+fn unused(path: &Path) -> Result<Destination> {
     ensure!(!path.try_exists()?, "Output exists at {}", path.display());
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staged = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-    let result = write(&staged)?;
-    staged
-        .persist_noclobber(path)
-        .with_context(|| format!("Publishing {}", path.display()))?;
-    println!("Wrote {}", path.display());
-    Ok(result)
+    Ok(Destination::unused(path))
 }
 
 pub(super) fn run(slug: &str, build: fn() -> Result<Project>) -> Result<()> {
@@ -65,12 +56,14 @@ pub(super) fn run(slug: &str, build: fn() -> Result<Project>) -> Result<()> {
     describe(&project, samples.bank.len());
 
     if options.write {
-        save_document(&canonical, &project, &flags)?;
+        save_document(&Destination::replacing(&canonical), &project, &flags)?;
         println!("Wrote {}", canonical.display());
         return Ok(());
     }
     if let Some(dest) = options.output {
-        return create_new(&dest, |temp| save_document(temp, &project, &flags));
+        save_document(&unused(&dest)?, &project, &flags)?;
+        println!("Wrote {}", dest.display());
+        return Ok(());
     }
     if options.check || !options.analyze {
         let regenerate = || {
@@ -89,20 +82,18 @@ pub(super) fn run(slug: &str, build: fn() -> Result<Project>) -> Result<()> {
     }
 
     let map = project.bar_map();
-    let render = |path: Option<&Path>| {
-        render_bar_range_report(
-            &score,
-            &map,
-            0..project.bars.get(),
-            samples.bank,
-            path,
-            48_000,
-        )
-    };
-    let (report, bars) = match options.wav {
-        Some(dest) => create_new(&dest, |temp| render(Some(temp)))?,
-        None => render(None)?,
-    };
+    let wav = options.wav.as_deref().map(unused).transpose()?;
+    let (report, bars) = render_bar_range_report(
+        &score,
+        &map,
+        0..project.bars.get(),
+        samples.bank,
+        wav.as_ref(),
+        48_000,
+    )?;
+    if let Some(wav) = &wav {
+        println!("Wrote {}", wav.path().display());
+    }
     print_analysis(&project, &map, &report, &bars);
     Ok(())
 }

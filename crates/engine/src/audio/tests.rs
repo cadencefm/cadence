@@ -17,6 +17,7 @@ use cadence_core::rack::{
 };
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
 use cadence_core::score::LiveWindow;
+use cadence_core::store::Destination;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -220,7 +221,7 @@ fn offline_render_is_deterministic_and_produces_non_silent_wav() {
 
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("kitchen_sink.wav");
-    render_wav_with_samples(&fx.score, fx.samples, &wav, 1, 24_000).unwrap();
+    render_wav_with_samples(&fx.score, fx.samples, &Destination::unused(&wav), 1, 24_000).unwrap();
     let reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().sample_rate, 24_000);
     assert_eq!(reader.spec().channels, 2);
@@ -852,7 +853,7 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
         &fx.project,
         &flags,
         fx.samples.clone(),
-        dir1.path(),
+        &Destination::unused(dir1.path()),
         0,
         16,
         24_000,
@@ -862,7 +863,7 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
         &fx.project,
         &flags,
         fx.samples,
-        dir2.path(),
+        &Destination::unused(dir2.path()),
         0,
         16,
         24_000,
@@ -1480,9 +1481,16 @@ fn render_stems_skips_voice_racks_under_muted_parent_bus() {
 
     let mut flags = cadence_core::mixer::LiveFlags::default();
     flags.set_rack_muted(RackRef::Rack(10), true).unwrap();
-    let summary =
-        render_stems_with_samples_report(&p, &flags, Vec::new(), dir.path(), 0, 16, 24_000)
-            .unwrap();
+    let summary = render_stems_with_samples_report(
+        &p,
+        &flags,
+        Vec::new(),
+        &Destination::unused(dir.path()),
+        0,
+        16,
+        24_000,
+    )
+    .unwrap();
     assert_eq!(
         summary.stem_paths.len(),
         1,
@@ -1724,7 +1732,8 @@ fn resample_stereo_and_write_wav_16bit_preserve_pitch_and_clamping() {
 
     let dir = tempfile::tempdir().unwrap();
     let wav_path = dir.path().join("sub/tapped.wav");
-    let report = write_stereo_wav_16bit(&wav_path, dst_sr, &resampled, true).unwrap();
+    let report =
+        write_stereo_wav_16bit(&Destination::unused(&wav_path), dst_sr, &resampled, true).unwrap();
     assert_eq!(report.frames, 2_400);
     assert!(report.peak[0] > 0.45 && report.peak[0] <= 0.52);
     let reader = hound::WavReader::open(&wav_path).unwrap();
@@ -5815,7 +5824,7 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
         &flags,
         &silent_groove.compiled_bank(),
         Vec::new(),
-        dir_a.path(),
+        &Destination::unused(dir_a.path()),
         0,
         16,
         24_000,
@@ -5826,7 +5835,7 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
         &flags,
         &bright_groove.compiled_bank(),
         Vec::new(),
-        dir_b.path(),
+        &Destination::unused(dir_b.path()),
         0,
         16,
         24_000,

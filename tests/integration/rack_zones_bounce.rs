@@ -2,6 +2,7 @@
 //! and Resampling / Bounce-to-Sampler (`Action::Zone*`, `Action::Bounce`, `execute_bounce_request`).
 use crate::common;
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::store::Destination;
 
 use cadence::host::execute_bounce_request;
 use cadence_app::{
@@ -1135,7 +1136,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         patch: cadence_core::rack::RackPatch::default_synth(),
     };
     cadence_formats::presets::save_preset(
-        &presets_dir.join("live-reloaded.preset.json"),
+        &Destination::unused(presets_dir.join("live-reloaded.preset.json")),
         &ext_preset,
     )
     .unwrap();

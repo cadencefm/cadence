@@ -116,7 +116,7 @@ pub fn execute_export_request(
                 segment_banks,
                 start_step,
                 steps,
-                &export.path,
+                &export.destination,
                 export.sample_rate,
             )?;
             (report, 1usize)
@@ -138,7 +138,7 @@ pub fn execute_export_request(
                         start_step,
                         steps.max(min_steps),
                         app.sample_bank(),
-                        &export.path,
+                        &export.destination,
                         export.sample_rate,
                     )?;
                     (report, 1usize)
@@ -151,7 +151,7 @@ pub fn execute_export_request(
                             app.flags(),
                             &grooves,
                             app.sample_bank(),
-                            &export.path,
+                            &export.destination,
                             start_step,
                             steps.max(min_steps),
                             export.sample_rate,
@@ -168,7 +168,7 @@ pub fn execute_export_request(
         * 0.5)
         .sqrt();
     Ok(cadence_app::ExportSummary {
-        target: export.path.display().to_string(),
+        target: export.destination.path().display().to_string(),
         files_written,
         duration_sec,
         peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
@@ -653,6 +653,7 @@ mod tests {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
+    use cadence_core::store::Destination;
 
     #[test]
     fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {
@@ -729,7 +730,7 @@ mod tests {
         let summary = execute_export_request(
             &mut app,
             &ExportRequest {
-                path: export_wav.clone(),
+                destination: Destination::unused(&export_wav),
                 source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
             },
@@ -1141,7 +1142,7 @@ mod tests {
         let summary = execute_export_request(
             &mut app,
             &ExportRequest {
-                path: export_wav.clone(),
+                destination: Destination::unused(&export_wav),
                 source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
             },

@@ -100,13 +100,30 @@ impl App {
         }
     }
 
+    /// A new song starts beside the one before it, but never among the shipped examples.
+    fn new_song_folder(&self) -> PathBuf {
+        let place = |dir: &Path| crate::host_io::canonical_location(self.io().as_ref(), dir);
+        let examples = self.io().bundled_examples_dir().map(|dir| place(&dir));
+        let shipped = |dir: &Path| {
+            let examples = examples.as_ref();
+            examples.is_some_and(|examples| place(dir).starts_with(examples))
+        };
+        let beside = self.doc().asset_base();
+        let elsewhere = [self.io().current_dir().ok(), self.io().home_dir()];
+        let mut folders = std::iter::once(beside.clone()).chain(elsewhere.into_iter().flatten());
+        folders
+            .find(|dir| !shipped(dir))
+            .unwrap_or_else(|| beside.clone())
+    }
+
     pub(super) fn install_project(&mut self, request: ProjectRequest) -> Result<Outcome> {
         let (project, flags, status) = self.read_project(&request)?;
         let (base, path) = match &request {
-            ProjectRequest::New(_) => (
-                self.doc().asset_base().clone(),
-                DocumentPath::Suggested(self.doc().asset_base().join("untitled.json")),
-            ),
+            ProjectRequest::New(_) => {
+                let folder = self.new_song_folder();
+                let path = DocumentPath::Suggested(folder.join("untitled.json"));
+                (folder, path)
+            }
             ProjectRequest::Open(path) => (
                 absolute_parent_with_io(self.io().as_ref(), path)?,
                 DocumentPath::Native(path.clone()),

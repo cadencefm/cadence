@@ -26,10 +26,10 @@ pub(crate) fn atomic_save_with_io(
     io: &dyn HostIo,
     project: &Project,
     flags: &LiveFlags,
-    path: &Path,
+    to: &Destination,
 ) -> Result<()> {
     project.validate()?;
-    io.save_document(path, project, flags)
+    io.save_document(to, project, flags)
 }
 
 /// The folder that relative names in `path` start from. For a linked file, that is where the file

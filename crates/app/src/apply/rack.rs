@@ -294,13 +294,14 @@ impl App {
         }
     }
 
-    pub(crate) fn save_rack_preset_to_path(
+    pub(crate) fn write_rack_preset(
         &mut self,
         rack_id: Id,
         preset_name: &str,
         category: Option<String>,
-        path: &Path,
+        to: &saving::Approved,
     ) -> Result<()> {
+        let path = to.path();
         let clean_name = drafts::form::validate_printable_name("Preset", preset_name, 80)?;
         let patch_ref = self
             .voice_patch(rack_id)
@@ -326,7 +327,7 @@ impl App {
             patch,
         };
         self.io()
-            .save_preset(path, &preset)
+            .save_preset(to.to(), &preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
         self.reload_presets();
         self.set_status(format!(
@@ -336,23 +337,16 @@ impl App {
         Ok(())
     }
 
-    /// Save the active/focused Voice Rack as a standalone unified `RackPreset` JSON file.
-    pub(crate) fn save_active_rack_preset(&mut self, path: &Path) -> Result<()> {
-        let rack_id = self
-            .active_voice_rack_id()
-            .context("Select a Voice Rack to save an RackPreset")?;
-        let _ = self.apply_save_preset(rack_id, path.to_path_buf())?;
-        Ok(())
-    }
-
-    pub(crate) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
-        let name = self
-            .voice_rack(rack)
-            .context("Voice Rack missing")?
-            .name
-            .clone();
-        self.save_rack_preset_to_path(rack, &name, None, &path)?;
-        Ok(Outcome::default())
+    /// Saving a rack under its own name.
+    pub(crate) fn rack_preset(&self, rack: Id, path: PathBuf) -> Result<saving::Save> {
+        let name = &self.voice_rack(rack).context("Voice Rack missing")?.name;
+        Ok(saving::Save::Preset {
+            rack,
+            name: name.clone(),
+            category: None,
+            path,
+            then: saving::AfterSave::Stay,
+        })
     }
 
     /// Single source of truth materializing any `SoundChoice` into a validated `RackPatch`.

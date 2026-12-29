@@ -123,7 +123,11 @@ def perform_steps():
     steps.append(
         {
             "label": "Save the recorded take after one pass of Afterglow",
-            "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl"},
+            "action": {
+                "op": "save_take",
+                "path": "examples/fivefold-live/takes/set.take.jsonl",
+                "replace": True,
+            },
         }
     )
     steps.append(

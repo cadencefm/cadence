@@ -1,4 +1,5 @@
 //! Project document lifecycle, sample reloading, export, and revision-checked execution.
+use crate::saving::Consent;
 use crate::*;
 
 impl App {
@@ -30,11 +31,6 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
-        self.save_portable_bundle_to(&dir)?;
-        Ok(Outcome::default())
-    }
-
     pub(crate) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,
@@ -55,24 +51,20 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
+    pub(crate) fn apply_export(&mut self, to: &Destination, bars: Option<u32>) -> Result<Outcome> {
         let scope = if bars.is_some() {
             ExportScopeKind::CustomBars
         } else {
             ExportScopeKind::FullSong
         };
-        let export = self.build_export_request(
-            path,
+        let export = self.plan_export(
+            to.path().into(),
             ExportMode::MasterWav,
             scope,
             bars.unwrap_or_default(),
             self.effective_audio_sample_rate(0),
         )?;
-        self.set_status(format!("Exporting {}...", export.path.display()));
-        Ok(Outcome {
-            export: Some(export),
-            ..Outcome::default()
-        })
+        self.save(export, Consent::from_script(to))
     }
 
     /// Apply an [`Action`] after verifying an optional expected document revision.

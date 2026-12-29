@@ -3,6 +3,7 @@ use cadence_app::{Action, App};
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
 use cadence_core::mixer::LiveFlags;
+use cadence_core::store::Destination;
 use cadence_core::store::SessionDir;
 use cadence_core::take::{Take, TakeChange};
 use cadence_engine::audio::{render_schedule_pcm, RenderReport};
@@ -27,7 +28,7 @@ mod iron_circuit;
 fn save(project: &Project, path: &Path) {
     let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(path));
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
-        .save_project(path)
+        .save_project(&Destination::unused(path))
         .unwrap();
 }
 
@@ -103,7 +104,11 @@ fn a_take_or_recovered_work_does_without_the_song_that_opens_at_launch() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.advance(4);
     app.apply(Action::Stop).unwrap();
-    save_take(&root.join("jam.take.jsonl"), &app.current_take().unwrap()).unwrap();
+    save_take(
+        &Destination::unused(root.join("jam.take.jsonl")),
+        &app.current_take().unwrap(),
+    )
+    .unwrap();
     let run = |args: &str| {
         common::cadence_at(&program, root)
             .args(["--silent", "--sample-roots-only"])
@@ -1117,7 +1122,12 @@ fn independent_timed_sessions_preserve_the_active_launch_and_render_identically(
         let input = dir.path().join("input.json");
         let output = dir.path().join("authored.json");
         let script = dir.path().join("perform.keys.jsonl");
-        save_document(&input, &Project::demo(), &LiveFlags::default()).unwrap();
+        save_document(
+            &Destination::unused(&input),
+            &Project::demo(),
+            &LiveFlags::default(),
+        )
+        .unwrap();
         write_script(
             &script,
             &[
@@ -1912,7 +1922,7 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&first));
     let app = common::app_with_os_io(rebuilt.clone(), first, lib);
     let comparison = temp.path().join("resaved.json");
-    app.save_project(&comparison).unwrap();
+    app.save_project(&Destination::unused(&comparison)).unwrap();
     assert_eq!(rebuilt, load_project(&comparison).unwrap());
     assert!(!temp.path().join("samples").exists());
 }
@@ -2103,7 +2113,12 @@ fn check_example_recipe(root: &Path, dir: &Path, slug: &str) {
             _ => panic!("Declare the authoring source of examples/{slug}/project.json"),
         };
         let rebuilt = build().unwrap_or_else(|e| panic!("examples/{slug}/build.rs: {e:#}"));
-        save_document(&staged, &rebuilt, &LiveFlags::default()).unwrap();
+        save_document(
+            &Destination::unused(&staged),
+            &rebuilt,
+            &LiveFlags::default(),
+        )
+        .unwrap();
         let command = format!(
             "cargo run --release --locked --no-default-features --example build-{slug} -- --write"
         );

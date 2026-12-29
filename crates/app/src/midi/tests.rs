@@ -1,5 +1,4 @@
 use super::ProfileChoice;
-use crate::file_hub::FileDialogRequest;
 use crate::*;
 use cadence_core::material::Project;
 use cadence_core::midi_map::{
@@ -1806,17 +1805,15 @@ fn saving_leaves_another_controller_alone_unless_told_to_replace_it() {
     app.capture_mut()
         .arm_midi_learn(MidiTarget::FocusedMacro { slot: 0 });
     turn(&mut app, 40, 64);
+    app.open_file_hub_for_midi_profile_save();
+    let hub = app.overlays_mut().file_hub_mut().unwrap();
+    hub.midi_profile_path = file.display().to_string();
 
-    let err = save_profile(&mut app, file).unwrap_err();
-    assert!(err.to_string().contains("studio.midi.json"), "{err:#}");
+    app.press_keys(["Enter", "Esc"]).unwrap();
     assert_eq!(io.load_midi_profile(file).unwrap(), studio);
     assert_eq!(app.config().midi_mappings.len(), 1);
 
-    let request = FileDialogRequest::SaveMidiProfile {
-        suggested: file.to_owned(),
-    };
-    app.apply_file_dialog_result(request, file.to_owned())
-        .unwrap();
+    app.press_keys(["Enter", "y"]).unwrap();
     let replaced = io.load_midi_profile(file).unwrap();
     assert_eq!(replaced.feedback, FeedbackProtocol::None);
     assert_eq!(app.active_midi_profile(), replaced);

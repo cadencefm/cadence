@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use cadence_core::midi_map::{
     MidiProfile, MidiProfileCatalog, MidiProfileFind, MAX_MIDI_PROFILE_BYTES,
 };
-use cadence_core::store::{read_bounded, write_atomic, BoundedFileWalker};
+use cadence_core::store::{read_bounded, BoundedFileWalker, Destination};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -31,12 +31,8 @@ pub fn parse_midi_profile_json(path: &Path, bytes: &[u8]) -> Result<MidiProfile>
 }
 
 /// Validate and atomically save a [`MidiProfile`] to disk.
-pub fn save_midi_profile(path: &Path, profile: &MidiProfile) -> Result<()> {
-    let bytes = write_midi_profile_json(profile)?;
-    write_atomic(path, MAX_MIDI_PROFILE_BYTES, |buf| {
-        buf.extend_from_slice(&bytes);
-        Ok(())
-    })
+pub fn save_midi_profile(to: &Destination, profile: &MidiProfile) -> Result<()> {
+    to.write(MAX_MIDI_PROFILE_BYTES, &write_midi_profile_json(profile)?)
 }
 
 /// Read, parse, and validate a [`MidiProfile`] from disk with bounded size limits.

@@ -2,6 +2,7 @@
 //! live parameter values, staging, and live edits on the single performance clock.
 use super::{App, Outcome};
 use crate::live_session::{LiveBatch, Ride};
+use crate::saving::{Consent, Save};
 use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
@@ -1160,29 +1161,26 @@ impl App {
             .find(|p| !self.io().exists(p))
     }
 
-    /// Save the active (or most recently sealed) take to the project's `takes/`
-    /// folder or an explicit path.
-    pub(super) fn save_take_action(&mut self, path: Option<std::path::PathBuf>) -> Result<Outcome> {
-        let target = match path {
-            Some(p) if p.components().count() == 1 && !p.to_string_lossy().ends_with(".jsonl") => {
-                let stem = p.to_string_lossy();
-                self.doc()
-                    .asset_base()
-                    .join("takes")
-                    .join(format!("{stem}.take.jsonl"))
+    /// Save the active (or most recently sealed) take under a free name in the project's `takes/`
+    /// folder.
+    pub(super) fn save_take_action(&mut self) -> Result<Outcome> {
+        let path = self
+            .suggested_take_path()
+            .context("Choose a different filename in Save Take As")?;
+        self.save(Save::Take(path), Consent::Withheld)
+    }
+
+    /// Save the take to a path, or under a bare name in the project's `takes/` folder.
+    pub(super) fn save_take_as(&mut self, path: PathBuf, consent: Consent) -> Result<Outcome> {
+        let bare = path.components().count() == 1 && !path.to_string_lossy().ends_with(".jsonl");
+        let path = match bare {
+            true => {
+                let takes = self.doc().asset_base().join("takes");
+                takes.join(format!("{}.take.jsonl", path.display()))
             }
-            Some(p) => p,
-            None => self
-                .suggested_take_path()
-                .context("Choose a different filename in Save Take As")?,
+            false => path,
         };
-        let take = self.save_take(&target)?;
-        self.set_status(format!(
-            "Saved take: {} → {}",
-            crate::view::take_description(self.take_bar_count(), take.events.len()),
-            target.display()
-        ));
-        Ok(Outcome::default())
+        self.save(Save::Take(path), consent)
     }
 
     /// Guard interactive take loading behind `Confirm` whenever an unsaved take has

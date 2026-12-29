@@ -25,6 +25,7 @@ use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackR
 use cadence_core::music::{EndRule, NoteEvent, Pitch};
 use cadence_core::presets::RACK_PRESET_VERSION;
 use cadence_core::rack::{ModuleKind, RackPatch};
+use cadence_core::store::Destination;
 use cadence_engine::audio::AudioRuntime;
 use serde_json::{json, Value};
 use std::fs;
@@ -141,7 +142,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     // Save project purely in memory, mutate BPM, reload from memory, verify round-trip.
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Save {
-        path: "/virtual/studio/saved.json".into(),
+        to: Destination::unused("/virtual/studio/saved.json"),
     })
     .unwrap();
     assert!(io.read_file("/virtual/studio/saved.json").is_some());
@@ -155,7 +156,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::SavePreset {
         rack: rack_id,
-        path: preset_path.to_path_buf(),
+        to: Destination::unused(preset_path.to_path_buf()),
     })
     .unwrap();
     let preset_bytes = io
@@ -183,10 +184,13 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
         .unwrap();
 
     // Save portable bundle purely in memory.
-    let report = app
-        .save_portable_bundle_to(Path::new("/virtual/studio/bundle"))
-        .unwrap();
-    assert!(io.read_file(&report.project_path).is_some());
+    app.apply(Action::SaveBundle {
+        to: Destination::unused("/virtual/studio/bundle"),
+    })
+    .unwrap();
+    assert!(io
+        .read_file("/virtual/studio/bundle/project.json")
+        .is_some());
 
     // Save UserConfig purely in memory.
     app.save_config().unwrap();
@@ -396,7 +400,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         audition: Some(cadence_app::AuditionCommand::Stop),
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
-            path: "out.wav".into(),
+            destination: Destination::unused("out.wav"),
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterWav,
@@ -449,7 +453,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     crate::common::app_with_os_io(proj, proj_path.clone(), lib)
-        .save_project(&proj_path)
+        .save_project(&Destination::unused(&proj_path))
         .unwrap();
 
     let mut script = fs::File::create(&script_path).unwrap();
@@ -536,7 +540,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         crate::common::app_with_os_io(build_loud_synth_project().0, proj_path, stem_lib);
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
-            path: stems_dir.clone(),
+            destination: Destination::unused(&stems_dir),
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterAndStems,
@@ -568,15 +572,15 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         })
         .unwrap();
     let without_bass = dir.path().join("lead_stem");
-    let request = stem_app
-        .build_export_request(
-            without_bass.clone(),
-            ExportMode::MasterAndStems,
-            cadence_app::ExportScopeKind::CustomBars,
-            1,
-            24_000,
-        )
-        .unwrap();
+    let request = ExportRequest {
+        destination: Destination::unused(&without_bass),
+        source: ExportSource::Arrangement {
+            mode: ExportMode::MasterAndStems,
+            start_step: 0,
+            steps: 16,
+        },
+        sample_rate: 24_000,
+    };
     let summary = cadence::host::execute_export_request(&mut stem_app, &request).unwrap();
     assert_eq!(summary.files_written, 2);
     assert!(without_bass.join("00-Master.wav").is_file());
@@ -818,7 +822,7 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let library = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project));
     let mut app =
         crate::common::app_with_os_io(shared_voice_project(1.0), project.clone(), library);
-    app.save_project(&project).unwrap();
+    app.save_project(&Destination::unused(&project)).unwrap();
     let mut args = json!({"mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,
         "solo":["lane:2"],"out_path":wav});
     fs::write(&script, format!("{}\n", json!({"listen":args}))).unwrap();

@@ -1,5 +1,6 @@
 use super::*;
 use cadence_core::dsp::StereoSignalMeter;
+use cadence_core::store::Destination;
 
 fn passage(start: u32) -> Project {
     let mut rack = RackPatch::default_sampler();
@@ -270,7 +271,7 @@ fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
         &project.bar_map(),
         0..1,
         bank.clone(),
-        Some(&listen),
+        Some(&Destination::unused(&listen)),
         RATE,
     )
     .unwrap();
@@ -291,7 +292,7 @@ fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
         &project,
         &Default::default(),
         bank,
-        dir.path(),
+        &Destination::unused(dir.path()),
         0,
         16,
         RATE,

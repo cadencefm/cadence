@@ -1,6 +1,7 @@
 //! Integration tests for File Hub, Settings asset directory management,
 //! portable bundles, preset/MIDI JSON routing, bounded previews, and dirty guards.
 use crate::common::{self, hermetic_app, hermetic_app_with_roots, snap_view};
+use cadence_core::store::Destination;
 
 use cadence_app::host_io::{HostIo, MemoryHostIo};
 use cadence_app::view::{FileHubView, OverlayView};
@@ -87,12 +88,12 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     kit.zones[0].set_midi_bounds(36, 36, Some(36));
     let kit_preset = RackPreset::new("Ext Kit", Some("Kit".into()), kit);
     cadence_formats::presets::save_preset(
-        &tmp_presets.path().join("neon-acid.preset.json"),
+        &Destination::unused(tmp_presets.path().join("neon-acid.preset.json")),
         &custom_preset,
     )
     .unwrap();
     cadence_formats::presets::save_preset(
-        &tmp_presets.path().join("ext-kit.preset.json"),
+        &Destination::unused(tmp_presets.path().join("ext-kit.preset.json")),
         &kit_preset,
     )
     .unwrap();
@@ -251,7 +252,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     );
 
     cadence_formats::presets::save_preset(
-        &tmp_presets.path().join("fresh-bass.preset.json"),
+        &Destination::unused(tmp_presets.path().join("fresh-bass.preset.json")),
         &RackPreset::new(
             "Fresh Bass",
             Some("Bass".into()),
@@ -299,8 +300,11 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     std::fs::create_dir_all(&preset_dir).unwrap();
     write_test_wav(&sample_dir.join("snare_custom.wav"), 2400, 48_000);
     let ext_preset = RackPreset::new("DirPad", Some("Pad".into()), RackPatch::default_synth());
-    cadence_formats::presets::save_preset(&preset_dir.join("dir-pad.preset.json"), &ext_preset)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &Destination::unused(preset_dir.join("dir-pad.preset.json")),
+        &ext_preset,
+    )
+    .unwrap();
 
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let mut app = App::new_with_host_io(
@@ -444,9 +448,11 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     }
     let bright_preset = RackPreset::new("Bright Lead", Some("Leads".into()), bright_patch);
     let bright_path = dir.path().join("bright-lead.preset.json");
-    cadence_formats::presets::save_preset(&bright_path, &bright_preset).unwrap();
+    cadence_formats::presets::save_preset(&Destination::unused(&bright_path), &bright_preset)
+        .unwrap();
     let lib_preset_path = presets_dir.join("bright-lead-lib.preset.json");
-    cadence_formats::presets::save_preset(&lib_preset_path, &bright_preset).unwrap();
+    cadence_formats::presets::save_preset(&Destination::unused(&lib_preset_path), &bright_preset)
+        .unwrap();
 
     let sampler_preset = RackPreset::new(
         "Clean Sampler",
@@ -454,7 +460,8 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         RackPatch::default_sampler(),
     );
     let sampler_path = dir.path().join("clean-sampler.preset.json");
-    cadence_formats::presets::save_preset(&sampler_path, &sampler_preset).unwrap();
+    cadence_formats::presets::save_preset(&Destination::unused(&sampler_path), &sampler_preset)
+        .unwrap();
 
     let corrupt_path = dir.path().join("corrupt.preset.json");
     std::fs::write(&corrupt_path, "{ not valid json").unwrap();
@@ -567,7 +574,10 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     assert!(app.voice_patch(synth_id).unwrap().has_samplers());
 
     // 4. Corrupt preset error keeps FileHub open.
-    app.apply(Action::Save { path: proj_path }).unwrap();
+    app.apply(Action::Save {
+        to: Destination::unused(proj_path),
+    })
+    .unwrap();
     assert!(!app.dirty());
     app.open_file_hub(FileHubTab::Quick);
     let err = app.apply_file_dialog_result(FileDialogRequest::ImportAsset, corrupt_path);
@@ -619,7 +629,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     let mut seed_app = hermetic_app(Project::demo(), valid_proj.clone());
     seed_app
         .apply(Action::Save {
-            path: valid_proj.clone(),
+            to: Destination::unused(valid_proj.clone()),
         })
         .unwrap();
 
@@ -749,7 +759,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     // On Import tab regardless of selected row, `F` emits unified `FileDialogRequest::ImportAsset`.
     let dummy_preset = dir.path().join("aa_lead.preset.json");
     cadence_formats::presets::save_preset(
-        &dummy_preset,
+        &Destination::unused(&dummy_preset),
         &RackPreset::new("AA", None, RackPatch::default_synth()),
     )
     .unwrap();
@@ -801,8 +811,13 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         fn read_bounded(&self, path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
             self.0.read_bounded(path, max_bytes)
         }
-        fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> anyhow::Result<()> {
-            self.0.write_atomic(path, max_bytes, payload)
+        fn write_atomic(
+            &self,
+            to: &Destination,
+            max_bytes: u64,
+            payload: &[u8],
+        ) -> anyhow::Result<()> {
+            self.0.write_atomic(to, max_bytes, payload)
         }
         fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
             self.0.create_dir_all(path)
@@ -827,21 +842,21 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_document(
             &self,
-            path: &Path,
+            to: &Destination,
             project: &Project,
             flags: &cadence_core::mixer::LiveFlags,
         ) -> anyhow::Result<()> {
-            self.0.save_document(path, project, flags)
+            self.0.save_document(to, project, flags)
         }
         fn load_preset(&self, path: &Path) -> anyhow::Result<cadence_core::presets::RackPreset> {
             self.0.load_preset(path)
         }
         fn save_preset(
             &self,
-            path: &Path,
+            to: &Destination,
             preset: &cadence_core::presets::RackPreset,
         ) -> anyhow::Result<()> {
-            self.0.save_preset(path, preset)
+            self.0.save_preset(to, preset)
         }
         fn discover_presets(
             &self,
@@ -889,10 +904,10 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn save_midi_profile(
             &self,
-            path: &Path,
+            to: &Destination,
             profile: &cadence_core::midi_map::MidiProfile,
         ) -> anyhow::Result<()> {
-            self.0.save_midi_profile(path, profile)
+            self.0.save_midi_profile(to, profile)
         }
         fn save_portable_bundle(
             &self,
@@ -901,10 +916,10 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             asset_base: &Path,
             library: &cadence_core::sampler::SampleLibrary,
             resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
-            target_dir: &Path,
+            folder: &Destination,
         ) -> anyhow::Result<cadence_core::store::BundleReport> {
             self.0
-                .save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+                .save_portable_bundle(project, flags, asset_base, library, resolved, folder)
         }
         fn next_session_take_path(&self, takes_dir: &Path) -> anyhow::Result<PathBuf> {
             self.0.next_session_take_path(takes_dir)
@@ -922,8 +937,12 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> anyhow::Result<cadence_core::take::Take> {
             self.0.load_take(path, recover)
         }
-        fn save_take(&self, path: &Path, take: &cadence_core::take::Take) -> anyhow::Result<()> {
-            self.0.save_take(path, take)
+        fn save_take(
+            &self,
+            to: &Destination,
+            take: &cadence_core::take::Take,
+        ) -> anyhow::Result<()> {
+            self.0.save_take(to, take)
         }
         fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
             self.0.prune_takes_dir(takes_dir, max_keep)

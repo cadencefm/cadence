@@ -8,8 +8,11 @@ use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::rack::{module_sample_key, ModuleSampleKey};
 use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
-use cadence_core::store::{BundleReport, StagedFile, MAX_PROJECT_BYTES};
+use cadence_core::store::{
+    self, BundleFolder, BundleReport, Destination, StagedFile, MAX_PROJECT_BYTES,
+};
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 fn sanitize_filename(name: &str) -> String {
@@ -28,27 +31,30 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-fn unique_dest_name(source: &Path, used_lower: &mut HashSet<String>) -> Result<String> {
+/// A name in `folder` for a copy of `source` that no other sample has. A file that already holds
+/// the same sound can keep its name.
+fn unique_dest_name(
+    source: &Path,
+    folder: &Path,
+    used_lower: &mut HashSet<String>,
+) -> Result<String> {
+    let mut claim = |name: &str| -> Result<bool> {
+        let there = folder.join(name);
+        let free = !there.exists() || same_contents(source, &there)?;
+        Ok(free && used_lower.insert(name.to_ascii_lowercase()))
+    };
     let raw_name = source
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("sample");
     let clean = sanitize_filename(raw_name);
-    if used_lower.insert(clean.to_ascii_lowercase()) {
+    if claim(&clean)? {
         return Ok(clean);
     }
-    let stem = Path::new(&clean)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("sample");
-    let ext = Path::new(&clean).extension().and_then(|s| s.to_str());
     for n in 2..10_000 {
-        let candidate = match ext {
-            Some(ext) if !ext.is_empty() => format!("{stem}_{n}.{ext}"),
-            _ => format!("{stem}_{n}"),
-        };
-        if used_lower.insert(candidate.to_ascii_lowercase()) {
+        let candidate = store::numbered(Path::new(&clean), n);
+        let candidate = candidate.to_string_lossy().into_owned();
+        if claim(&candidate)? {
             return Ok(candidate);
         }
     }
@@ -56,6 +62,30 @@ fn unique_dest_name(source: &Path, used_lower: &mut HashSet<String>) -> Result<S
         "Could not allocate a unique bundle sample filename for {}",
         source.display()
     )
+}
+
+fn same_contents(a: &Path, b: &Path) -> Result<bool> {
+    let open = |path: &Path| -> Result<_> {
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("Reading sample {}", path.display()))?;
+        Ok((file.metadata()?, BufReader::new(file)))
+    };
+    let ((a_meta, mut a), (b_meta, mut b)) = (open(a)?, open(b)?);
+    if !b_meta.is_file() || a_meta.len() != b_meta.len() {
+        return Ok(false);
+    }
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let shared = left.len().min(right.len());
+        if shared == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..shared] != right[..shared] {
+            return Ok(false);
+        }
+        a.consume(shared);
+        b.consume(shared);
+    }
 }
 
 fn verify_bundle_sample_file(path: &Path) -> Result<()> {
@@ -100,16 +130,20 @@ fn resolve_sample_source(
 }
 
 /// Export a self-contained portable Cadence project directory (`project.json` + `samples/`).
+/// `folder` says whether a song already bundled there may be replaced. Other files in it stay.
 pub fn save_portable_bundle(
     project: &Project,
     flags: &LiveFlags,
     asset_base: &Path,
     library: &SampleLibrary,
     resolved_samplers: &HashMap<ModuleSampleKey, PathBuf>,
-    target_dir: &Path,
+    folder: &Destination,
 ) -> Result<BundleReport> {
-    let project_path = target_dir.join("project.json");
-    let samples_dir = target_dir.join("samples");
+    let target_dir = folder.path();
+    let BundleFolder {
+        project: project_path,
+        samples: samples_dir,
+    } = BundleFolder::at(target_dir);
     for own in [&project_path, &samples_dir] {
         ensure!(
             !own.is_symlink(),
@@ -117,6 +151,11 @@ pub fn save_portable_bundle(
             own.display()
         );
     }
+    ensure!(
+        folder.replaces() || !project_path.exists(),
+        "{} already exists",
+        project_path.display()
+    );
     std::fs::create_dir_all(target_dir)
         .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
     let existing_samples_dir = samples_dir.canonicalize().ok();
@@ -185,10 +224,10 @@ pub fn save_portable_bundle(
             std::fs::create_dir_all(&samples_dir).with_context(|| {
                 format!("Creating bundle samples dir {}", samples_dir.display())
             })?;
-            let dest_name = unique_dest_name(&canonical, &mut used_names_lower)?;
+            let dest_name = unique_dest_name(&canonical, &samples_dir, &mut used_names_lower)?;
             let dest_path = samples_dir.join(&dest_name);
-            let there = dest_path.canonicalize().ok();
-            if dest_path.is_symlink() || there.as_ref() != Some(&canonical) {
+            // A link would tie the bundle to a file kept elsewhere, so a copy takes its place.
+            if dest_path.is_symlink() || !dest_path.exists() {
                 let copy = StagedFile::copy_of(&canonical, &dest_path).with_context(|| {
                     format!(
                         "Copying sample {} to {}",
@@ -208,13 +247,14 @@ pub fn save_portable_bundle(
     bundled.validate()?;
     let mut document = Vec::new();
     write_document_json(&mut document, &bundled, flags)?;
-    ready.push(StagedFile::holding(
-        &project_path,
-        MAX_PROJECT_BYTES,
-        &document,
-    )?);
+    let song = StagedFile::holding(&project_path, MAX_PROJECT_BYTES, &document)?;
     for file in ready {
         file.publish()?;
+    }
+    if folder.replaces() {
+        song.publish()?;
+    } else {
+        song.publish_unused()?;
     }
 
     Ok(BundleReport {

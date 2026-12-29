@@ -5,7 +5,7 @@ use anyhow::Result;
 use cadence_core::material::Project;
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleEntry, SampleLibrary};
-use cadence_core::store::BundleReport;
+use cadence_core::store::{BundleReport, Destination};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -142,7 +142,7 @@ impl AssetCatalogs {
         doc: &Document,
         project: &Project,
         paths: &HashMap<ModuleSampleKey, PathBuf>,
-        destination: &Path,
+        folder: &Destination,
     ) -> Result<BundleReport> {
         io.save_portable_bundle(
             project,
@@ -150,7 +150,7 @@ impl AssetCatalogs {
             doc.asset_base(),
             &self.library,
             paths,
-            destination,
+            folder,
         )
     }
 }

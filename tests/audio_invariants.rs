@@ -1,4 +1,5 @@
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::store::Destination;
 use cadence_core::{
     assets::load_project_samples,
     dsp::{lin_to_db_f64, stereo_peak_db, StereoSignalMeter},
@@ -492,7 +493,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
-    app.save_project(&proj_path).unwrap();
+    app.save_project(&Destination::unused(&proj_path)).unwrap();
     let saved = String::from_utf8(read_bounded(&proj_path, MAX_PROJECT_BYTES).unwrap()).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());
@@ -552,7 +553,7 @@ fn same_host_render_is_sample_deterministic() {
     };
 
     let mut project = seeded_parity_project(17);
-    save_document(&path, &project, &LiveFlags::default()).unwrap();
+    save_document(&Destination::unused(&path), &project, &LiveFlags::default()).unwrap();
     let (played, report, pcm) = render();
     assert!(
         (1..8).contains(&played.len()),
@@ -571,12 +572,22 @@ fn same_host_render_is_sample_deterministic() {
     for event in events {
         event.velocity = Velocity::clamped(event.velocity.as_f32() * 0.5);
     }
-    save_document(&path, &project, &LiveFlags::default()).unwrap();
+    save_document(
+        &Destination::replacing(&path),
+        &project,
+        &LiveFlags::default(),
+    )
+    .unwrap();
     let (quieter, _, quieter_pcm) = render();
     assert_eq!(played, quieter);
     assert!(pcm != quieter_pcm, "the lead's velocity must affect PCM");
 
-    save_document(&path, &seeded_parity_project(42), &LiveFlags::default()).unwrap();
+    save_document(
+        &Destination::replacing(&path),
+        &seeded_parity_project(42),
+        &LiveFlags::default(),
+    )
+    .unwrap();
     let (variation, _, variation_pcm) = render();
     assert_ne!(
         played, variation,
