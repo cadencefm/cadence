@@ -18,7 +18,7 @@ use cadence_engine::audio::{
     probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
 };
 #[cfg(feature = "midi")]
-use cadence_engine::midi::{MidiPortWatch, ReceivedMidi};
+use cadence_engine::midi::{MidiPortScanner, MidiPortWatch, ReceivedMidi};
 use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -43,7 +43,7 @@ struct HotplugProbeWorker<S, R> {
 }
 
 impl<S: Send + 'static, R: Send + 'static> HotplugProbeWorker<S, R> {
-    fn spawn(name: &str, probe: impl Fn(S) -> R + Send + 'static) -> Result<Self> {
+    fn spawn(name: &str, mut probe: impl FnMut(S) -> R + Send + 'static) -> Result<Self> {
         let (req_tx, req_rx) = mpsc::sync_channel::<S>(1);
         let (res_tx, res_rx) = mpsc::sync_channel::<R>(1);
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
@@ -106,10 +106,10 @@ struct MidiInventory {
 
 #[cfg(feature = "midi")]
 impl MidiInventory {
-    fn probe(watch: &MidiPortWatch) -> Result<Self> {
+    fn probe(scanner: &mut MidiPortScanner, watch: &MidiPortWatch) -> Result<Self> {
         Ok(Self {
-            inputs: watch.inputs()?,
-            outputs: watch.outputs()?,
+            inputs: scanner.inputs(watch)?,
+            outputs: scanner.outputs(watch)?,
         })
     }
 }
@@ -294,7 +294,7 @@ impl GuiOutcomeHooks {
     fn handle_midi_impl(&mut self, app: &mut App, outcome: &Outcome) -> Vec<RackNoteOff> {
         let mut request = MidiConnectRequest::default();
         if outcome.midi_rescan {
-            match MidiInventory::probe(&self.midi_watch()) {
+            match MidiInventory::probe(&mut MidiPortScanner::default(), &self.midi_watch()) {
                 Err(err) => app.set_status(format!("MIDI rescan failed: {err:#}")),
                 Ok(ports) => {
                     let midi = format!(
@@ -829,6 +829,8 @@ pub fn run_gui(
         recovery,
         recorder: HostRecorder::default(),
     };
+    #[cfg(feature = "midi")]
+    let mut midi_scanner = MidiPortScanner::default();
     let mut bridge = EngineBridge {
         engine,
         hooks,
@@ -838,8 +840,8 @@ pub fn run_gui(
             probe_audio_device_change(&spec)
         })?,
         #[cfg(feature = "midi")]
-        midi_probe: HotplugProbeWorker::spawn("cadence-midi-hotplug", |(started, watch)| {
-            (started, MidiInventory::probe(&watch))
+        midi_probe: HotplugProbeWorker::spawn("cadence-midi-hotplug", move |(started, watch)| {
+            (started, MidiInventory::probe(&mut midi_scanner, &watch))
         })?,
         #[cfg(feature = "midi")]
         last_midi_poll: Instant::now(),

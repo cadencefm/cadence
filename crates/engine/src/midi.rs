@@ -467,15 +467,35 @@ mod device {
                 output: output.map(|output| output.endpoint.clone()),
             }
         }
+    }
 
-        pub fn inputs(&self) -> Result<MidiPortScan> {
-            let device = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
-            scan(&device, self.input.as_ref(), source_attached)
+    /// Lists the ports as often as it is asked. macOS holds on to a little memory each time MIDI
+    /// is opened, for as long as the editor runs, so keep one of these for repeated scans.
+    #[derive(Default)]
+    pub struct MidiPortScanner {
+        input: Option<midir::MidiInput>,
+        output: Option<midir::MidiOutput>,
+    }
+
+    impl MidiPortScanner {
+        pub fn inputs(&mut self, watch: &MidiPortWatch) -> Result<MidiPortScan> {
+            let device = match &mut self.input {
+                Some(device) => device,
+                none => {
+                    none.insert(midir::MidiInput::new("cadence").context("Opening MIDI input")?)
+                }
+            };
+            scan(device, watch.input.as_ref(), source_attached)
         }
 
-        pub fn outputs(&self) -> Result<MidiPortScan> {
-            let device = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-            scan(&device, self.output.as_ref(), destination_attached)
+        pub fn outputs(&mut self, watch: &MidiPortWatch) -> Result<MidiPortScan> {
+            let device = match &mut self.output {
+                Some(device) => device,
+                none => {
+                    none.insert(midir::MidiOutput::new("cadence").context("Opening MIDI output")?)
+                }
+            };
+            scan(device, watch.output.as_ref(), destination_attached)
         }
     }
 
@@ -534,11 +554,13 @@ mod device {
     }
 
     pub fn list_ports() -> Result<Vec<String>> {
-        Ok(MidiPortWatch::default().inputs()?.names)
+        let scan = MidiPortScanner::default().inputs(&MidiPortWatch::default());
+        Ok(scan?.names)
     }
 
     pub fn list_output_ports() -> Result<Vec<String>> {
-        Ok(MidiPortWatch::default().outputs()?.names)
+        let scan = MidiPortScanner::default().outputs(&MidiPortWatch::default());
+        Ok(scan?.names)
     }
 
     enum PortChoice<'a> {
@@ -815,8 +837,8 @@ mod device {
         #[cfg(target_os = "macos")]
         mod virtual_ports {
             use crate::midi::{
-                connect_exact, connect_output_exact, MidiMessage, MidiPortWatch, ReceivedMidi,
-                VirtualController,
+                connect_exact, connect_output_exact, MidiMessage, MidiPortScanner, MidiPortWatch,
+                ReceivedMidi, VirtualController,
             };
             use cadence_core::midi_map::FeedbackProtocol;
             use std::sync::atomic::{AtomicUsize, Ordering};
@@ -902,6 +924,9 @@ mod device {
             fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
                 let _turn = take_turns();
                 let name = unique("usb");
+                let mut scanner = MidiPortScanner::default();
+                let first = scanner.inputs(&MidiPortWatch::default()).unwrap();
+                assert!(!first.names.contains(&name));
                 let client = coremidi::Client::new(&name).unwrap();
                 let device = client.virtual_source(&name).unwrap();
                 let input = connect_exact(&name).unwrap();
@@ -909,7 +934,8 @@ mod device {
                 for unplugged in [false, true, false] {
                     device.set_property(&offline, unplugged).unwrap();
                     assert_eq!(input.is_connected(), !unplugged);
-                    let scan = MidiPortWatch::new(Some(&input), None).inputs().unwrap();
+                    let watch = MidiPortWatch::new(Some(&input), None);
+                    let scan = scanner.inputs(&watch).unwrap();
                     assert_eq!(scan.connection_lost, unplugged);
                     assert_eq!(scan.names.contains(&name), !unplugged);
                     assert_eq!(device.display_name().as_ref(), Some(&name));
@@ -1004,7 +1030,7 @@ mod device {
 #[cfg(feature = "midi")]
 pub use device::{
     connect, connect_exact, connect_output, connect_output_exact, list_output_ports, list_ports,
-    MidiInput, MidiOutput, MidiPortWatch,
+    MidiInput, MidiOutput, MidiPortScanner, MidiPortWatch,
 };
 
 #[cfg(test)]
