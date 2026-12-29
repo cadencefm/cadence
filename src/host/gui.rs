@@ -26,6 +26,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+/// A held note sounds on after its controller is unplugged until a scan finds it gone.
+#[cfg(feature = "midi")]
+const HELD_NOTE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
 
 struct HotplugProbeWorker<S, R> {
@@ -149,11 +152,11 @@ impl GuiOutcomeHooks {
 
     #[cfg(feature = "midi")]
     fn sync_midi_out_error(&self, app: &mut App) -> bool {
-        let next = self
-            .midi_out
-            .as_ref()
-            .and_then(|out| out.last_error())
-            .map(str::to_owned);
+        // Without a connection, the error says why there is none.
+        let Some(output) = &self.midi_out else {
+            return false;
+        };
+        let next = output.last_error().map(str::to_owned);
         if app.devices().midi_out_error != next {
             app.set_midi_out_error(next);
             true
@@ -165,6 +168,30 @@ impl GuiOutcomeHooks {
     #[cfg(not(feature = "midi"))]
     fn sync_midi_out_error(&self, _app: &mut App) -> bool {
         false
+    }
+
+    /// Switch the controller's display and lights on, and show it where everything stands.
+    #[cfg(feature = "midi")]
+    fn greet_controller(&mut self, app: &mut App) {
+        if let Some(output) = &mut self.midi_out {
+            let sync = app.force_midi_feedback_sync();
+            output.send_feedback(app.active_midi_feedback_protocol(), &sync);
+            self.sync_midi_out_error(app);
+        }
+    }
+
+    /// Greet a controller again once it starts listening. One that has just been plugged in
+    /// misses the greeting it gets on connecting.
+    #[cfg(feature = "midi")]
+    fn greet_started_controller(&mut self, app: &mut App) {
+        let protocol = app.active_midi_feedback_protocol();
+        if self
+            .midi_out
+            .as_mut()
+            .is_some_and(|output| output.has_started(protocol))
+        {
+            self.greet_controller(app);
+        }
     }
 
     #[cfg(feature = "midi")]
@@ -254,11 +281,7 @@ impl GuiOutcomeHooks {
             app.set_midi_out_port(state);
         }
         if !req.is_empty() {
-            if let Some(output) = &mut self.midi_out {
-                let sync = app.force_midi_feedback_sync();
-                output.send_feedback(app.active_midi_feedback_protocol(), &sync);
-                self.sync_midi_out_error(app);
-            }
+            self.greet_controller(app);
         }
         released
     }
@@ -646,13 +669,18 @@ impl HostBridge for EngineBridge<'_> {
                     }
                 }
             }
-            if self.last_midi_poll.elapsed() >= DEVICE_POLL_INTERVAL
-                && !self.midi_probe.is_pending()
+            let midi_poll_interval = if app.held_midi_notes().is_empty() {
+                DEVICE_POLL_INTERVAL
+            } else {
+                HELD_NOTE_POLL_INTERVAL
+            };
+            if self.last_midi_poll.elapsed() >= midi_poll_interval && !self.midi_probe.is_pending()
             {
                 self.last_midi_poll = Instant::now();
                 self.midi_probe
                     .request((self.last_midi_poll, self.hooks.midi_watch()));
             }
+            self.hooks.greet_started_controller(app);
         }
         // Drain any completed off-GUI CoreAudio hot-plug probe results and trigger the next
         // periodic background probe without blocking the GUI event loop.
@@ -750,7 +778,7 @@ pub fn run_gui(
         let released = app.replace_midi_input(input_state);
         super::release_notes(engine, &released)?;
 
-        let mut out_conn = if let Some(filter) = midi_out {
+        let out_conn = if let Some(filter) = midi_out {
             Some(cadence_engine::midi::connect_output(filter)?)
         } else if let Some(saved) = app.config().midi_out_port.as_deref() {
             match cadence_engine::midi::connect_output_exact(saved) {
@@ -767,10 +795,8 @@ pub fn run_gui(
                 .input_port()
                 .and_then(|name| cadence_engine::midi::connect_output_exact(name).ok())
         };
-        if let Some(output) = &mut out_conn {
+        if let Some(output) = &out_conn {
             app.set_midi_out_port(MidiPort::Connected(output.port.clone()));
-            let sync = app.force_midi_feedback_sync();
-            output.send_feedback(app.active_midi_feedback_protocol(), &sync);
         } else if let Some(saved) = app.config().midi_out_port.clone() {
             app.set_midi_out_port(MidiPort::Missing(saved));
         }
@@ -785,7 +811,7 @@ pub fn run_gui(
     }
 
     let audio_status = EngineBridge::format_audio_status(engine, ctl.is_some());
-    let hooks = GuiOutcomeHooks {
+    let mut hooks = GuiOutcomeHooks {
         #[cfg(feature = "midi")]
         last_midi_change: Instant::now(),
         #[cfg(feature = "midi")]
@@ -797,7 +823,8 @@ pub fn run_gui(
         recovery,
         recorder: HostRecorder::default(),
     };
-    hooks.sync_midi_out_error(app);
+    #[cfg(feature = "midi")]
+    hooks.greet_controller(app);
     let mut bridge = EngineBridge {
         engine,
         hooks,
