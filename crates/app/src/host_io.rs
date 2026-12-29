@@ -17,7 +17,7 @@ use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use cadence_core::store::{BundleFolder, BundleReport, Destination};
+use cadence_core::store::{self, BundleFolder, BundleReport, Destination};
 use cadence_core::take::{MemoryJournalSink, Take, TakeJournalSink};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -150,7 +150,8 @@ pub trait HostIo: Send + Sync {
     fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>>;
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
     fn save_take(&self, to: &Approved, take: &Take) -> Result<()>;
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
+    /// Keep `latest` and the session's newest recordings beside it. See [`store::clear_old_takes`].
+    fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> Result<usize>;
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
 
@@ -313,8 +314,8 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn save_take(&self, to: &Approved, take: &Take) -> Result<()> {
         (**self).save_take(to, take)
     }
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
-        (**self).prune_takes_dir(takes_dir, max_keep)
+    fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> Result<usize> {
+        (**self).clear_old_takes(latest, max_keep)
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         (**self).load_sample_file(path, label)
@@ -970,7 +971,7 @@ impl HostIo for MemoryHostIo {
         insert_ancestors(&mut fs.dirs, &dir);
         let seq = fs.take_seq;
         fs.take_seq += 1;
-        Ok(dir.join(format!("take-{seq:06}.take.jsonl")))
+        Ok(dir.join(store::session_take_name(0, 0, seq)))
     }
 
     fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>> {
@@ -1000,28 +1001,20 @@ impl HostIo for MemoryHostIo {
         Ok(())
     }
 
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
+    fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> Result<usize> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let dir = normalize_path(&fs.cwd, takes_dir);
-        let mut take_files: Vec<PathBuf> = fs
+        let latest = normalize_path(&fs.cwd, latest);
+        let mut others: Vec<PathBuf> = fs
             .all_file_paths()
             .into_iter()
-            .filter(|p| {
-                p.parent() == Some(dir.as_path())
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".take.jsonl"))
-            })
+            .filter(|p| *p != latest && p.parent() == latest.parent() && store::is_session_take(p))
             .collect();
-        if take_files.len() <= max_keep {
-            return Ok(0);
+        others.sort();
+        let old = others.len().saturating_sub(max_keep.saturating_sub(1));
+        for path in &others[..old] {
+            fs.remove_all_at(path);
         }
-        take_files.sort();
-        let remove_count = take_files.len() - max_keep;
-        for old in take_files.into_iter().take(remove_count) {
-            fs.remove_all_at(&old);
-        }
-        Ok(remove_count)
+        Ok(old)
     }
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {

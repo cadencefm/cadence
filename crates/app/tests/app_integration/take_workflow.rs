@@ -4,7 +4,8 @@ use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
-use cadence_core::store::Destination;
+use cadence_core::store::{self, Destination};
+use cadence_formats::take::load_take;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -591,4 +592,234 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     );
     app.apply(Action::Play { playing: true }).unwrap();
     assert_eq!(app.take_recording(), Some((0, 0)));
+}
+
+/// A folder that lets nothing in or out until dropped, as on a drive that has gone read-only.
+#[cfg(unix)]
+struct Locked<'a>(&'a std::path::Path);
+
+#[cfg(unix)]
+impl<'a> Locked<'a> {
+    fn new(folder: &'a std::path::Path) -> Self {
+        Self::set(folder, 0o555);
+        Self(folder)
+    }
+
+    fn set(folder: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        Self::set(self.0, 0o755);
+    }
+}
+
+/// A song ready to record into a session folder that already holds as many recordings as it keeps.
+#[cfg(unix)]
+fn full_session(dir: &std::path::Path) -> (App, std::path::PathBuf) {
+    let session = store::SessionDir::at(dir.join("session"));
+    for _ in 0..store::DEFAULT_UNKEPT_TAKES {
+        std::fs::write(session.next_take_path().unwrap(), b"{}\n").unwrap();
+    }
+    let mut app = hermetic_app(Project::demo(), dir.join("project.json"));
+    app.set_session_takes_dir(session.takes_dir());
+    (app, session.takes_dir())
+}
+
+fn record(app: &mut App, bpm: f64) {
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm }).unwrap();
+    app.advance(16);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_is_safe_when_old_ones_cannot_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, takes) = full_session(dir.path());
+    let files = || std::fs::read_dir(&takes).unwrap().count();
+    record(&mut app, 153.0);
+
+    let locked = Locked::new(&takes);
+    app.apply(Action::Stop).unwrap();
+    assert!(app.status().starts_with("Stopped"), "{}", app.status());
+    assert!(app.status().contains("1 old recording"), "{}", app.status());
+    let recorded = app.last_sealed_take_path().unwrap().to_owned();
+    assert_eq!(load_take(&recorded).unwrap().events.len(), 1);
+    assert!(app.takes().require_saved_recovery().is_ok());
+
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.current_take().is_none());
+    let left = recorded.display().to_string();
+    assert!(app.status().ends_with(&left), "{}", app.status());
+    drop(locked);
+    assert_eq!(files(), store::DEFAULT_UNKEPT_TAKES + 1);
+
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(16);
+    app.apply(Action::Stop).unwrap();
+    assert_eq!(app.status(), "Stopped · song start");
+    assert_eq!(files(), store::DEFAULT_UNKEPT_TAKES);
+}
+
+/// However a recording ends, the musician hears about an old one that would not go there and then,
+/// and whatever ended the recording still happens.
+#[cfg(unix)]
+#[test]
+fn every_way_to_end_a_recording_says_what_was_left_behind() {
+    let other = tempfile::tempdir().unwrap();
+    let saved = other.path().join("other.take.jsonl");
+    {
+        let mut app = hermetic_app(Project::demo(), other.path().join("song.json"));
+        record(&mut app, 140.0);
+        app.apply(Action::SaveTake {
+            to: Some(Destination::unused(saved.clone())),
+        })
+        .unwrap();
+    }
+    type End = fn(&mut App, &std::path::Path);
+    let ends: [(&str, End); 7] = [
+        ("Stopped", |app, _| {
+            app.apply(Action::Stop).unwrap();
+        }),
+        ("Take disarmed & sealed", |app, _| {
+            app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+        }),
+        ("Loaded take", |app, saved| {
+            let path = saved.to_owned();
+            app.apply(Action::LoadTake { path }).unwrap();
+            app.press_keys(["y"]).unwrap();
+        }),
+        ("Settings reset", |app, _| {
+            app.press_keys(["Ctrl+,", "r", "y"]).unwrap();
+        }),
+        ("Auto-record takes: off", |app, _| {
+            app.press_keys(["Ctrl+,"]).unwrap();
+            let Some(OverlayView::Settings(settings)) = snap_view(app).overlay else {
+                panic!("Settings did not open");
+            };
+            let mut labels = settings.rows.iter().map(|row| &*row.label);
+            let row = labels
+                .position(|label| label == "Auto-Record Takes")
+                .unwrap();
+            app.press_keys(vec!["Down"; row]).unwrap();
+            // On, since the setting starts off, and off again.
+            app.press_keys(["Right", "Right"]).unwrap();
+        }),
+        ("New material workspace", |app, _| {
+            app.apply(Action::New { title: None }).unwrap();
+            app.press_keys(["y"]).unwrap();
+        }),
+        ("Landed", |app, _| {
+            app.press_keys(["t"]).unwrap();
+            let rule = cadence_core::music::EndRule::Stop;
+            app.apply(Action::SetEndRule { rule }).unwrap();
+            // The new rule takes hold at the next boundary.
+            app.advance(64);
+            app.advance(app.project().arrangement_steps() as u64);
+            assert!(!app.playing());
+            // The menu that was open closes without taking the message with it.
+            app.press_keys(["Esc"]).unwrap();
+        }),
+    ];
+    for (said, end) in ends {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, takes) = full_session(dir.path());
+        record(&mut app, 153.0);
+        let locked = Locked::new(&takes);
+        end(&mut app, &saved);
+        assert!(app.take_recording().is_none(), "{said}: still recording");
+        let status = app.status().to_owned();
+        assert!(status.starts_with(said), "{said}: {status}");
+        assert!(status.contains("1 old recording"), "{said}: {status}");
+        drop(locked);
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        assert!(!app.status().contains("old recording"), "{}", app.status());
+    }
+}
+
+#[test]
+fn discarding_what_is_rolling_leaves_the_take_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let first = app.last_sealed_take_path().unwrap().to_owned();
+    let kept = app.current_take().unwrap().end_step;
+
+    record(&mut app, 91.0);
+    app.advance(16);
+    let rolling = app.active_take_path().unwrap().to_owned();
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(!rolling.exists());
+    assert!(first.exists());
+    assert_eq!(app.last_sealed_take_path(), Some(first.as_path()));
+    assert_eq!(app.current_take().unwrap().end_step, kept);
+
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(!first.exists());
+    assert!(app.current_take().is_none());
+}
+
+#[test]
+fn a_question_about_the_rolling_take_never_costs_the_one_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    app.open_deck(DeckKind::Take).unwrap();
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let first = app.last_sealed_take_path().unwrap().to_owned();
+    record(&mut app, 91.0);
+    app.press_keys(["X"]).unwrap();
+    assert!(app.in_confirm_mode());
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.press_keys(["y"]).is_err());
+    assert_eq!(app.last_sealed_take_path(), Some(first.as_path()));
+    assert!(first.exists());
+}
+
+#[test]
+fn discarding_a_take_you_saved_leaves_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let recorded = app.last_sealed_take_path().unwrap().to_owned();
+    let saved = dir.path().join("takes/night-drive.take.jsonl");
+    let to = Some(Destination::unused(saved.clone()));
+    app.apply(Action::SaveTake { to }).unwrap();
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.current_take().is_none());
+    assert!(saved.exists() && recorded.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn disarming_before_anything_plays_promises_no_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    let takes = dir.path().join("takes");
+    app.set_session_takes_dir(takes.clone());
+    for locked in [false, true] {
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        let empty = app.active_take_path().unwrap().display().to_string();
+        let guard = locked.then(|| Locked::new(&takes));
+        app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+        drop(guard);
+        assert!(app.current_take().is_none());
+        let status = app.status();
+        assert!(status.starts_with("Take disarmed"), "{status}");
+        assert!(!status.contains("review"), "{status}");
+        assert_eq!(status.ends_with(&empty), locked, "{status}");
+        app.apply(Action::Stop).unwrap();
+    }
 }

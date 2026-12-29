@@ -965,8 +965,8 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> anyhow::Result<()> {
             self.0.save_take(to, take)
         }
-        fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
-            self.0.prune_takes_dir(takes_dir, max_keep)
+        fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> anyhow::Result<usize> {
+            self.0.clear_old_takes(latest, max_keep)
         }
         fn load_sample_file(
             &self,

@@ -1087,27 +1087,27 @@ impl App {
     /// Arming while playing opens a fresh `TakeJournal` from the current step immediately;
     /// disarming while playing seals any active take cleanly.
     pub(crate) fn set_take_armed(&mut self, armed: bool) -> Result<Outcome> {
-        let recording = self.session().takes().active.is_some();
         let owners = self.owners();
-        owners.session.arm_take(armed, owners.io)?;
+        let recording = owners.session.arm_take(armed, owners.io)?;
         let message = if armed {
             if self.session().takes().active.is_some() {
                 "Take recording started · disarm to finish"
             } else {
                 "Take armed · start playback to record"
             }
-        } else if recording {
+        } else if recording.has_take {
             "Take disarmed & sealed · open Take to review"
         } else {
             "Take disarmed"
         };
-        self.set_status(message);
+        self.set_status(recording.after(message));
         Ok(Outcome::default())
     }
 
     /// All accepted exits must either have sealed the take or resolved a previous write failure.
     pub(crate) fn finish_take_for_exit(&mut self) -> Result<()> {
-        self.finish_active_take()?;
+        // The window is closing, so an old file that would not go waits for the next recording.
+        let _ = self.finish_active_take()?;
         self.session().takes().require_saved_recovery()
     }
 
@@ -1135,10 +1135,10 @@ impl App {
     pub(crate) fn discard_take_action(&mut self) -> Result<Outcome> {
         let owners = self.owners();
         let discarded = owners.session.discard_take(owners.io.as_ref());
-        self.set_status(if discarded {
-            "Discarded take"
-        } else {
-            "No take to discard"
+        self.set_status(match discarded {
+            Some(end) if end.has_take => end.after("Discarded take · back to the one before it"),
+            Some(end) => end.after("Discarded take"),
+            None => "No take to discard".into(),
         });
         Ok(Outcome::default())
     }
@@ -1215,15 +1215,15 @@ impl App {
         let take = self.io().load_take(&resolved, true)?;
         let bars = take.review()?.bars().len();
         // Seal any active take journal only after the replacement is reviewable.
-        self.finish_active_take()?;
+        let recording = self.finish_active_take()?;
         let events = take.events.len();
         self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Take))?;
         self.session_mut().load_take(take, Some(resolved.clone()));
-        self.set_status(format!(
+        self.set_status(recording.after(format!(
             "Loaded take · {} ← {} · mark a range to keep",
             crate::view::take_description(bars, events),
             resolved.display()
-        ));
+        )));
         Ok(Outcome::default())
     }
 

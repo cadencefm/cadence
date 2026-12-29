@@ -79,6 +79,18 @@ impl Feedback {
         }
     }
 
+    /// Add to the message under any prompt, so it is still there once the prompt closes.
+    pub(crate) fn append_note(&mut self, note: String) {
+        match &mut self.line {
+            Line::Message(line) | Line::Preview(line) if line.contains(&note) => {}
+            Line::Message(line) | Line::Preview(line) => {
+                line.push_str(" · ");
+                line.push_str(&note);
+            }
+            Line::Empty => self.line = Line::Message(note),
+        }
+    }
+
     pub(crate) fn prepend_warning(&mut self, warning: String) {
         if self.text().is_empty() {
             self.show(warning);

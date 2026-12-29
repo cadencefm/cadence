@@ -134,10 +134,7 @@ impl App {
                 DocumentPath::Suggested(path.with_extension("cadence.json")),
             ),
         };
-        let out = self.replace_document(project, flags, base, path)?;
-        if let Some(status) = status {
-            self.set_status(status);
-        }
+        let out = self.replace_document(project, flags, base, path, status)?;
         if let ProjectRequest::Open(path) | ProjectRequest::ImportExternal(path) = request {
             self.note_project_success(&path);
         }

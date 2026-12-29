@@ -357,10 +357,10 @@ impl HostIo for FormatsHostIo {
         self.write_atomic(to, MAX_TAKE_BYTES, &bytes)
     }
 
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
+    fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> Result<usize> {
         match &self.backend {
-            StorageBackend::Os { .. } => store::prune_takes_dir(takes_dir, max_keep),
-            StorageBackend::Virtual(inner) => inner.prune_takes_dir(takes_dir, max_keep),
+            StorageBackend::Os { .. } => store::clear_old_takes(latest, max_keep),
+            StorageBackend::Virtual(inner) => inner.clear_old_takes(latest, max_keep),
         }
     }
 

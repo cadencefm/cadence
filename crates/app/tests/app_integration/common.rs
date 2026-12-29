@@ -82,8 +82,7 @@ impl HostIo for TestOsHostIo {
         Ok(())
     }
     fn remove_file(&self, path: &Path) -> Result<()> {
-        std::fs::remove_file(path)?;
-        Ok(())
+        store::remove_file(path)
     }
     fn config_path(&self) -> PathBuf {
         let private = format!("cadence-app-tests-{}", std::process::id());
@@ -180,8 +179,8 @@ impl HostIo for TestOsHostIo {
     fn save_take(&self, to: &cadence_app::Approved, take: &Take) -> Result<()> {
         cadence_formats::take::save_take(to, take)
     }
-    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
-        store::prune_takes_dir(takes_dir, max_keep)
+    fn clear_old_takes(&self, latest: &Path, max_keep: usize) -> Result<usize> {
+        store::clear_old_takes(latest, max_keep)
     }
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         cadence_core::sampler::load_sample_file(path, label)

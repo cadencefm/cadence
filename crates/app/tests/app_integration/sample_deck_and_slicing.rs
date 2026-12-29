@@ -870,3 +870,43 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
         "loaded Sample Deck returns cleanly to waveform editor once recording finishes"
     );
 }
+
+#[test]
+fn a_recording_counts_time_at_the_rate_of_its_input_not_the_output() {
+    use cadence_app::DevicesTab;
+    use cadence_core::runtime::{AudioInputStatus, AudioInputTelemetry, CapturePhase};
+    let mut app = App::new_in_memory(Project::demo(), "recording.json".into()).unwrap();
+    for (input_rate, output_rate) in [(44_100, 48_000), (48_000, 96_000), (96_000, 48_000)] {
+        let snap = AudioSnapshot {
+            sample_rate: output_rate,
+            input: AudioInputTelemetry {
+                status: AudioInputStatus::Running,
+                sample_rate: input_rate,
+                channels: 2,
+                capture_phase: CapturePhase::Recording,
+                captured_frames: u64::from(input_rate) * 10,
+                ..AudioInputTelemetry::default()
+            },
+            ..AudioSnapshot::default()
+        };
+        let rates = format!("{input_rate} Hz in, {output_rate} Hz out");
+
+        app.press_keys(["g", "5"]).unwrap();
+        let frame = app.frame_view(&snap, "test");
+        let badge = frame.chrome.recording_badge.as_deref();
+        assert_eq!(badge, Some("● REC · 10.0s"), "{rates}");
+        let sample = frame.decks.iter().find_map(|deck| match &deck.view {
+            DeckView::Sample(sample) => sample.record_monitor.as_ref(),
+            _ => None,
+        });
+        assert_eq!(sample.unwrap().elapsed_secs, 10.0, "{rates}");
+
+        app.open_devices_tab(DevicesTab::Audio);
+        let frame = app.frame_view(&snap, "test");
+        let devices = frame.decks.iter().find_map(|deck| match &deck.view {
+            DeckView::Midi(devices) => Some(&devices.audio.input),
+            _ => None,
+        });
+        assert_eq!(devices.unwrap().captured_sec, 10.0, "{rates}");
+    }
+}

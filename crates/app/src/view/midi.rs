@@ -954,16 +954,7 @@ impl App {
         } else {
             inp.capture_phase
         };
-        let captured_frames = self
-            .capture()
-            .recording()
-            .captured_frames
-            .max(inp.captured_frames);
-        let captured_sec = if in_sr > 0 {
-            captured_frames as f32 / in_sr as f32
-        } else {
-            0.0
-        };
+        let captured_sec = self.capture().recorded_seconds(inp) as f32;
         let input_view = AudioInputView {
             status: input_status,
             active_input: inv

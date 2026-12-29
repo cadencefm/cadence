@@ -176,10 +176,7 @@ impl App {
         if phase == CapturePhase::Idle && (sample_loaded || !input_running) {
             return None;
         }
-        let sample_rate = inp
-            .sample_rate
-            .max(self.capture().recording().input_sample_rate)
-            .max(self.capture().devices().inventory.active_input_sample_rate);
+        let sample_rate = self.capture().input_sample_rate(inp);
         let captured_frames = self
             .capture()
             .recording()
@@ -190,11 +187,7 @@ impl App {
             .recording()
             .dropped_frames
             .max(inp.dropped_frames);
-        let elapsed_secs = if sample_rate > 0 {
-            captured_frames as f64 / f64::from(sample_rate)
-        } else {
-            0.0
-        };
+        let elapsed_secs = self.capture().recorded_seconds(inp);
         let (target_label, target_secs, punch_in_label) =
             if let Some(req) = &self.capture().recording().active_request {
                 let target_secs = req
