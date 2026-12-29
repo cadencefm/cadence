@@ -3,7 +3,7 @@
 //! All serialization and deserialization of [`Action`], [`KeySequence`], and selection enums
 //! lives strictly in the host protocol layer (reusing [`cadence_formats::dto`] for core domain
 //! payloads) so `cadence-app` and `cadence-core` remain 100% free of `serde`.
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, ArrangeView, BounceScope, BounceTarget, ChainSite, Detail, EditScope, KeyEventKind,
@@ -16,6 +16,7 @@ use cadence_core::music::EndRule;
 use cadence_core::params::ValueMode;
 use cadence_core::rack::{InPort, ModuleKindTag, RackTemplate, SampleLoopMode};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
+use cadence_core::store::Destination;
 use cadence_formats::dto::inspect::EventKeyDto;
 use cadence_formats::dto::project::{
     ConductorSlotsDto, ContextModeDto, EditDto, KeyDto, LaunchableDto, NodeBodyDto, TransformOpDto,
@@ -502,10 +503,14 @@ pub enum ActionDto {
     ReloadGrooveBank,
     SaveBundle {
         dir: PathBuf,
+        #[serde(default)]
+        replace: bool,
     },
     SavePreset {
         rack: Id,
         path: PathBuf,
+        #[serde(default)]
+        replace: bool,
     },
     Inspect {
         #[serde(default)]
@@ -1099,6 +1104,8 @@ pub enum ActionDto {
     Redo,
     Save {
         path: PathBuf,
+        #[serde(default)]
+        replace: bool,
     },
     Load {
         path: PathBuf,
@@ -1112,6 +1119,8 @@ pub enum ActionDto {
     },
     Export {
         path: PathBuf,
+        #[serde(default)]
+        replace: bool,
         #[serde(default)]
         bars: Option<u32>,
     },
@@ -1158,6 +1167,8 @@ pub enum ActionDto {
     SaveTake {
         #[serde(default)]
         path: Option<PathBuf>,
+        #[serde(default)]
+        replace: bool,
     },
     LoadTake {
         path: PathBuf,
@@ -1401,10 +1412,14 @@ impl From<&Action> for ActionDto {
             Action::ReloadPresets => Self::ReloadPresets,
             Action::LoadGrooveBank { path } => Self::LoadGrooveBank { path: path.clone() },
             Action::ReloadGrooveBank => Self::ReloadGrooveBank,
-            Action::SaveBundle { dir } => Self::SaveBundle { dir: dir.clone() },
-            Action::SavePreset { rack, path } => Self::SavePreset {
+            Action::SaveBundle { to } => Self::SaveBundle {
+                dir: to.path().into(),
+                replace: to.replaces(),
+            },
+            Action::SavePreset { rack, to } => Self::SavePreset {
                 rack: *rack,
-                path: path.clone(),
+                path: to.path().into(),
+                replace: to.replaces(),
             },
             Action::Inspect { node } => Self::Inspect { node: *node },
             Action::Edit { edit } => Self::Edit {
@@ -2039,14 +2054,18 @@ impl From<&Action> for ActionDto {
             Action::CueBar { bar } => Self::CueBar { bar: *bar },
             Action::Undo => Self::Undo,
             Action::Redo => Self::Redo,
-            Action::Save { path } => Self::Save { path: path.clone() },
+            Action::Save { to } => Self::Save {
+                path: to.path().into(),
+                replace: to.replaces(),
+            },
             Action::Load { path } => Self::Load { path: path.clone() },
             Action::ImportExternal { path } => Self::ImportExternal { path: path.clone() },
             Action::New { title } => Self::New {
                 title: title.clone(),
             },
-            Action::Export { path, bars } => Self::Export {
-                path: path.clone(),
+            Action::Export { to, bars } => Self::Export {
+                path: to.path().into(),
+                replace: to.replaces(),
                 bars: *bars,
             },
             Action::AddLaunchable { lane, entry } => Self::AddLaunchable {
@@ -2078,7 +2097,10 @@ impl From<&Action> for ActionDto {
             Action::SetTakeArmed { armed } => Self::SetTakeArmed { armed: *armed },
             Action::ToggleTakeArmed => Self::ToggleTakeArmed,
             Action::DiscardTake => Self::DiscardTake,
-            Action::SaveTake { path } => Self::SaveTake { path: path.clone() },
+            Action::SaveTake { to } => Self::SaveTake {
+                path: to.as_ref().map(|to| to.path().into()),
+                replace: to.as_ref().is_some_and(Destination::replaces),
+            },
             Action::LoadTake { path } => Self::LoadTake { path: path.clone() },
             Action::KeepOverride { lane } => Self::KeepOverride { lane: *lane },
             Action::JumpSection { section, at } => Self::JumpSection {
@@ -2308,6 +2330,13 @@ impl From<&Action> for ActionDto {
     }
 }
 
+fn destination(path: PathBuf, replace: bool) -> Destination {
+    match replace {
+        true => Destination::replacing(path),
+        false => Destination::unused(path),
+    }
+}
+
 impl TryFrom<ActionDto> for Action {
     type Error = anyhow::Error;
 
@@ -2326,8 +2355,17 @@ impl TryFrom<ActionDto> for Action {
             ActionDto::ReloadPresets => Self::ReloadPresets,
             ActionDto::LoadGrooveBank { path } => Self::LoadGrooveBank { path },
             ActionDto::ReloadGrooveBank => Self::ReloadGrooveBank,
-            ActionDto::SaveBundle { dir } => Self::SaveBundle { dir },
-            ActionDto::SavePreset { rack, path } => Self::SavePreset { rack, path },
+            ActionDto::SaveBundle { dir, replace } => Self::SaveBundle {
+                to: destination(dir, replace),
+            },
+            ActionDto::SavePreset {
+                rack,
+                path,
+                replace,
+            } => Self::SavePreset {
+                rack,
+                to: destination(path, replace),
+            },
             ActionDto::Inspect { node } => Self::Inspect { node },
             ActionDto::Edit { edit } => Self::Edit {
                 edit: edit.try_into()?,
@@ -2874,11 +2912,20 @@ impl TryFrom<ActionDto> for Action {
             ActionDto::CueBar { bar } => Self::CueBar { bar },
             ActionDto::Undo => Self::Undo,
             ActionDto::Redo => Self::Redo,
-            ActionDto::Save { path } => Self::Save { path },
+            ActionDto::Save { path, replace } => Self::Save {
+                to: destination(path, replace),
+            },
             ActionDto::Load { path } => Self::Load { path },
             ActionDto::ImportExternal { path } => Self::ImportExternal { path },
             ActionDto::New { title } => Self::New { title },
-            ActionDto::Export { path, bars } => Self::Export { path, bars },
+            ActionDto::Export {
+                path,
+                replace,
+                bars,
+            } => Self::Export {
+                to: destination(path, replace),
+                bars,
+            },
             ActionDto::AddLaunchable { lane, entry } => Self::AddLaunchable {
                 lane,
                 entry: entry.into(),
@@ -2905,7 +2952,13 @@ impl TryFrom<ActionDto> for Action {
             ActionDto::SetTakeArmed { armed } => Self::SetTakeArmed { armed },
             ActionDto::ToggleTakeArmed => Self::ToggleTakeArmed,
             ActionDto::DiscardTake => Self::DiscardTake,
-            ActionDto::SaveTake { path } => Self::SaveTake { path },
+            ActionDto::SaveTake {
+                path: None,
+                replace: true,
+            } => bail!("`replace` needs a `path`"),
+            ActionDto::SaveTake { path, replace } => Self::SaveTake {
+                to: path.map(|path| destination(path, replace)),
+            },
             ActionDto::LoadTake { path } => Self::LoadTake { path },
             ActionDto::KeepOverride { lane } => Self::KeepOverride { lane },
             ActionDto::JumpSection { section, at } => Self::JumpSection {
@@ -3416,11 +3469,11 @@ mod tests {
             },
             Action::ReloadGrooveBank,
             Action::SaveBundle {
-                dir: PathBuf::from("out/bundle"),
+                to: Destination::unused("out/bundle"),
             },
             Action::SavePreset {
                 rack: 1,
-                path: PathBuf::from("presets/lead.json"),
+                to: Destination::replacing("presets/lead.json"),
             },
         ];
 

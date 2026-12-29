@@ -322,7 +322,9 @@ impl<T: Clone> ProjectPreview<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saving::{Consent, Save};
     use crate::Action;
+    use cadence_core::store::Destination;
 
     fn preview_replacement(app: &mut App) {
         let rack = app.project().lanes[0].rack;
@@ -375,16 +377,21 @@ mod tests {
         assert!(app.has_preview_browser());
         assert_eq!(app.committed_project(), &original);
         let path = PathBuf::from("/virtual/snapshot.json");
-        app.save_project(&path).unwrap();
+        app.save_project(&crate::Approved::unused(&path)).unwrap();
         let (saved, flags) = crate::load_document_with_io(app.io().as_ref(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
         let bundle = PathBuf::from("/virtual/bundle");
-        let bundle = app.save_portable_bundle_to(&bundle).unwrap().project_path;
+        app.save(Save::Bundle(bundle.clone()), Consent::Ask)
+            .unwrap();
+        let bundle = bundle.join("project.json");
         let (bundled, _) = crate::load_document_with_io(app.io().as_ref(), &bundle).unwrap();
         assert_eq!(bundled.racks, original.racks);
         assert!(app.has_preview_browser());
-        app.apply(Action::Save { path }).unwrap();
+        app.apply(Action::Save {
+            to: Destination::replacing(path),
+        })
+        .unwrap();
         assert!(!app.has_preview_browser());
         assert!(!app.dirty());
         assert_eq!(app.project(), &original);

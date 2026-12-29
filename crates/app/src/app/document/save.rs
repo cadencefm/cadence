@@ -1,6 +1,7 @@
 //! Saving a copy leaves the session untouched. Adopting a new destination
 //! changes the meaning of relative filenames for every reachable edit.
 use super::*;
+use crate::saving::Approved;
 use cadence_core::assets::SampleRelocation;
 use cadence_core::rack::ModuleSampleKey;
 
@@ -80,13 +81,14 @@ impl App {
     }
 
     /// Export a project copy without changing Quick Save or undo.
-    pub fn save_project(&self, path: &Path) -> Result<()> {
-        let parent = absolute_parent_with_io(self.io().as_ref(), path)?;
+    pub fn save_project(&self, to: &Approved) -> Result<()> {
+        let parent = absolute_parent_with_io(self.io().as_ref(), to.path())?;
         let (saved, _) = self.saved_project(&parent);
-        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), path)
+        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), to)
     }
 
-    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn write_project(&mut self, to: &Approved) -> Result<Outcome> {
+        let path = to.path().to_owned();
         let parent = absolute_parent_with_io(self.io().as_ref(), &path)?;
         let preview = self.cancel_active_preview_browser()?;
         let (saved, mut paths) = self.saved_project(&parent);
@@ -105,7 +107,7 @@ impl App {
             None
         };
         paths.validate()?;
-        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), &path)?;
+        atomic_save_with_io(self.io().as_ref(), &saved, self.doc().flags(), to)?;
         self.record_save(saved, parent, path.clone(), &paths);
         if let Some(prepared) = takes {
             self.session_mut().finish_take_move(prepared);

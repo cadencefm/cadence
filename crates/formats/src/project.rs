@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::store::{
-    read_bounded, write_atomic, InstanceLock, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
+    read_bounded, write_atomic, Destination, InstanceLock, MAX_PROJECT_BYTES, MAX_RECOVERY_BYTES,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use std::path::{Path, PathBuf};
@@ -95,11 +95,11 @@ pub fn load_project(path: &Path) -> Result<Project> {
 }
 
 /// Atomically persist `(Project, LiveFlags)` to `path` with bounded size enforcement.
-pub fn save_document(path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
+pub fn save_document(to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()> {
     project.validate()?;
-    write_atomic(path, MAX_PROJECT_BYTES, |buf| {
-        write_document_json(&mut *buf, project, flags)
-    })
+    let mut bytes = Vec::new();
+    write_document_json(&mut bytes, project, flags)?;
+    to.write(MAX_PROJECT_BYTES, &bytes)
 }
 
 /// The newest unsaved work an interrupted session left that can still be read.

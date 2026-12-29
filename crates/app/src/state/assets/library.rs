@@ -142,7 +142,7 @@ impl AssetCatalogs {
         doc: &Document,
         project: &Project,
         paths: &HashMap<ModuleSampleKey, PathBuf>,
-        destination: &Path,
+        folder: &crate::Approved,
     ) -> Result<BundleReport> {
         io.save_portable_bundle(
             project,
@@ -150,7 +150,7 @@ impl AssetCatalogs {
             doc.asset_base(),
             &self.library,
             paths,
-            destination,
+            folder,
         )
     }
 }

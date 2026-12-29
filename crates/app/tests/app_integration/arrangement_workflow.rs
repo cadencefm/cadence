@@ -4,6 +4,7 @@ use cadence_app::{
     InspectionReport, PlacedSound, Workspace,
 };
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::store::Destination;
 use cadence_core::{
     arrangement_view::EventKey,
     follow::FollowMode,
@@ -4202,7 +4203,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     // Save the fresh 16-bar project in-memory, then extend & move cursor to bar 145 with folded lanes.
     app.apply(Action::Save {
-        path: saved_path.clone(),
+        to: Destination::unused(saved_path.clone()),
     })
     .unwrap();
     app.apply(Action::SetBars { bars: 164 }).unwrap();
@@ -4233,8 +4234,11 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         Some("FX".into()),
         RackPatch::default_synth(),
     );
-    cadence_formats::presets::save_preset(&fx_dir.join("fx-riser-and-boom.json"), &fx_preset)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &Destination::unused(fx_dir.join("fx-riser-and-boom.json")),
+        &fx_preset,
+    )
+    .unwrap();
 
     let mut app = empty_app();
     app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
@@ -4654,7 +4658,7 @@ fn replacing_a_project_resets_cursors_once_and_empty_history_leaves_them_alone()
     })
     .unwrap();
     app.apply(Action::Save {
-        path: saved_path.clone(),
+        to: Destination::unused(saved_path.clone()),
     })
     .unwrap();
 

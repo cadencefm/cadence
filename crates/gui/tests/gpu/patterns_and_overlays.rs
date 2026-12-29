@@ -21,6 +21,7 @@ use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
+use cadence_core::store::Destination;
 use cadence_gui::decks::build_display_list;
 use cadence_gui::theme::Theme;
 use std::path::PathBuf;
@@ -634,7 +635,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             }
         }
         cadence_formats::presets::save_preset(
-            &presets_dir.path().join("acid-lead.preset.json"),
+            &Destination::unused(presets_dir.path().join("acid-lead.preset.json")),
             &RackPreset::new("Acid Lead", Some("Lead".into()), lead_rack),
         )
         .unwrap();

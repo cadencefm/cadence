@@ -676,6 +676,7 @@ pub use non_unix_impl::{resolve_ctl_socket, send_ctl_request, CtlServer};
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use cadence_core::store::Destination;
     use std::io::Write;
     use std::os::unix::net::UnixListener;
 
@@ -688,7 +689,7 @@ mod tests {
         // 1. Oversized outgoing request (> 64 KiB) is rejected before even connecting.
         let huge_req = HostRequest {
             action: Some(cadence_app::Action::Save {
-                path: PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64)),
+                to: Destination::unused(PathBuf::from("x".repeat(MAX_REQUEST_BYTES + 64))),
             }),
             ..HostRequest::default()
         };

@@ -15,5 +15,5 @@
 {"label": "Undo the harmony edit, on the bar", "action": {"op": "undo"}, "advance": "64 steps"}
 {"label": "Landing: withdraw to cell, kick and bass", "keys": ["8"], "advance": "128 steps"}
 {"label": "Afterglow", "keys": ["9"], "advance": "88 steps"}
-{"label": "Save the recorded take after one pass of Afterglow", "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl"}}
+{"label": "Save the recorded take after one pass of Afterglow", "action": {"op": "save_take", "path": "examples/fivefold-live/takes/set.take.jsonl", "replace": true}}
 {"label": "Pause, leave Jam and return to the song", "keys": [{"text": " "}, "Esc", "Home"]}

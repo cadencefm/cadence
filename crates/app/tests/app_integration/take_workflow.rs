@@ -4,6 +4,7 @@ use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
+use cadence_core::store::Destination;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -360,7 +361,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     app.advance(8);
     app.apply(Action::Stop).unwrap();
     app.apply(Action::SaveTake {
-        path: Some(target_take_path.clone()),
+        to: Some(Destination::unused(target_take_path.clone())),
     })
     .unwrap();
     assert!(
@@ -547,7 +548,8 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     let blocked = dir.path().join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     let invalid = blocked.join("take.jsonl");
-    assert!(app.save_take(&invalid).is_err());
+    let to = Some(Destination::unused(&invalid));
+    assert!(app.apply(Action::SaveTake { to }).is_err());
     app.apply(Action::SetTempo { bpm: 155.0 }).unwrap();
     app.advance(32);
     app.apply(Action::Stop).unwrap();
@@ -556,7 +558,7 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     for _ in 0..2 {
         assert!(app
             .apply(Action::SaveTake {
-                path: Some(invalid.clone())
+                to: Some(Destination::unused(invalid.clone()))
             })
             .is_err());
         assert!(app.apply(Action::Play { playing: true }).is_err());
@@ -578,7 +580,7 @@ fn failed_take_saves_can_be_retried_after_stop_without_overwriting_the_performan
     assert!(recovery_required(&app));
     let path = dir.path().join("rescued.take.jsonl");
     app.apply(Action::SaveTake {
-        path: Some(path.clone()),
+        to: Some(Destination::unused(path.clone())),
     })
     .unwrap();
     assert!(!recovery_required(&app));

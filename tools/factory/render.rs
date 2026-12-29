@@ -14,7 +14,7 @@ use cadence_core::{
     music::NoteEvent,
     rack::RackPatch,
     sampler::{load_sample_file, SampleLibrary},
-    store::{self, MAX_PROJECT_BYTES},
+    store::{self, Destination, MAX_PROJECT_BYTES},
 };
 use cadence_engine::audio::render_schedule_pcm;
 use cadence_formats::{
@@ -67,7 +67,7 @@ impl Recipe {
         let assemble = |path: &Path| -> Result<RackPatch> {
             let mut preset = load_preset(path)?;
             preset.patch.gain_db += self.trim_db;
-            save_preset(path, &preset)?;
+            save_preset(&Destination::replacing(path), &preset)?;
             Ok(load_preset(path)?.patch)
         };
         let sampled_patch = assemble(&sampled)?;

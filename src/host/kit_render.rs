@@ -10,6 +10,7 @@ use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
+use cadence_core::store::Destination;
 use cadence_engine::audio;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -514,7 +515,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             category: Some("Kit".into()),
             patch,
         };
-        cadence_formats::presets::save_preset(out_preset, &preset)?;
+        cadence_formats::presets::save_preset(&Destination::replacing(out_preset), &preset)?;
         preset_path = Some(out_preset.to_path_buf());
     }
 
@@ -630,7 +631,10 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 category: Some("Kit".into()),
                 patch,
             };
-            cadence_formats::presets::save_preset(out_synth_preset, &preset)?;
+            cadence_formats::presets::save_preset(
+                &Destination::replacing(out_synth_preset),
+                &preset,
+            )?;
             synth_preset_path = Some(out_synth_preset.to_path_buf());
         }
 
@@ -700,7 +704,10 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                     category: Some("Drum".into()),
                     patch: voice_rack,
                 };
-                cadence_formats::presets::save_preset(&voice_path, &preset)?;
+                cadence_formats::presets::save_preset(
+                    &Destination::replacing(&voice_path),
+                    &preset,
+                )?;
                 voice_presets.push(ExportedVoicePreset {
                     index: idx + 1,
                     name: preset_name,
@@ -748,7 +755,12 @@ mod tests {
         project
             .racks
             .push(Rack::voice(1, "Drums", RackPatch::default_synth_kit()));
-        cadence_formats::project::save_document(&source, &project, &LiveFlags::default()).unwrap();
+        cadence_formats::project::save_document(
+            &Destination::unused(&source),
+            &project,
+            &LiveFlags::default(),
+        )
+        .unwrap();
         let media = dir.path().join("audio");
         let result = render_kit(&KitRenderOptions {
             source_project: &source,
@@ -815,8 +827,12 @@ mod tests {
         }
         let song = |folder: &str| root.join(folder).join("project.json");
         for folder in ["real", "shipped"] {
-            cadence_formats::project::save_document(&song(folder), &project, &LiveFlags::default())
-                .unwrap();
+            cadence_formats::project::save_document(
+                &Destination::unused(song(folder)),
+                &project,
+                &LiveFlags::default(),
+            )
+            .unwrap();
         }
         symlink(song("real"), song("link")).unwrap();
         cadence_formats::filter_grooves::save_filter_grooves_file(

@@ -84,6 +84,22 @@ pub enum FileMetadataSummary {
     Unknown,
 }
 
+/// Where a portable project keeps its song and its samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleFolder {
+    pub project: PathBuf,
+    pub samples: PathBuf,
+}
+
+impl BundleFolder {
+    pub fn at(folder: &Path) -> Self {
+        Self {
+            project: folder.join("project.json"),
+            samples: folder.join("samples"),
+        }
+    }
+}
+
 /// Summary returned after exporting a portable Cadence project bundle directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleReport {
@@ -306,6 +322,69 @@ pub fn folder_of(path: &Path) -> PathBuf {
     named.unwrap_or_else(|| Path::new(".")).to_path_buf()
 }
 
+/// Where a save goes, and what becomes of a file that is already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    path: PathBuf,
+    replace: bool,
+}
+
+impl Destination {
+    /// A name that is free. If a file turns up there first, the save fails and leaves it alone.
+    pub fn unused(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: false,
+        }
+    }
+
+    /// The file being updated, or one that the musician agreed to replace.
+    pub fn replacing(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: true,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn replaces(&self) -> bool {
+        self.replace
+    }
+
+    /// Another file of the same save, under the same terms.
+    pub fn with_path(&self, path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            replace: self.replace,
+        }
+    }
+
+    /// Write `payload` here in one step, refused over `max_bytes`. A linked file stays linked, and
+    /// what it links to is written.
+    pub fn write(&self, max_bytes: u64, payload: &[u8]) -> Result<()> {
+        self.publish(StagedFile::holding(&self.path, max_bytes, payload)?)
+    }
+
+    /// Write here in one step what `fill` puts in the file, such as audio while it renders. If it
+    /// fails, nothing is left behind.
+    pub fn write_with<T>(&self, fill: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
+        let (staged, value) = StagedFile::filled(&follow_link(&self.path)?, fill)?;
+        self.publish(staged)?;
+        Ok(value)
+    }
+
+    /// Put a finished file in place under the terms of this save.
+    pub fn publish(&self, staged: StagedFile) -> Result<()> {
+        match self.replace {
+            true => staged.publish(),
+            false => staged.publish_unused(),
+        }
+    }
+}
+
 /// A finished file that waits beside `path` to take its place. Until it is published, `path` stays
 /// as it was, and dropping this instead leaves nothing behind.
 #[must_use = "publish the file to put it in place"]
@@ -324,54 +403,83 @@ impl StagedFile {
             path.display(),
             payload.len()
         );
-        Self::filled(&follow_link(path)?, |file| {
+        let (staged, ()) = Self::filled(&follow_link(path)?, |file| {
             let mut buffered = BufWriter::new(file);
             buffered.write_all(payload)?;
             Ok(buffered.flush()?)
-        })
+        })?;
+        Ok(staged)
     }
 
     /// A copy of the file `from`. A link at `path` gives way to a file of its own, and what it
     /// links to is left alone.
     pub fn copy_of(from: &Path, path: &Path) -> Result<Self> {
         let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
-        Self::filled(path, |file| {
-            io::copy(&mut source, file)?;
-            Ok(())
-        })
+        let (staged, _) = Self::filled(path, |file| Ok(io::copy(&mut source, file)?))?;
+        Ok(staged)
     }
 
-    fn filled(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<Self> {
+    fn filled<T>(path: &Path, fill: impl FnOnce(&mut File) -> Result<T>) -> Result<(Self, T)> {
         ensure!(path.file_name().is_some(), "Destination needs a filename");
         let parent = Self::parent(path);
         if !parent.exists() {
             fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
         }
-        // The name stands alone, since adding to a long one could make it too long for the disk.
-        let temp = parent.join(format!(
-            ".cadence.{}.{}.tmp",
-            std::process::id(),
-            ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
+        let (mut file, temp) = Self::temporary(parent)
             .with_context(|| format!("Creating temporary file for {}", path.display()))?;
         let staged = Self {
             temp,
             path: path.to_path_buf(),
         };
-        let written = fill(&mut file).and_then(|()| Ok(file.sync_all()?));
+        let written = fill(&mut file).and_then(|value| {
+            file.sync_all()?;
+            Ok(value)
+        });
         // Windows removes only a closed file.
         drop(file);
-        written.with_context(|| format!("Writing {}", path.display()))?;
-        Ok(staged)
+        let value = written.with_context(|| format!("Writing {}", path.display()))?;
+        Ok((staged, value))
+    }
+
+    fn temporary(folder: &Path) -> io::Result<(File, PathBuf)> {
+        loop {
+            // The name stands alone, since adding to a long one could make it too long for the disk.
+            let temp = folder.join(format!(
+                ".cadence.{}.{}.tmp",
+                std::process::id(),
+                ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => return Ok((file, temp)),
+                // An earlier program with this number may have been cut off before it cleaned up.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn parent(path: &Path) -> &Path {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         parent.unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Put the file in place only if nothing has its name yet.
+    pub fn publish_unused(self) -> Result<()> {
+        // Creating the file claims the name on every kind of disk, which a hard link would not.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.path)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => {
+                    anyhow::anyhow!("{} already exists", self.path.display())
+                }
+                _ => anyhow::Error::new(error).context(format!("Writing {}", self.path.display())),
+            })?;
+        let path = self.path.clone();
+        self.publish().inspect_err(|_| {
+            let _ = fs::remove_file(&path);
+        })
     }
 
     /// Put the file in place in one step.
@@ -663,6 +771,21 @@ impl SessionDir {
     }
 }
 
+/// `mix.wav` as `mix-2.wav`, for keeping a file beside one that has its name. What kind of file it
+/// is stays at the end, as in `bass-2.preset.json`.
+pub fn numbered(file: &Path, number: usize) -> PathBuf {
+    const KINDS: [&str; 4] = [".preset.json", ".midi.json", ".take.jsonl", ".cadence.json"];
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    let kind = KINDS.into_iter().find(|kind| lower.ends_with(kind));
+    let kind = kind.map_or_else(
+        || Path::new(&*name).extension().map_or(0, |ext| ext.len() + 1),
+        str::len,
+    );
+    let (stem, kind) = name.split_at(name.len() - kind);
+    file.with_file_name(format!("{stem}-{number}{kind}"))
+}
+
 /// Allocate a unique `.take.jsonl` path inside `takes_dir`, creating the directory if needed.
 pub fn next_session_take_path(takes_dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(takes_dir)
@@ -764,6 +887,60 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_claimed_for_a_file_that_never_arrives_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let staged = StagedFile::holding(&path, 8, b"mix").unwrap();
+        fs::remove_file(&staged.temp).unwrap();
+        assert!(staged.publish_unused().is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn temporary_files_an_interrupted_program_left_are_neither_used_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = ATOMIC_COUNTER.load(Ordering::Relaxed);
+        let left = |n| format!(".cadence.{}.{n}.tmp", std::process::id());
+        let left: Vec<_> = (next..next + 200)
+            .map(|n| dir.path().join(left(n)))
+            .collect();
+        for path in &left {
+            fs::write(path, b"half a mix").unwrap();
+        }
+        let path = dir.path().join("mix.wav");
+        write_atomic_bytes(&path, 8, b"mix").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"mix");
+        assert!(left.iter().all(|p| fs::read(p).unwrap() == b"half a mix"));
+    }
+
+    #[test]
+    fn a_numbered_name_keeps_what_kind_of_file_it_is() {
+        for (name, second) in [
+            ("songs/mix.wav", "songs/mix-2.wav"),
+            ("bass.preset.json", "bass-2.preset.json"),
+            ("jam.take.jsonl", "jam-2.take.jsonl"),
+            ("BASS.PRESET.JSON", "BASS-2.PRESET.JSON"),
+            ("live.v2.json", "live.v2-2.json"),
+            ("README", "README-2"),
+        ] {
+            assert_eq!(numbered(Path::new(name), 2), Path::new(second));
+        }
+    }
+
+    #[test]
+    fn a_save_replaces_a_file_only_when_told_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep").join("kick.json");
+        Destination::unused(&path).write(64, b"first").unwrap();
+        let refused = Destination::unused(&path).write(64, b"second");
+        assert!(refused.unwrap_err().to_string().contains("already exists"));
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        Destination::replacing(&path).write(64, b"third").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"third");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
 
     #[test]
     fn write_atomic_enforces_size_limit_and_preserves_existing_file() {

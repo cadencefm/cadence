@@ -4,6 +4,7 @@ use cadence_core::material::{
     Boundary, Edit, Launchable, LiveFlags, LiveSegment, Override, PhaseMode, Project,
     LIVE_RING_STEPS,
 };
+use cadence_core::store::Destination;
 use std::sync::Arc;
 
 const LEAD: u64 = 1;
@@ -344,10 +345,17 @@ fn the_engine_plays_a_live_window_far_past_the_arrangement_and_is_silent_after_i
     let folder = tempfile::tempdir().unwrap();
     let render = |start: u64| {
         let out = folder.path().join(format!("{start}.wav"));
-        render_schedule_report(&[(start, &live)], start, 32, Vec::new(), &out, 48_000)
-            .unwrap()
-            .output
-            .peak[0]
+        render_schedule_report(
+            &[(start, &live)],
+            start,
+            32,
+            Vec::new(),
+            &Destination::unused(&out),
+            48_000,
+        )
+        .unwrap()
+        .output
+        .peak[0]
     };
     assert!(render(base) > 0.01, "inside the window, past 256 bars");
     assert_eq!(

@@ -3,6 +3,7 @@ use super::parse_smf::map_1x_cc;
 use super::*;
 use cadence_core::material::{Item, NodeBody, TransformOp, VERSION};
 use cadence_core::mixer::EffectKind;
+use cadence_core::store::Destination;
 
 fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + payload.len() + 1);
@@ -614,17 +615,17 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         std::fs::create_dir_all(&synth_dir).unwrap();
 
         crate::presets::save_preset(
-            &synth_dir.join("acid-303.json"),
+            &Destination::unused(synth_dir.join("acid-303.json")),
             &RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303()),
         )
         .unwrap();
         crate::presets::save_preset(
-            &kits_dir.join("tr-808.json"),
+            &Destination::unused(kits_dir.join("tr-808.json")),
             &RackPreset::new("TR-808", Some("Kit".into()), build_kit("TR-808", use_synth)),
         )
         .unwrap();
         crate::presets::save_preset(
-            &kits_dir.join("tr-909.json"),
+            &Destination::unused(kits_dir.join("tr-909.json")),
             &RackPreset::new("TR-909", Some("Kit".into()), build_kit("TR-909", use_synth)),
         )
         .unwrap();
@@ -657,7 +658,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 }
             };
             crate::presets::save_preset(
-                &drums_dir.join(format!("{slug}.json")),
+                &Destination::unused(drums_dir.join(format!("{slug}.json"))),
                 &RackPreset::new(format!("TR-808 {label}"), Some("Drum".into()), alt_patch),
             )
             .unwrap();
@@ -1206,7 +1207,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     std::fs::create_dir_all(&kits_dir).unwrap();
     std::fs::create_dir_all(&synth_dir).unwrap();
     crate::presets::save_preset(
-        &synth_dir.join("acid-303.json"),
+        &Destination::unused(synth_dir.join("acid-303.json")),
         &RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303()),
     )
     .unwrap();
@@ -1221,7 +1222,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         ..RackPatch::default_kit()
     };
     crate::presets::save_preset(
-        &kits_dir.join("tr-909.json"),
+        &Destination::unused(kits_dir.join("tr-909.json")),
         &RackPreset::new("TR-909", Some("Kit".into()), kit909),
     )
     .unwrap();
@@ -1237,7 +1238,7 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         ..RackPatch::default_kit()
     };
     crate::presets::save_preset(
-        &kits_dir.join("tr-808.json"),
+        &Destination::unused(kits_dir.join("tr-808.json")),
         &RackPreset::new("TR-808", Some("Kit".into()), kit808),
     )
     .unwrap();
@@ -2506,7 +2507,7 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
     let kits_dir = tmp.path().join("kits");
     std::fs::create_dir_all(&kits_dir).unwrap();
     crate::presets::save_preset(
-        &kits_dir.join("tr-808.json"),
+        &Destination::unused(kits_dir.join("tr-808.json")),
         &RackPreset::new("TR-808", Some("Kit".into()), custom_kit),
     )
     .unwrap();

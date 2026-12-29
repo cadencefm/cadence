@@ -12,6 +12,7 @@
 //!    entries), unmatched query status handling, and Jam mode clean return.
 
 use crate::common::{self, demo_app, hermetic_app};
+use cadence_core::store::Destination;
 
 use cadence_app::view::OverlayView;
 use cadence_app::workflow::SoundChoice;
@@ -73,7 +74,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         f.resonance = 0.42;
     }
     cadence_formats::presets::save_preset(
-        &presets_dir.join("bright-saw.preset.json"),
+        &Destination::unused(presets_dir.join("bright-saw.preset.json")),
         &RackPreset::new("Bright Saw", Some("Lead".into()), bright_synth.clone()),
     )
     .unwrap();
@@ -83,7 +84,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         f.cutoff_hz = 320.0;
     }
     cadence_formats::presets::save_preset(
-        &presets_dir.join("deep-sub.preset.json"),
+        &Destination::unused(presets_dir.join("deep-sub.preset.json")),
         &RackPreset::new("Deep Sub", Some("Bass".into()), sub_synth),
     )
     .unwrap();
@@ -98,14 +99,14 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         f.cutoff_hz = 4200.0;
     }
     cadence_formats::presets::save_preset(
-        &presets_dir.join("clean-tone.preset.json"),
+        &Destination::unused(presets_dir.join("clean-tone.preset.json")),
         &RackPreset::new("Clean Tone Sampler", Some("Sampler".into()), sampler_preset),
     )
     .unwrap();
 
     let kit_preset = RackPatch::default_kit();
     cadence_formats::presets::save_preset(
-        &presets_dir.join("synthetic-kit.preset.json"),
+        &Destination::unused(presets_dir.join("synthetic-kit.preset.json")),
         &RackPreset::new("Synthetic Kit", Some("Kit".into()), kit_preset),
     )
     .unwrap();
@@ -440,7 +441,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         panel_pins: Vec::new(),
     };
     cadence_formats::presets::save_preset(
-        &presets_dir.join("one-zone-minimal.preset.json"),
+        &Destination::unused(presets_dir.join("one-zone-minimal.preset.json")),
         &RackPreset::new("One Zone Minimal", Some("Kit".into()), one_zone_kit),
     )
     .unwrap();
@@ -459,7 +460,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         panel_pins: Vec::new(),
     };
     cadence_formats::presets::save_preset(
-        &presets_dir.join("two-zone-alt.preset.json"),
+        &Destination::unused(presets_dir.join("two-zone-alt.preset.json")),
         &RackPreset::new("Two Zone Alt", Some("Kit".into()), two_zone_alt),
     )
     .unwrap();
@@ -911,7 +912,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     let presets_dir = dir.path().join("presets");
     std::fs::create_dir_all(&presets_dir).unwrap();
     cadence_formats::presets::save_preset(
-        &presets_dir.join("palette-saw.preset.json"),
+        &Destination::unused(presets_dir.join("palette-saw.preset.json")),
         &RackPreset::new(
             "Palette Saw",
             Some("Lead".into()),

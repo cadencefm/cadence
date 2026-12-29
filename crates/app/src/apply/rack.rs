@@ -294,65 +294,61 @@ impl App {
         }
     }
 
-    pub(crate) fn save_rack_preset_to_path(
-        &mut self,
-        rack_id: Id,
-        preset_name: &str,
-        category: Option<String>,
-        path: &Path,
-    ) -> Result<()> {
-        let clean_name = drafts::form::validate_printable_name("Preset", preset_name, 80)?;
-        let patch_ref = self
-            .voice_patch(rack_id)
-            .context("Selected Voice Rack is missing")?;
-        let resolved_category = category
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty())
-            .or_else(|| Some(Self::default_preset_category(patch_ref).into()));
-        let parent = absolute_parent_with_io(self.io().as_ref(), path)?;
-        let mut patch = patch_ref.clone();
+    /// Saving the sound of a rack, under the rack's own name unless it is given another.
+    pub(crate) fn rack_preset(
+        &self,
+        rack: Id,
+        name: Option<&str>,
+        category: Option<&str>,
+        path: PathBuf,
+        then: saving::AfterSave,
+    ) -> Result<saving::Save> {
+        let own_name = || Some(&*self.voice_rack(rack)?.name);
+        let name = name.or_else(own_name).context("Voice Rack missing")?;
+        let name = drafts::form::validate_printable_name("Preset", name, saving::MAX_PRESET_NAME)?;
+        let mut patch = self
+            .voice_patch(rack)
+            .context("Selected Voice Rack is missing")?
+            .clone();
+        let category = category
+            .map(str::trim)
+            .filter(|category| !category.is_empty())
+            .map_or_else(
+                || Self::default_preset_category(&patch).into(),
+                str::to_owned,
+            );
+        let parent = absolute_parent_with_io(self.io().as_ref(), &path)?;
         for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
             if let Some(locator) = smp.path.as_deref() {
-                let key = cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id);
+                let key = cadence_core::rack::module_sample_key(rack, zone_id, mod_id);
                 if let Some(next) = self.relativize_sample_locator(key, locator, &parent) {
                     smp.path = Some(next);
                 }
             }
         }
-        let preset = RackPreset {
-            version: RACK_PRESET_VERSION,
-            name: clean_name.clone(),
-            category: resolved_category,
-            patch,
-        };
+        Ok(saving::Save::Preset {
+            preset: Box::new(RackPreset::new(name, Some(category), patch)),
+            path,
+            then,
+        })
+    }
+
+    pub(crate) fn write_rack_preset(
+        &mut self,
+        preset: &RackPreset,
+        to: &saving::Approved,
+    ) -> Result<()> {
+        let path = to.path();
         self.io()
-            .save_preset(path, &preset)
+            .save_preset(to, preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
         self.reload_presets();
         self.set_status(format!(
-            "Saved Rack preset '{clean_name}' → {}",
+            "Saved Rack preset '{}' → {}",
+            preset.name,
             path.display()
         ));
         Ok(())
-    }
-
-    /// Save the active/focused Voice Rack as a standalone unified `RackPreset` JSON file.
-    pub(crate) fn save_active_rack_preset(&mut self, path: &Path) -> Result<()> {
-        let rack_id = self
-            .active_voice_rack_id()
-            .context("Select a Voice Rack to save an RackPreset")?;
-        let _ = self.apply_save_preset(rack_id, path.to_path_buf())?;
-        Ok(())
-    }
-
-    pub(crate) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
-        let name = self
-            .voice_rack(rack)
-            .context("Voice Rack missing")?
-            .name
-            .clone();
-        self.save_rack_preset_to_path(rack, &name, None, &path)?;
-        Ok(Outcome::default())
     }
 
     /// Single source of truth materializing any `SoundChoice` into a validated `RackPatch`.

@@ -56,7 +56,7 @@ Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first 
 3. Test the mapping. To cancel while armed, press `M` again or `Esc`. To unlearn a user mapping, arm Learn on that target and press `X`.
 4. In **Devices → MIDI**, `C` opens the mapping target picker. A mapping row can be selected for re-learning. `W` inverts the focused mapping where supported. `R` rescans ports.
 
-Use **Save Active MIDI Profile** in File Hub or the palette to keep everything you’ve learned with the profile. Press `Enter` to save it to your own controllers, ready for every song. Learn some more and save again to update the same file. If you type the name of another controller’s file, Cadence leaves that file alone. Press `F` on the save row to pick it in your system’s own dialog and replace it. Use **Load Custom MIDI Profile** to import one.
+Use **Save Active MIDI Profile** in File Hub or the palette to keep everything you’ve learned with the profile. Press `Enter` to save it to your own controllers, ready for every song. Learn some more and save again to update the same file. If you type the name of another controller’s file, Cadence [asks before touching it](01-quick-tour.md#save-and-share). Keep both, and yours joins the list as a controller of its own. Use **Load Custom MIDI Profile** to import one.
 
 ### Add your controller to the list
 

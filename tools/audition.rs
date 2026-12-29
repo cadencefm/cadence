@@ -11,6 +11,7 @@ use cadence_core::{
     dsp::{stereo_peak_db, stereo_rms_db},
     music::NoteEvent,
     rack::drum_midi::{BD, CH, CP, OH, SD},
+    store::Destination,
 };
 use cadence_engine::audio::render_schedule_report;
 use clap::Parser;
@@ -197,7 +198,7 @@ impl Set {
             0,
             project.arrangement_steps() as u64,
             bank,
-            path.join("audio.wav"),
+            &Destination::unused(path.join("audio.wav")),
             SAMPLE_RATE,
         )?;
         let file = fs::File::create(path.join("report.json"))?;

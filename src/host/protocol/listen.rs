@@ -6,6 +6,7 @@ use cadence_core::dsp::{resample_stereo, StereoSignalMeter};
 use cadence_core::material::Project;
 use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::runtime::{MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE};
+use cadence_core::store::Destination;
 use cadence_engine::audio::{
     render::render_bar_range_report, write_stereo_wav_16bit, RenderSignalReport,
 };
@@ -232,7 +233,8 @@ pub(super) fn live(
             StereoSignalMeter::from_frames(&resampled),
         )
     };
-    let wav = write_stereo_wav_16bit(path, sample_rate, output, true)?;
+    // A capture goes where the script said, over the last one.
+    let wav = write_stereo_wav_16bit(&Destination::replacing(path), sample_rate, output, true)?;
     Ok(Report::new(
         path,
         sample_rate,
@@ -270,7 +272,7 @@ pub(super) fn bars(
         &app.project().bar_map(),
         (start_bar - 1) as usize..(end_bar - 1) as usize,
         app.sample_bank(),
-        Some(path),
+        Some(&Destination::replacing(path)),
         sample_rate,
     )?;
     let mut passage = StereoSignalMeter::default();

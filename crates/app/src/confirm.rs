@@ -3,6 +3,7 @@ pub(crate) mod project;
 use crate::commands::ConfirmVerb;
 use crate::midi::ProfileChange;
 use crate::removal::PendingRemoval;
+use crate::saving::PendingSave;
 use crate::*;
 use project::ProjectRequest;
 
@@ -12,14 +13,16 @@ pub(crate) enum ConfirmAction {
     Project(ProjectRequest),
     LoadTake {
         path: PathBuf,
-        generation: u64,
+        performance: u64,
     },
     Delete(PendingRemoval),
     DiscardTake {
-        generation: u64,
+        performance: u64,
     },
     ClearMidiMappings,
     ChangeMidiProfile(ProfileChange),
+    /// Another file has the name a save wants.
+    ReplaceFile(PendingSave),
     /// Everything in Settings, with what that costs besides.
     ResetSettings(Vec<String>),
 }
@@ -30,6 +33,7 @@ enum Choice {
     SaveProject(&'static str),
     SaveAs,
     SaveTake,
+    KeepBoth,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +49,7 @@ impl ConfirmButtons {
             Choice::SaveProject(label) => Some(label),
             Choice::SaveAs => Some("Save As…"),
             Choice::SaveTake => Some("Save Take & Load"),
+            Choice::KeepBoth => Some("Keep Both"),
         }
     }
 
@@ -61,6 +66,19 @@ pub(crate) struct Confirmation {
     pub(crate) title: &'static str,
     pub(crate) message: String,
     pub(crate) buttons: ConfirmButtons,
+}
+
+impl Confirmation {
+    pub(crate) fn keep_both_or_replace(message: String) -> Self {
+        Self {
+            title: "NAME ALREADY USED",
+            message,
+            buttons: ConfirmButtons {
+                confirm_label: "Replace",
+                primary: Choice::KeepBoth,
+            },
+        }
+    }
 }
 
 impl App {
@@ -182,6 +200,7 @@ impl App {
             ConfirmAction::ChangeMidiProfile(change) => {
                 plain("Switch", "SWITCH MIDI PROFILE", change.question())
             }
+            ConfirmAction::ReplaceFile(pending) => pending.question(),
             ConfirmAction::ResetSettings(costs) => {
                 let everything = "Put every setting back to its default? That includes your \
                                   folders, devices and recent projects.";
@@ -202,11 +221,11 @@ impl App {
         let Some(action) = self.overlays_mut().take_confirm() else {
             return Ok(Outcome::default());
         };
-        if let ConfirmAction::LoadTake { generation, .. }
-        | ConfirmAction::DiscardTake { generation } = &action
+        if let ConfirmAction::LoadTake { performance, .. }
+        | ConfirmAction::DiscardTake { performance } = &action
         {
             ensure!(
-                *generation == self.session().takes().generation,
+                *performance == self.session().takes().performance(),
                 "Take changed. Choose the take action again."
             );
         }
@@ -216,10 +235,16 @@ impl App {
                 self.open_save_before(action);
                 return Ok(Outcome::default());
             }
-            Choice::SaveProject(_) => self.apply_save(self.doc().save_path().clone())?,
+            Choice::SaveProject(_) => self.quick_save()?,
+            Choice::KeepBoth => {
+                let ConfirmAction::ReplaceFile(pending) = action else {
+                    return Ok(Outcome::default());
+                };
+                return self.keep_both_files(pending);
+            }
             Choice::SaveTake => {
                 self.finish_active_take()?;
-                self.save_take_action(None)?
+                self.save_take_action()?
             }
         };
         out.merge(self.execute_confirmed_action(action)?);
@@ -246,6 +271,7 @@ impl App {
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::ChangeMidiProfile(change) => self.confirm_midi_profile(change),
+            ConfirmAction::ReplaceFile(pending) => self.replace_file(pending),
             ConfirmAction::ResetSettings(costs) => {
                 self.confirm_reset_config(&costs)?;
                 Ok(Outcome::default())
@@ -346,7 +372,7 @@ mod tests {
             app.press_keys(["Ctrl+q", "Enter"]).unwrap();
             let host = app
                 .apply(Action::Save {
-                    path: "host.json".into(),
+                    to: Destination::unused("host.json"),
                 })
                 .unwrap();
             assert!(!host.quit && !host.discard_recovery);

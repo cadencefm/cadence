@@ -321,6 +321,7 @@ mod tests {
     use super::*;
     use crate::{Action, MemoryHostIo, Project};
     use cadence_core::filter_patterns::FilterEnvPreset;
+    use cadence_core::store::Destination;
 
     #[test]
     fn undo_keeps_the_saved_directory_grooves_and_explicit_presets() {
@@ -359,7 +360,7 @@ mod tests {
         check(&app, 1);
         app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
         app.apply(Action::Save {
-            path: "/studio/b/demo.json".into(),
+            to: Destination::unused("/studio/b/demo.json"),
         })
         .unwrap();
         check(&app, 2);

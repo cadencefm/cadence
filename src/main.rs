@@ -8,7 +8,7 @@ use cadence::host::{
     },
 };
 use cadence_app::{Action, App, KeySequence, KeyStep};
-use cadence_core::{material::Project, sampler::SampleLibrary};
+use cadence_core::{material::Project, sampler::SampleLibrary, store::Destination};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
@@ -875,6 +875,10 @@ fn run() -> Result<()> {
         !app.project_replacement_pending(),
         "Project replacement awaits confirmation. Save, discard or cancel before ending the script."
     );
+    ensure!(
+        !app.in_confirm_mode(),
+        "The script ended with a question unanswered. Answer it or cancel before the end."
+    );
     if let Some(summary) = key_summary {
         println!("{summary}");
     }
@@ -915,7 +919,7 @@ fn run() -> Result<()> {
         app.ensure_samples_ready()?;
     }
     if let Some(path) = &args.output {
-        app.save_project(path)?;
+        app.save_output(path)?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_formats::take::load_take(take_path)?;
@@ -929,7 +933,7 @@ fn run() -> Result<()> {
             segment_banks,
             start_step,
             steps,
-            path,
+            &Destination::replacing(path),
             args.sample_rate,
         )?;
         if let Some(report_path) = &args.render_report {
@@ -947,7 +951,7 @@ fn run() -> Result<()> {
         let report = audio::render_wav_with_samples_report(
             app.compiled_project(),
             app.sample_bank(),
-            path,
+            &Destination::replacing(path),
             bars,
             args.sample_rate,
         )?;
@@ -971,7 +975,7 @@ fn run() -> Result<()> {
             app.flags(),
             &grooves,
             app.sample_bank(),
-            stems_dir,
+            &Destination::replacing(stems_dir),
             0,
             stem_steps,
             args.sample_rate,

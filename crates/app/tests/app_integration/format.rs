@@ -36,7 +36,8 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     assert!(app.flags().rack_solo(rack));
 
     // Save writes exactly one trailing newline and reloads cleanly via load_document.
-    app.save_project(&path).unwrap();
+    app.save_project(&cadence_app::Approved::unused(&path))
+        .unwrap();
     let raw_text = std::fs::read_to_string(&path).unwrap();
     assert!(raw_text.ends_with('\n'));
     assert!(

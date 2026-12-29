@@ -588,6 +588,13 @@ impl App {
         Ok(outcome)
     }
 
+    pub(crate) fn close_preset_form(&mut self) -> Result<Outcome> {
+        if let Some(origin) = self.overlays_mut().take_top_origin() {
+            self.restore_navigation(origin);
+        }
+        self.finish_workflow_action(Outcome::default())
+    }
+
     fn commit_workflow(&mut self, plan: &WorkflowPlan) -> Result<Outcome> {
         plan.validate(self.doc().project())?;
         let mut builder = PlanBuilder {
@@ -654,17 +661,15 @@ impl App {
                 name,
                 category,
             } => {
-                if let Some(origin) = self.overlays_mut().take_top_origin() {
-                    self.restore_navigation(origin);
-                }
                 let slug = crate::bounce::slugify_bounce(name);
                 let path = self
                     .doc()
                     .asset_base()
                     .join("presets")
                     .join(format!("{slug}.preset.json"));
-                self.save_rack_preset_to_path(*rack, name, Some(category.clone()), &path)?;
-                return self.finish_workflow_action(Outcome::default());
+                let then = saving::AfterSave::CloseForm;
+                let save = self.rack_preset(*rack, Some(name), Some(category), path, then)?;
+                return self.save(save, saving::Consent::Ask);
             }
             WorkflowPlan::Bounce {
                 scope,

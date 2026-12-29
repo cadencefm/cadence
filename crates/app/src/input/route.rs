@@ -178,13 +178,13 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 if self.take_focused() {
-                    return self.save_take_action(None);
+                    return self.save_take_action();
                 }
                 if self.doc().is_untitled() {
                     self.open_file_hub(FileHubTab::Save);
                     return Ok(Outcome::default());
                 }
-                self.apply_save(self.doc().save_path().clone())
+                self.quick_save()
             }
         }
     }

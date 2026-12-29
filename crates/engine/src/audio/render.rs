@@ -9,12 +9,14 @@ use cadence_core::dsp::{
 };
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::{BarMap, Project};
-use cadence_core::mixer::{EffectKind, LiveFlags, RackRef, RackRole, MAX_RACKS};
+use cadence_core::mixer::{EffectKind, LiveFlags};
 use cadence_core::runtime::{
     sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_SAMPLE_RATE,
 };
 use cadence_core::score::ScoreWindow;
+use cadence_core::stems::StemFiles;
+use cadence_core::store::Destination;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -22,11 +24,11 @@ use std::sync::Arc;
 pub fn render_wav_with_samples(
     project: &ScoreWindow,
     samples: SampleBank,
-    path: impl AsRef<Path>,
+    destination: &Destination,
     bars: u32,
     sample_rate: u32,
 ) -> Result<()> {
-    render_wav_with_samples_report(project, samples, path, bars, sample_rate).map(|_| ())
+    render_wav_with_samples_report(project, samples, destination, bars, sample_rate).map(|_| ())
 }
 
 /// Whole-render observations from actual Rack processing, before WAV fading.
@@ -109,7 +111,7 @@ fn score_steps_for_bars(project: &ScoreWindow, bars: u32) -> u64 {
 pub fn render_wav_with_samples_report(
     project: &ScoreWindow,
     samples: SampleBank,
-    path: impl AsRef<Path>,
+    destination: &Destination,
     bars: u32,
     sample_rate: u32,
 ) -> Result<RenderReport> {
@@ -121,7 +123,7 @@ pub fn render_wav_with_samples_report(
         0,
         score_steps_for_bars(project, bars),
         samples,
-        path,
+        destination,
         sample_rate,
     )
 }
@@ -302,7 +304,7 @@ pub fn render_schedule_segments_report(
     segment_samples: Vec<SampleBank>,
     start_step: u64,
     steps: u64,
-    path: impl AsRef<Path>,
+    destination: &Destination,
     sample_rate: u32,
 ) -> Result<RenderReport> {
     RenderPlan::prepare(
@@ -312,7 +314,7 @@ pub fn render_schedule_segments_report(
         RenderBanks::Segments(segment_samples),
         sample_rate,
     )?
-    .write_wav(WavDestination::Export(path.as_ref()))
+    .write_wav(destination)
 }
 
 /// Renders `steps` steps from `start_step`, adopting each scheduled score
@@ -323,7 +325,7 @@ pub fn render_schedule_report(
     start_step: u64,
     steps: u64,
     samples: SampleBank,
-    path: impl AsRef<Path>,
+    destination: &Destination,
     sample_rate: u32,
 ) -> Result<RenderReport> {
     RenderPlan::prepare(
@@ -333,7 +335,7 @@ pub fn render_schedule_report(
         RenderBanks::Shared(samples),
         sample_rate,
     )?
-    .write_wav(WavDestination::Export(path.as_ref()))
+    .write_wav(destination)
 }
 
 /// Render a half-open range of zero-based song bars, optionally to WAV. Measure each
@@ -344,7 +346,7 @@ pub fn render_bar_range_report(
     bar_map: &BarMap,
     bars: std::ops::Range<usize>,
     samples: SampleBank,
-    path: Option<&Path>,
+    destination: Option<&Destination>,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<StereoSignalMeter>)> {
     ensure!(!bars.is_empty(), "An audition needs at least one bar");
@@ -375,8 +377,8 @@ pub fn render_bar_range_report(
         meters[current].observe_frame(stereo);
         frame += 1;
     };
-    let report = match path {
-        Some(path) => plan.write_wav_observing(WavDestination::Export(path), observe)?,
+    let report = match destination {
+        Some(destination) => plan.write_wav_observing(destination, observe)?,
         None => plan.render(|stereo, _| {
             observe(stereo);
             Ok(())
@@ -393,47 +395,9 @@ fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> 
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
-
-/// An export writes the user's chosen destination. A generated sample must
-/// still own an unused name at publication, even after a long recording.
-#[derive(Clone, Copy)]
-enum WavDestination<'a> {
-    Export(&'a Path),
-    NewSample(&'a Path),
-}
-
-impl<'a> WavDestination<'a> {
-    fn path(self) -> &'a Path {
-        match self {
-            Self::Export(path) | Self::NewSample(path) => path,
-        }
-    }
-
-    fn publish(self, file: tempfile::NamedTempFile) -> Result<()> {
-        match self {
-            Self::Export(path) => file.persist(path),
-            Self::NewSample(path) => file.persist_noclobber(path),
-        }
-        // Release the temporary file immediately, even if the host keeps the error.
-        .map_err(|err| err.error)
-        .with_context(|| format!("Saving WAV {}", self.path().display()))?;
-        Ok(())
-    }
-}
-
-/// Stream, finalize and sync a sibling file before publishing it under the
-/// destination policy. Dropping the temporary file cleans up every error path.
+/// Stream a WAV to `destination`, where it appears once it is finished.
 fn write_stereo_wav_atomic<T>(
-    destination: WavDestination<'_>,
+    destination: &Destination,
     sample_rate: u32,
     bits_per_sample: u16,
     expected_frames: u64,
@@ -450,51 +414,19 @@ fn write_stereo_wav_atomic<T>(
         "WAV bit depth must be 16 or 24 bits"
     );
     ensure_riff_wav_stereo_size(expected_frames, bits_per_sample)?;
-    let linked;
-    let destination = match destination {
-        WavDestination::Export(path) => {
-            linked = cadence_core::store::follow_link(path)?;
-            WavDestination::Export(&linked)
-        }
-        sample => sample,
-    };
-    let dest = destination.path();
-    dest.file_name()
-        .context("WAV destination needs a filename")?;
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("Creating WAV directory {}", parent.display()))?;
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Match regular output files, subject to the caller's umask.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut temp = builder
-        .prefix(".cadence-")
-        .suffix(".wav.tmp")
-        .tempfile_in(parent)
-        .with_context(|| format!("Creating temporary WAV for {}", dest.display()))?;
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
         bits_per_sample,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(temp.as_file_mut()), spec)
-        .with_context(|| format!("Creating WAV {}", dest.display()))?;
-    let value = write_samples(&mut writer)?;
-    writer.finalize().context("Finishing WAV file")?;
-    temp.as_file()
-        .sync_all()
-        .with_context(|| format!("Syncing WAV {}", dest.display()))?;
-    destination.publish(temp)?;
-    sync_parent_dir(parent);
-    Ok(value)
+    destination.write_with(|file| {
+        let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), spec)
+            .context("Starting WAV file")?;
+        let value = write_samples(&mut writer)?;
+        writer.finalize().context("Finishing WAV file")?;
+        Ok(value)
+    })
 }
 
 fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
@@ -712,13 +644,13 @@ impl<'a> RenderPlan<'a> {
         Ok((report, frames))
     }
 
-    fn write_wav(self, destination: WavDestination<'_>) -> Result<RenderReport> {
+    fn write_wav(self, destination: &Destination) -> Result<RenderReport> {
         self.write_wav_observing(destination, |_| {})
     }
 
     fn write_wav_observing(
         self,
-        destination: WavDestination<'_>,
+        destination: &Destination,
         mut observe: impl FnMut([f32; 2]),
     ) -> Result<RenderReport> {
         write_stereo_wav_atomic(destination, self.sample_rate, 16, self.frames, |writer| {
@@ -815,7 +747,7 @@ pub fn render_bounce_wav(
         RenderBanks::Shared(samples),
         sample_rate,
     )?
-    .write_wav(WavDestination::NewSample(path.as_ref()))
+    .write_wav(&Destination::unused(path.as_ref()))
 }
 
 /// Output paths and master telemetry from a multi-track stem export.
@@ -826,26 +758,6 @@ pub struct StemExportSummary {
     pub master_report: RenderReport,
 }
 
-fn sanitize_stem_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-        } else if (ch.is_whitespace() || ch == '-' || ch == '_')
-            && !out.ends_with('-')
-            && !out.is_empty()
-        {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "Rack".into()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 /// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
 /// (`01-<Name>.wav`, `02-<Name>.wav`, ...) using an explicit compiled filter groove bank.
 #[allow(clippy::too_many_arguments)]
@@ -854,7 +766,7 @@ pub fn render_stems_with_grooves_and_samples_report(
     flags: &LiveFlags,
     grooves: &Arc<[CompiledFilterPattern]>,
     samples: SampleBank,
-    out_dir: impl AsRef<Path>,
+    folder: &Destination,
     start_step: u64,
     steps: u64,
     sample_rate: u32,
@@ -864,7 +776,7 @@ pub fn render_stems_with_grooves_and_samples_report(
         flags,
         grooves,
         samples,
-        out_dir,
+        folder,
         start_step,
         steps,
         sample_rate,
@@ -881,7 +793,7 @@ pub fn render_stems_with_samples_report(
     project: &Project,
     flags: &LiveFlags,
     samples: SampleBank,
-    out_dir: impl AsRef<Path>,
+    folder: &Destination,
     start_step: u64,
     steps: u64,
     sample_rate: u32,
@@ -892,7 +804,7 @@ pub fn render_stems_with_samples_report(
         flags,
         &grooves,
         samples,
-        out_dir,
+        folder,
         start_step,
         steps,
         sample_rate,
@@ -905,57 +817,30 @@ fn render_stems_inner(
     flags: &LiveFlags,
     grooves: &Arc<[CompiledFilterPattern]>,
     samples: SampleBank,
-    out_dir: impl AsRef<Path>,
+    folder: &Destination,
     start_step: u64,
     steps: u64,
     sample_rate: u32,
 ) -> Result<StemExportSummary> {
     use std::sync::atomic::AtomicUsize;
 
-    let dir = out_dir.as_ref();
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("Creating stems directory {}", dir.display()))?;
+    let files = StemFiles::new(project, flags, folder.path());
+    if !folder.replaces() {
+        // Refuse before rendering any of them, rather than partway through.
+        for path in files.paths() {
+            ensure!(!path.exists(), "{} already exists", path.display());
+        }
+    }
+    let at = |path: &Path| folder.with_path(path);
 
     let master_score = project.compile_with_grooves(flags, &[], Arc::clone(grooves))?;
-    let master_path = dir.join("00-Master.wav");
-
-    let is_ancestor_bus_muted = |mut out: RackRef| -> bool {
-        for _ in 0..MAX_RACKS {
-            let RackRef::Rack(bid) = out else {
-                return false;
-            };
-            if flags.rack_muted(RackRef::Rack(bid)) {
-                return true;
-            }
-            let Some(bus) = project.rack(bid) else {
-                return false;
-            };
-            if bus.role() != RackRole::Bus {
-                return false;
-            }
-            out = bus.out.output;
-        }
-        false
-    };
-
-    let mut jobs: Vec<(ScoreWindow, std::path::PathBuf)> = Vec::new();
-    jobs.push((master_score, master_path.clone()));
-
-    let mut stem_paths = Vec::new();
-    let mut stem_idx = 1usize;
-    for rack in project.voice_racks() {
-        if flags.rack_muted(RackRef::Rack(rack.id)) || is_ancestor_bus_muted(rack.out.output) {
-            continue;
-        }
+    let mut jobs = vec![(master_score, at(&files.master))];
+    for stem in &files.stems {
         let mut solo_flags = flags.clone();
         solo_flags.solo_racks.clear();
-        solo_flags.solo_racks.insert(rack.id);
-        let stem_score = project.compile_with_grooves(&solo_flags, &[], Arc::clone(grooves))?;
-        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&rack.name));
-        let stem_path = dir.join(filename);
-        stem_paths.push(stem_path.clone());
-        jobs.push((stem_score, stem_path));
-        stem_idx += 1;
+        solo_flags.solo_racks.insert(stem.rack);
+        let score = project.compile_with_grooves(&solo_flags, &[], Arc::clone(grooves))?;
+        jobs.push((score, at(&stem.path)));
     }
 
     let worker_count = std::thread::available_parallelism()
@@ -965,13 +850,13 @@ fn render_stems_inner(
 
     let mut outcomes: Vec<Option<Result<RenderReport>>> = (0..jobs.len()).map(|_| None).collect();
     if worker_count <= 1 {
-        for (idx, (score, path)) in jobs.iter().enumerate() {
+        for (idx, (score, destination)) in jobs.iter().enumerate() {
             outcomes[idx] = Some(render_schedule_report(
                 &[(0, score)],
                 start_step,
                 steps,
                 samples.clone(),
-                path,
+                destination,
                 sample_rate,
             ));
         }
@@ -988,7 +873,7 @@ fn render_stems_inner(
                         let mut local = Vec::new();
                         loop {
                             let idx = next_job.fetch_add(1, Ordering::Relaxed);
-                            let Some((score, path)) = jobs_ref.get(idx) else {
+                            let Some((score, destination)) = jobs_ref.get(idx) else {
                                 break;
                             };
                             let res = render_schedule_report(
@@ -996,7 +881,7 @@ fn render_stems_inner(
                                 start_step,
                                 steps,
                                 samples_ref.clone(),
-                                path,
+                                destination,
                                 sample_rate,
                             );
                             local.push((idx, res));
@@ -1033,8 +918,8 @@ fn render_stems_inner(
     let master_report = master_report.context("Missing master render report")?;
 
     Ok(StemExportSummary {
-        master_path,
-        stem_paths,
+        master_path: files.master,
+        stem_paths: files.stems.into_iter().map(|stem| stem.path).collect(),
         master_report,
     })
 }
@@ -1042,7 +927,7 @@ fn render_stems_inner(
 /// Atomically write stereo 32-bit float frames to a 16-bit PCM WAV file, applying
 /// NaN-safe clamping (`[-1.0, 1.0]`) strictly at the final `i16` quantization boundary.
 pub fn write_stereo_wav_16bit(
-    path: impl AsRef<Path>,
+    destination: &Destination,
     sample_rate: u32,
     frames: &[[f32; 2]],
     apply_end_fade: bool,
@@ -1053,24 +938,17 @@ pub fn write_stereo_wav_16bit(
     } else {
         0
     };
-    write_stereo_wav_atomic(
-        WavDestination::Export(path.as_ref()),
-        sample_rate,
-        16,
-        total,
-        |writer| {
-            let mut stats = StereoSignalMeter::default();
-            for (idx, &stereo) in frames.iter().enumerate() {
-                let fade = end_fade_gain(idx as u64, total, fade_frames);
-                let pcm =
-                    stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
-                writer.write_sample(pcm[0])?;
-                writer.write_sample(pcm[1])?;
-                stats.observe_pcm16(pcm);
-            }
-            Ok(RenderSignalReport::from_pcm(stats))
-        },
-    )
+    write_stereo_wav_atomic(destination, sample_rate, 16, total, |writer| {
+        let mut stats = StereoSignalMeter::default();
+        for (idx, &stereo) in frames.iter().enumerate() {
+            let fade = end_fade_gain(idx as u64, total, fade_frames);
+            let pcm = stereo.map(|s| quantize_pcm_i16(sanitize_sample(s).clamp(-1.0, 1.0) * fade));
+            writer.write_sample(pcm[0])?;
+            writer.write_sample(pcm[1])?;
+            stats.observe_pcm16(pcm);
+        }
+        Ok(RenderSignalReport::from_pcm(stats))
+    })
 }
 
 /// Statistics returned after atomically finalizing a 24-bit recorded stereo WAV clip.
@@ -1087,15 +965,15 @@ pub struct RecordedWavStats {
 /// Atomically write stereo 32-bit float frames to a 24-bit signed PCM WAV file,
 /// clamping strictly to `[-1.0, 1.0]` at the final `i24` quantization boundary.
 pub fn write_stereo_wav_24bit(
-    path: impl AsRef<Path>,
+    destination: &Destination,
     sample_rate: u32,
     frames: &[[f32; 2]],
 ) -> Result<RecordedWavStats> {
-    write_pcm24(WavDestination::Export(path.as_ref()), sample_rate, frames)
+    write_pcm24(destination, sample_rate, frames)
 }
 
 fn write_pcm24(
-    destination: WavDestination<'_>,
+    destination: &Destination,
     sample_rate: u32,
     frames: &[[f32; 2]],
 ) -> Result<RecordedWavStats> {
@@ -1158,11 +1036,7 @@ pub fn finalize_recording_wav(
     // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
     let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
     apply_stereo_edge_fades(&mut processed, ramp, ramp);
-    write_pcm24(
-        WavDestination::NewSample(dest.as_ref()),
-        sample_rate,
-        &processed,
-    )
+    write_pcm24(&Destination::unused(dest.as_ref()), sample_rate, &processed)
 }
 
 #[cfg(test)]
@@ -1182,15 +1056,13 @@ mod tests {
             finalize_recording_wav(&frames, 8_000, 4, &dest).unwrap_err(),
             render_bounce_wav(&fx.score, fx.samples.clone(), 0, 1, &dest, 8_000).unwrap_err(),
         ] {
-            assert_eq!(
-                err.downcast_ref::<std::io::Error>().unwrap().kind(),
-                std::io::ErrorKind::AlreadyExists
-            );
+            assert!(err.to_string().contains("already exists"), "{err:#}");
             assert_eq!(std::fs::read(&dest).unwrap(), recorded);
             assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         }
 
-        render_schedule_report(&[(0, &fx.score)], 0, 1, fx.samples, &dest, 8_000).unwrap();
+        let replace = Destination::replacing(&dest);
+        render_schedule_report(&[(0, &fx.score)], 0, 1, fx.samples, &replace, 8_000).unwrap();
         assert_eq!(
             hound::WavReader::open(&dest)
                 .unwrap()
@@ -1198,7 +1070,7 @@ mod tests {
                 .bits_per_sample,
             16
         );
-        write_stereo_wav_24bit(&dest, 8_000, &frames).unwrap();
+        write_stereo_wav_24bit(&replace, 8_000, &frames).unwrap();
         assert_eq!(
             hound::WavReader::open(&dest)
                 .unwrap()
@@ -1213,19 +1085,15 @@ mod tests {
     fn a_name_claimed_mid_render_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("bounce.wav");
-        let err =
-            write_stereo_wav_atomic(WavDestination::NewSample(&dest), 8_000, 16, 1, |writer| {
-                writer.write_sample(1_i16)?;
-                writer.write_sample(-1_i16)?;
-                assert!(!dest.exists());
-                std::fs::write(&dest, b"another recording")?;
-                Ok(())
-            })
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::AlreadyExists
-        );
+        let err = write_stereo_wav_atomic(&Destination::unused(&dest), 8_000, 16, 1, |writer| {
+            writer.write_sample(1_i16)?;
+            writer.write_sample(-1_i16)?;
+            assert!(!dest.exists());
+            std::fs::write(&dest, b"another recording")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err:#}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"another recording");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
@@ -1237,7 +1105,7 @@ mod tests {
         let (mix, link) = (dir.path().join("mix.wav"), dir.path().join("latest.wav"));
         std::fs::write(&mix, b"last week").unwrap();
         std::os::unix::fs::symlink("mix.wav", &link).unwrap();
-        write_stereo_wav_atomic(WavDestination::Export(&link), 8_000, 16, 1, |writer| {
+        write_stereo_wav_atomic(&Destination::replacing(&link), 8_000, 16, 1, |writer| {
             writer.write_sample(1_i16)?;
             Ok(writer.write_sample(-1_i16)?)
         })
@@ -1250,14 +1118,12 @@ mod tests {
     fn interrupted_wav_writes_drop_the_temporary_file_before_returning() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("interrupted.wav");
-        for destination in [
-            WavDestination::NewSample(&dest),
-            WavDestination::Export(&dest),
-        ] {
-            let result: Result<()> = write_stereo_wav_atomic(destination, 8_000, 16, 1, |writer| {
-                writer.write_sample(1_i16)?;
-                bail!("interrupted")
-            });
+        for destination in [Destination::unused(&dest), Destination::replacing(&dest)] {
+            let result: Result<()> =
+                write_stereo_wav_atomic(&destination, 8_000, 16, 1, |writer| {
+                    writer.write_sample(1_i16)?;
+                    bail!("interrupted")
+                });
             assert!(result.is_err());
             assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         }
@@ -1275,7 +1141,7 @@ mod tests {
             0,
             16,
             fx.samples.clone(),
-            &nested_wav,
+            &Destination::unused(&nested_wav),
             8_000,
         )
         .unwrap();

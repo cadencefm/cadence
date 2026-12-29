@@ -21,6 +21,7 @@ pub mod rack;
 pub mod runtime;
 pub mod sampler;
 pub mod score;
+pub mod stems;
 pub mod store;
 pub mod take;
 pub mod timeline;

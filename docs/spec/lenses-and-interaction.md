@@ -218,7 +218,7 @@ All overlays live on one ordered **`OverlayStack`** (depth `1..=3`) composed fro
    - **`Radial`** (marking & sculpt pie)
    - **`InlineEntry`** (`ValueInput` & `InlineRename` — single-line entry backed directly by `ParamSpec::parse` / `EntityName` validation)
    - **`Picker`** (`FilterPicker` compact contextual choice list, including `Replace…` material/stage picker and `Uses` consumer jump list)
-   - **`Confirm`** (target-aware confirmation guard: distinguishes **unsaved Project** save/discard/cancel from **unsaved Take** seal/save/discard/cancel)
+   - **`Confirm`** (target-aware confirmation guard: distinguishes **unsaved Project** save/discard/cancel from **unsaved Take** seal/save/discard/cancel. When a save finds **another file with its name**, it offers keep both, replace or go back, and `Enter` keeps both)
 2. **Tier 2 — Command & Inspection Popovers:**
    - **`Palette`** (`FilterPicker` with title-priority banded fuzzy ranking: `EXACT → PREFIX → WORD_BOUNDARY → SUBSTRING → ALL_TOKENS → SUBSEQUENCE → BADGE → SUBTITLE`, invoked via `` ` `` / `Cmd+K`; shortcut badges derived dynamically from the authoritative keymap)
    - **`SongProperties`** (`PropertySheet` backed by Song `Conductor` `ParamSpec`s: title, key/scale, tempo, meter, harmony, feel, end rule)

@@ -8,7 +8,7 @@ use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RA
 use cadence_core::mixer::{
     Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
 };
-use cadence_core::presets::{PresetCatalog, RackPreset, RACK_PRESET_VERSION};
+use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::{
     module_sample_key, InPort, ModuleKind, ModuleKindTag, ModuleParam, PanelPin, PatchCable,
     RackAudition, RackModule, RackParam, RackPatch, RackTemplate, RackZone, ZoneParam,
@@ -16,6 +16,7 @@ use cadence_core::rack::{
 use cadence_core::runtime::{SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
+use cadence_core::store::Destination;
 pub use cadence_core::store::MAX_PROJECT_BYTES;
 use std::{
     collections::HashMap,
@@ -85,6 +86,7 @@ pub mod radial;
 mod recording;
 mod removal;
 mod sample_deck;
+mod saving;
 mod sections;
 pub mod selection;
 mod song_form;
@@ -151,6 +153,7 @@ pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
     StartRecordingOpts,
 };
+pub use saving::Approved;
 pub use song_props::{SongPropRow, SongPropRowView, SongPropertiesView};
 pub use state::{AssetCatalogs, HelpUiState, SampleToolbarField, SettingsUiState, TakeSession};
 pub use transport::Transport;
@@ -256,7 +259,7 @@ pub enum ExportSource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportRequest {
-    pub path: PathBuf,
+    pub destination: Approved,
     pub sample_rate: u32,
     pub source: ExportSource,
 }
@@ -744,10 +747,10 @@ impl App {
         }
     }
 
-    /// Export the current (or most recently sealed) take to `path`.
-    pub fn save_take(&mut self, path: &Path) -> Result<cadence_core::take::Take> {
+    /// Write the current (or most recently sealed) take.
+    pub(crate) fn write_take(&mut self, to: &saving::Approved) -> Result<cadence_core::take::Take> {
         let owners = self.owners();
-        owners.session.save_take(owners.io, path)
+        owners.session.save_take(owners.io, to)
     }
     /// The song on screen, including a preset or groove being tried out in a browser.
     /// Changes go through actions and commands.

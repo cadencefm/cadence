@@ -3,7 +3,7 @@
 use crate::dto::take::{TakeEndDto, TakeEventDto, TakeHeaderDto, TakeMarkDto};
 use crate::project::ProjectIdentity;
 use anyhow::{bail, ensure, Context, Result};
-use cadence_core::store;
+use cadence_core::store::{self, Destination};
 use cadence_core::take::{
     validate_take_event_payload, validate_take_header_live_state, Take, TakeEvent, TakeHeader,
     TakeJournalSink, MAX_TAKE_BYTES, TAKE_VERSION,
@@ -37,9 +37,8 @@ pub fn write_take_jsonl(take: &Take) -> Result<Vec<u8>> {
 }
 
 /// Atomically save a complete [`Take`] to disk with bounded size checks.
-pub fn save_take(path: &Path, take: &Take) -> Result<()> {
-    let bytes = write_take_jsonl(take)?;
-    store::write_atomic_bytes(path, MAX_TAKE_BYTES, &bytes)
+pub fn save_take(to: &Destination, take: &Take) -> Result<()> {
+    to.write(MAX_TAKE_BYTES, &write_take_jsonl(take)?)
 }
 
 /// Envelope and project identities are independent. An unsupported envelope

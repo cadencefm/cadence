@@ -436,11 +436,12 @@ impl App {
         let base = self.doc().asset_base();
         let project = self.doc().project();
         for suffix in 0usize..10_000 {
-            let rel = if suffix == 0 {
-                format!("{subdir}/{slug}.wav")
-            } else {
-                format!("{subdir}/{slug}-{}.wav", suffix + 1)
+            let first = format!("{slug}.wav");
+            let name = match suffix {
+                0 => PathBuf::from(first),
+                _ => cadence_core::store::numbered(Path::new(&first), suffix + 1),
             };
+            let rel = format!("{subdir}/{}", name.display());
             let abs = base.join(&rel);
             if !self.io().exists(&abs) && !project_references_sample_path(project, &rel) {
                 return Ok((rel, abs));

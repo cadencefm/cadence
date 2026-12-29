@@ -91,6 +91,8 @@ The first example prints two responses followed by the check report. The second 
 
 Check each response’s `ok` and the process exit status. A failed request does not roll back earlier successes. Later requests can still run. If any request fails, the batch exits with an error before the final `--check` and `--output` steps. A script is limited to 16 MiB and each request to 64 KiB.
 
+A script never replaces another file by accident. `save`, `save_bundle`, `save_preset`, `save_take` and `export` stop with an error if the name is taken. Add `"replace": true` to the action when you mean to write over it, such as in a script you run again and again. The files you name with `--output`, `--render`, `--render-report`, `--stems` and the `--render-kit` options are always written, and so is the file you give `listen` or `screenshot`. If a `--script` or `--key-script` run ends on a question, it fails, so you know the save didn’t happen.
+
 For a continuing JSON Lines session, use `cadence --empty --sample-roots-only --stdio`. This starts its own engine without a window. Add `--silent` to avoid opening a device. To control an existing window, use [the control socket](#connect-to-the-running-editor).
 
 For a new rack, `"sound": {"preset": "reese"}` selects an exact catalog ID. Use `"sound": {"template": "synth"}` for a neutral template. A missing preset ID fails the command, even if a template has that name.

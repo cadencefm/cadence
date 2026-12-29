@@ -69,11 +69,13 @@ impl HostIo for TestOsHostIo {
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         store::read_bounded(path, max_bytes)
     }
-    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-        store::write_atomic(path, max_bytes, |buf| {
-            buf.extend_from_slice(payload);
-            Ok(())
-        })
+    fn write_atomic(
+        &self,
+        to: &cadence_app::Approved,
+        max_bytes: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        to.write(max_bytes, payload)
     }
     fn create_dir_all(&self, path: &Path) -> Result<()> {
         std::fs::create_dir_all(path)?;
@@ -95,14 +97,19 @@ impl HostIo for TestOsHostIo {
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         cadence_formats::project::load_document(path)
     }
-    fn save_document(&self, path: &Path, project: &Project, flags: &LiveFlags) -> Result<()> {
-        cadence_formats::project::save_document(path, project, flags)
+    fn save_document(
+        &self,
+        to: &cadence_app::Approved,
+        project: &Project,
+        flags: &LiveFlags,
+    ) -> Result<()> {
+        cadence_formats::project::save_document(to, project, flags)
     }
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         cadence_formats::presets::load_preset(path)
     }
-    fn save_preset(&self, path: &Path, preset: &RackPreset) -> Result<()> {
-        cadence_formats::presets::save_preset(path, preset)
+    fn save_preset(&self, to: &cadence_app::Approved, preset: &RackPreset) -> Result<()> {
+        cadence_formats::presets::save_preset(to, preset)
     }
     fn discover_presets(
         &self,
@@ -128,10 +135,10 @@ impl HostIo for TestOsHostIo {
     }
     fn save_filter_grooves_file(
         &self,
-        path: &Path,
+        bank: &cadence_app::Approved,
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
-        cadence_formats::filter_grooves::save_filter_grooves_file(path, grooves)
+        cadence_formats::filter_grooves::save_filter_grooves_file(bank.path(), grooves)
     }
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         let shipped = repo_root().join("controllers");
@@ -141,8 +148,8 @@ impl HostIo for TestOsHostIo {
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         cadence_formats::midi_profile::load_midi_profile(path)
     }
-    fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
-        cadence_formats::midi_profile::save_midi_profile(path, profile)
+    fn save_midi_profile(&self, to: &cadence_app::Approved, profile: &MidiProfile) -> Result<()> {
+        cadence_formats::midi_profile::save_midi_profile(to, profile)
     }
     fn save_portable_bundle(
         &self,
@@ -151,17 +158,17 @@ impl HostIo for TestOsHostIo {
         asset_base: &Path,
         library: &SampleLibrary,
         resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        target_dir: &Path,
+        folder: &cadence_app::Approved,
     ) -> Result<BundleReport> {
         cadence_formats::bundle::save_portable_bundle(
-            project, flags, asset_base, library, resolved, target_dir,
+            project, flags, asset_base, library, resolved, folder,
         )
     }
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
         store::next_session_take_path(takes_dir)
     }
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        cadence_formats::take::open_disk_journal_sink(path.to_path_buf())
+    fn open_take_sink(&self, to: &cadence_app::Approved) -> Result<Box<dyn TakeJournalSink>> {
+        cadence_formats::take::open_disk_journal_sink(to.path().to_path_buf())
     }
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
         if recover {
@@ -170,8 +177,8 @@ impl HostIo for TestOsHostIo {
             cadence_formats::take::load_take(path)
         }
     }
-    fn save_take(&self, path: &Path, take: &Take) -> Result<()> {
-        cadence_formats::take::save_take(path, take)
+    fn save_take(&self, to: &cadence_app::Approved, take: &Take) -> Result<()> {
+        cadence_formats::take::save_take(to, take)
     }
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
         store::prune_takes_dir(takes_dir, max_keep)

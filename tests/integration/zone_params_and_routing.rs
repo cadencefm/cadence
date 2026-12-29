@@ -20,6 +20,7 @@ use cadence_core::rack::{
 };
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_core::sampler::{SampleData, SampleMetadata};
+use cadence_core::store::Destination;
 use cadence_engine::audio::{render_schedule_f32, render_stems_with_samples_report};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1136,7 +1137,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         app.project(),
         &flags,
         Vec::new(),
-        &stems_dir,
+        &Destination::unused(&stems_dir),
         0,
         16,
         24_000,

@@ -10,6 +10,7 @@ use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
 use cadence_core::music::StepCondition;
 use cadence_core::params::ValueMode;
+use cadence_core::store::Destination;
 
 #[test]
 fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
@@ -758,7 +759,7 @@ fn failed_confirm_saves_preserve_unsaved_material() {
     app.press_keys(["Esc"]).unwrap();
     let save = app
         .apply(Action::Save {
-            path: dir.path().join("retained.json"),
+            to: Destination::unused(dir.path().join("retained.json")),
         })
         .unwrap();
     assert!(!save.quit && !save.discard_recovery);
@@ -854,7 +855,11 @@ fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
     app2.press_keys(["Enter"]).unwrap();
     app2.press_keys(["Esc"]).unwrap();
     let later_save = dir.path().join("later_save.json");
-    let later_out = app2.apply(Action::Save { path: later_save }).unwrap();
+    let later_out = app2
+        .apply(Action::Save {
+            to: Destination::unused(later_save),
+        })
+        .unwrap();
     assert!(
         !later_out.quit,
         "cancelling FileHub Save must clear pending confirm action"

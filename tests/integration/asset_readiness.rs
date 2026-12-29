@@ -1,4 +1,5 @@
 use crate::common;
+use cadence_core::store::Destination;
 
 use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
@@ -38,7 +39,7 @@ fn sampled_project(path: &str) -> Project {
 }
 fn save(project: &Project, path: &Path) {
     cadence_formats::project::save_document(
-        path,
+        &Destination::unused(path),
         project,
         &cadence_core::material::LiveFlags::default(),
     )
@@ -120,7 +121,10 @@ fn songs_and_controllers_are_remembered_only_beside_the_settings_the_host_was_gi
     )
     .unwrap();
     app.apply_config(Default::default()).unwrap();
-    app.apply(Action::Save { path: song.clone() }).unwrap();
+    app.apply(Action::Save {
+        to: Destination::unused(song.clone()),
+    })
+    .unwrap();
     let saved = cadence_formats::config::load_user_config_from(&settings).unwrap();
     assert_eq!(saved.recent_projects, [song]);
 
@@ -148,7 +152,10 @@ fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
     let library = SampleLibrary::from_roots_only(&[], Some(&link));
     let mut app = common::app_with_os_io(load_project(&link).unwrap(), link.clone(), library);
     app.apply(Action::SetTempo { bpm: 97.0 }).unwrap();
-    app.apply(Action::Save { path: link.clone() }).unwrap();
+    app.apply(Action::Save {
+        to: Destination::unused(link.clone()),
+    })
+    .unwrap();
     assert!(link.is_symlink());
     let tempo = cadence_core::domain::Bpm::new(97.0).unwrap();
     assert_eq!(load_project(&song).unwrap().bpm, tempo);
@@ -170,7 +177,8 @@ fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
     fs::create_dir(&pack).unwrap();
     std::os::unix::fs::symlink(kept.join("samples"), pack.join("samples")).unwrap();
     for folder in [&desk, &pack] {
-        assert!(app.save_portable_bundle_to(folder).is_err());
+        let to = Destination::replacing(folder);
+        assert!(app.apply(Action::SaveBundle { to }).is_err());
     }
     fs::remove_file(pack.join("samples")).unwrap();
     fs::create_dir(pack.join("samples")).unwrap();
@@ -180,7 +188,10 @@ fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
     assert!(cadence_core::store::StagedFile::copy_of(&kept, &linked).is_err());
     assert!(linked.is_symlink());
     assert_eq!(fs::read_dir(pack.join("samples")).unwrap().count(), 1);
-    app.save_portable_bundle_to(&pack).unwrap();
+    app.apply(Action::SaveBundle {
+        to: Destination::unused(&pack),
+    })
+    .unwrap();
     assert!(linked.is_file() && !linked.is_symlink());
     assert_eq!((read("project.json"), read("samples/tone.wav")), before);
 }
@@ -330,13 +341,17 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
     assert_eq!(app.rack_sample(key).unwrap().frames, middle.1);
     // A directory cannot be overwritten by the project file. A failed
     // save must not move either side of the history or the current sample.
-    assert!(app.apply(Action::Save { path: copy.clone() }).is_err());
+    assert!(app
+        .apply(Action::Save {
+            to: Destination::unused(copy.clone())
+        })
+        .is_err());
     assert!(app.dirty());
     assert_eq!(app.document().save_path(), &original);
     assert_eq!(app.document().asset_base(), &source);
     assert_eq!(app.rack_sample(key).unwrap().frames, middle.1);
     app.apply(Action::Save {
-        path: destination.clone(),
+        to: Destination::unused(destination.clone()),
     })
     .unwrap();
 
@@ -419,7 +434,7 @@ fn save_as_keeps_the_catalog_sample_when_the_destination_has_the_same_filename()
     let mut app = open_sampled_project(&original, &roots);
     assert_catalog_tone(&app);
     app.apply(Action::Save {
-        path: destination.clone(),
+        to: Destination::unused(destination.clone()),
     })
     .unwrap();
     assert_catalog_tone(&app);
@@ -446,7 +461,10 @@ fn save_as_through_a_parent_component_preserves_present_and_missing_samples() {
         let mut app = open_sampled_project(&original, &[]);
         assert_eq!(app.ready(), present);
         assert!(!base.join("B").exists());
-        app.apply(Action::Save { path: destination }).unwrap();
+        app.apply(Action::Save {
+            to: Destination::unused(destination),
+        })
+        .unwrap();
         assert_eq!(app.ready(), present);
         assert_eq!(load_project(&original).unwrap(), project);
 
@@ -510,7 +528,11 @@ fn save_as_keeps_the_samples_heard_before_and_after_a_queued_song_change() {
                 cadence_formats::take::write_take_jsonl(&app.current_take().unwrap()).unwrap();
             let blocked = copy.with_file_name("directory.json");
             fs::create_dir(&blocked).unwrap();
-            assert!(app.apply(Action::Save { path: blocked }).is_err());
+            assert!(app
+                .apply(Action::Save {
+                    to: Destination::unused(blocked)
+                })
+                .is_err());
             assert_eq!(app.active_take_path().unwrap(), prior);
             assert_eq!(app.document().save_path(), &original);
             assert_eq!(app.live_state().pending, pending);
@@ -520,7 +542,10 @@ fn save_as_keeps_the_samples_heard_before_and_after_a_queued_song_change() {
             );
             assert_eq!(fs::read_dir(&journals).unwrap().count(), 1);
         }
-        app.apply(Action::Save { path: copy.clone() }).unwrap();
+        app.apply(Action::Save {
+            to: Destination::unused(copy.clone()),
+        })
+        .unwrap();
         assert_eq!(app.live_state().pending, pending);
         assert_eq!(app.sample_bank()[0].1.frames, 1600);
         if !arm_before {
@@ -551,7 +576,7 @@ fn save_as_keeps_the_samples_heard_before_and_after_a_queued_song_change() {
         check_take(&mut app);
         app.apply(Action::Stop).unwrap();
         app.apply(Action::Save {
-            path: base.join("C/project.json"),
+            to: Destination::unused(base.join("C/project.json")),
         })
         .unwrap();
         check_take(&mut app);
@@ -684,7 +709,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
     let save_path = sub_b.join("saved_kit.json");
     save_app
         .apply(Action::Save {
-            path: save_path.clone(),
+            to: Destination::unused(save_path.clone()),
         })
         .unwrap();
     let raw_json = fs::read_to_string(&save_path).unwrap();

@@ -30,6 +30,7 @@ use cadence_core::rack::{
     VcoModule, VoiceSettings, Waveform,
 };
 use cadence_core::sampler::{load_sample_file, SampleLibrary};
+use cadence_core::store::Destination;
 use cadence_engine::audio::{render_schedule_f32, render_schedule_pcm};
 use cadence_formats::presets::{discover_from_roots, load_preset, save_preset};
 use cadence_formats::project::{parse_document_json, write_document_json};
@@ -1042,7 +1043,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         patch: rack,
     };
     assert_eq!(RACK_PRESET_VERSION, 1);
-    save_preset(&preset_path, &preset).unwrap();
+    save_preset(&Destination::unused(&preset_path), &preset).unwrap();
     let loaded_preset = load_preset(&preset_path).unwrap();
     assert_eq!(loaded_preset, preset);
 }

@@ -3,6 +3,7 @@
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
 use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::store::Destination;
 
 use cadence_app::{
     authoring::DraftField,
@@ -148,7 +149,7 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
         smp.path = Some("factory-samples/deleted/ghost.wav".into());
     }
     cadence_formats::presets::save_preset(
-        &missing_preset,
+        &Destination::unused(&missing_preset),
         &RackPreset::new("GhostPad", Some("Pad".into()), ghost_rack),
     )
     .unwrap();
@@ -255,17 +256,17 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
 
     app.apply(Action::SavePreset {
         rack: synth_id,
-        path: synth_path.clone(),
+        to: Destination::unused(synth_path.clone()),
     })
     .unwrap();
     app.apply(Action::SavePreset {
         rack: sampler_id,
-        path: sampler_path.clone(),
+        to: Destination::unused(sampler_path.clone()),
     })
     .unwrap();
     app.apply(Action::SavePreset {
         rack: kit_id,
-        path: kit_path.clone(),
+        to: Destination::unused(kit_path.clone()),
     })
     .unwrap();
 
@@ -1360,7 +1361,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
         )
         .unwrap();
     cadence_formats::presets::save_preset(
-        &preset_file,
+        &Destination::unused(&preset_file),
         &RackPreset::new("TestLead", Some("Synth".into()), acid_patch),
     )
     .unwrap();

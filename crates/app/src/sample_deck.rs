@@ -1394,8 +1394,9 @@ impl App {
         let meta: SampleMetadata = smp.to_riff_metadata(sample.frames, base_meta);
         let updated =
             update_wav_riff_metadata_bytes(&existing, sample.sample_rate, sample.frames, &meta)?;
+        let own = Approved::sample_in_use(&sample);
         self.io()
-            .write_atomic(&resolved, MAX_SAMPLE_FILE_BYTES, &updated)
+            .write_atomic(&own, MAX_SAMPLE_FILE_BYTES, &updated)
             .with_context(|| format!("Failed writing WAV metadata to '{}'", resolved.display()))?;
 
         // Invalidate cached decode and refresh sample bank so `sample.metadata` reflects the written chunks.
@@ -1605,8 +1606,9 @@ impl App {
             .unwrap_or(&sample.name);
         let (rel_path, abs_path) =
             self.unique_sample_paths("samples", &format!("{source_stem}-{suffix}"), suffix)?;
+        let new = Approved::unused(&abs_path);
         self.io()
-            .write_atomic(&abs_path, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
+            .write_atomic(&new, MAX_SAMPLE_FILE_BYTES, &wav_bytes)
             .with_context(|| format!("Writing processed WAV '{}'", abs_path.display()))?;
 
         let owners = self.owners();

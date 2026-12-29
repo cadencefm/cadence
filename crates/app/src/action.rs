@@ -53,12 +53,13 @@ pub enum Action {
         path: PathBuf,
     },
     ReloadGrooveBank,
+    /// Bundle the song into a folder. A bundle already there is replaced only if `to` says so.
     SaveBundle {
-        dir: PathBuf,
+        to: Destination,
     },
     SavePreset {
         rack: Id,
-        path: PathBuf,
+        to: Destination,
     },
     Inspect {
         node: Option<Id>,
@@ -660,8 +661,9 @@ pub enum Action {
     },
     Undo,
     Redo,
+    /// Save the song and go on working in that file. Its own file needs no leave to be replaced.
     Save {
-        path: PathBuf,
+        to: Destination,
     },
     Load {
         path: PathBuf,
@@ -674,7 +676,7 @@ pub enum Action {
         title: Option<String>,
     },
     Export {
-        path: PathBuf,
+        to: Destination,
         bars: Option<u32>,
     },
     /// Add or update a launchable node slot on `lane`.
@@ -721,8 +723,9 @@ pub enum Action {
     /// Discard the active or loaded take and clear Take deck marks.
     DiscardTake,
     /// Save the active (or most recently sealed) take to a file.
+    /// Without a destination, it takes a free name in the project's `takes/` folder.
     SaveTake {
-        path: Option<PathBuf>,
+        to: Option<Destination>,
     },
     /// Load a saved `.take.jsonl` performance file into the Take deck via `HostIo`.
     LoadTake {
