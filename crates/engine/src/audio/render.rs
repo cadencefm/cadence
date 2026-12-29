@@ -395,32 +395,7 @@ fn ensure_riff_wav_stereo_size(frames: u64, bits_per_sample: u16) -> Result<()> 
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent_dir(_dir: &Path) {}
-
-/// Put a finished WAV in place. A name that must be unused is checked again here, since a long
-/// recording or render leaves time for another file to take it.
-fn publish(file: tempfile::NamedTempFile, path: &Path, replace: bool) -> Result<()> {
-    if replace {
-        file.persist(path)
-    } else {
-        file.persist_noclobber(path)
-    }
-    // Release the temporary file immediately, even if the host keeps the error.
-    .map_err(|err| err.error)
-    .with_context(|| format!("Saving WAV {}", path.display()))?;
-    Ok(())
-}
-
-/// Stream, finalize and sync a sibling file before publishing it under the
-/// destination policy. Dropping the temporary file cleans up every error path.
+/// Stream a WAV to `destination`, where it appears once it is finished.
 fn write_stereo_wav_atomic<T>(
     destination: &Destination,
     sample_rate: u32,
@@ -439,49 +414,19 @@ fn write_stereo_wav_atomic<T>(
         "WAV bit depth must be 16 or 24 bits"
     );
     ensure_riff_wav_stereo_size(expected_frames, bits_per_sample)?;
-    let linked;
-    let dest = if destination.replaces() {
-        linked = cadence_core::store::follow_link(destination.path())?;
-        &linked
-    } else {
-        destination.path()
-    };
-    dest.file_name()
-        .context("WAV destination needs a filename")?;
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("Creating WAV directory {}", parent.display()))?;
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Match regular output files, subject to the caller's umask.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut temp = builder
-        .prefix(".cadence-")
-        .suffix(".wav.tmp")
-        .tempfile_in(parent)
-        .with_context(|| format!("Creating temporary WAV for {}", dest.display()))?;
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate,
         bits_per_sample,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(temp.as_file_mut()), spec)
-        .with_context(|| format!("Creating WAV {}", dest.display()))?;
-    let value = write_samples(&mut writer)?;
-    writer.finalize().context("Finishing WAV file")?;
-    temp.as_file()
-        .sync_all()
-        .with_context(|| format!("Syncing WAV {}", dest.display()))?;
-    publish(temp, dest, destination.replaces())?;
-    sync_parent_dir(parent);
-    Ok(value)
+    destination.write_with(|file| {
+        let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), spec)
+            .context("Starting WAV file")?;
+        let value = write_samples(&mut writer)?;
+        writer.finalize().context("Finishing WAV file")?;
+        Ok(value)
+    })
 }
 
 fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
@@ -881,7 +826,7 @@ fn render_stems_inner(
 
     let files = StemFiles::new(project, flags, folder.path());
     if !folder.replaces() {
-        // Refuse before any of them is written, so a folder never holds half of two exports.
+        // Refuse before rendering any of them, rather than partway through.
         for path in files.paths() {
             ensure!(!path.exists(), "{} already exists", path.display());
         }
@@ -1111,10 +1056,7 @@ mod tests {
             finalize_recording_wav(&frames, 8_000, 4, &dest).unwrap_err(),
             render_bounce_wav(&fx.score, fx.samples.clone(), 0, 1, &dest, 8_000).unwrap_err(),
         ] {
-            assert_eq!(
-                err.downcast_ref::<std::io::Error>().unwrap().kind(),
-                std::io::ErrorKind::AlreadyExists
-            );
+            assert!(err.to_string().contains("already exists"), "{err:#}");
             assert_eq!(std::fs::read(&dest).unwrap(), recorded);
             assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         }
@@ -1151,10 +1093,7 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::AlreadyExists
-        );
+        assert!(err.to_string().contains("already exists"), "{err:#}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"another recording");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
