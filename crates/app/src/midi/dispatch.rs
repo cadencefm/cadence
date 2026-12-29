@@ -26,7 +26,9 @@ impl App {
         pickup_display_label: &str,
     ) -> ContinuousMidiStep {
         match mapping.mode {
-            MidiValueMode::RelativeSigned | MidiValueMode::RelativeOffset64 => {
+            MidiValueMode::RelativeSigned
+            | MidiValueMode::RelativeOffset64
+            | MidiValueMode::RelativeSkip63 => {
                 let Some(delta) = mapping.mode.decode_relative_delta(raw_u8) else {
                     return ContinuousMidiStep::Ignore;
                 };

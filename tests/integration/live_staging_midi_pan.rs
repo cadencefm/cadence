@@ -15,6 +15,7 @@ use cadence_core::params::{InstrumentParam, ModuleParam, ParamRef, ValueMode};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_engine::midi::encode_feedback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1365,4 +1366,38 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         (after_master - before_master).abs() > 0.1 && after_master > 0.05 && after_master < before_master,
         "standard_cc Master Gain CC=64 must lower Master out gain cleanly (before={before_master}, after={after_master})"
     );
+}
+
+/// The device is unknown: a synth would play what it is sent, and a loopback port would return
+/// it to Cadence as playing.
+#[test]
+fn playing_a_controller_without_a_profile_of_its_own_sends_it_nothing() {
+    for profile in ["generic", "standard_cc"] {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+        let mut sent = app
+            .apply(Action::SetMidiProfile {
+                profile: profile.into(),
+            })
+            .unwrap()
+            .midi_feedback;
+        let pad = MidiMessage::NoteOn {
+            channel: 9,
+            note: 36,
+            velocity: 100,
+        };
+        let knob = MidiMessage::Control {
+            channel: 0,
+            controller: 74,
+            value: 64,
+        };
+        for message in [pad, knob, MidiMessage::Mmc { command: 0x02 }] {
+            sent.extend(app.handle_midi(message).unwrap().midi_feedback);
+        }
+        let protocol = app.active_midi_feedback_protocol();
+        let packets: Vec<_> = sent
+            .iter()
+            .flat_map(|event| encode_feedback(protocol, event))
+            .collect();
+        assert!(packets.is_empty(), "{profile}: {packets:?}");
+    }
 }

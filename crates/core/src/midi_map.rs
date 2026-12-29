@@ -93,6 +93,9 @@ crate::define_choice_enum! {
         RelativeSigned => ("relative_signed", "Rel±", ["rel", "relative"]),
         /// Endless encoder binary-offset relative (`64` = 0, `65..=127` = `+delta`, `1..=63` = `-delta`).
         RelativeOffset64 => ("relative_offset64", "Rel64", ["rel64"]),
+        /// Endless encoder binary-offset relative that never sends `63`, as on the MiniLab 3's
+        /// main encoder (`64` = 0, `65..=127` = `+1` and up, `62` and below = `-1` and down).
+        RelativeSkip63 => ("relative_skip63", "Rel62", ["rel62"]),
         /// Fires once on press (`value > 0`).
         Trigger => ("trigger", "Trig", ["trig"]),
         /// Toggles state on press (`value > 0`).
@@ -115,6 +118,11 @@ impl MidiValueMode {
                 let d = i16::from(raw) - 64;
                 (d != 0).then_some(d)
             }
+            Self::RelativeSkip63 => match raw {
+                1..=63 => Some((i16::from(raw) - 63).min(-1)),
+                65..=127 => Some(i16::from(raw) - 64),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -347,7 +355,8 @@ pub enum FeedbackProtocol {
     /// Do not transmit MIDI feedback messages.
     #[default]
     None,
-    /// Generic MIDI CC echo + NoteOn velocity (`0/64/127`) pad LED feedback.
+    /// CC echo + NoteOn velocity (`0/64/127`) pad LED feedback, for a custom profile whose
+    /// controller is known to light its pads from notes.
     StandardCcNote,
     /// Arturia MiniLab 3 class-compliant DAW-mode SysEx (OLED 2-line display + RGB pad/transport LEDs).
     ArturiaDaw,
@@ -431,19 +440,23 @@ impl MidiProfile {
     }
 
     /// Minimal generic profile: clean canvas for MIDI Learn + universal MMC transport.
+    ///
+    /// The device behind it is unknown. A synth would play pad feedback as drums, and a loopback
+    /// port would return it as playing, so nothing is sent.
     pub fn generic() -> Self {
         Self {
             id: "generic".into(),
             name: "Generic MIDI".into(),
-            feedback: FeedbackProtocol::StandardCcNote,
+            feedback: FeedbackProtocol::None,
             pad_channel: Some(9), // Channel 10 (0-indexed 9) standard GM drum/pad channel
             pad_notes: default_pad_notes(),
             mappings: Vec::new(),
         }
     }
 
-    /// Standard class-compliant CC profile (Knobs CC 74/71/72/93/73/75/79/78, Faders CC 22..25,
-    /// Transport CC 105..109) matching default user programs on MiniLab 3 and common MIDI keyboards.
+    /// Plain CC profile for the knobs and faders of a MiniLab 3 in its Arturia or User programs,
+    /// from Arturia's published chart, plus transport on CC 105..109. Other controllers can be set
+    /// to send the same numbers. As with [`Self::generic`], the device is unknown and is sent nothing.
     pub fn standard_cc() -> Self {
         let mut id = 1u64;
         let mut next = || {
@@ -452,7 +465,7 @@ impl MidiProfile {
             v
         };
         let mut mappings = Vec::new();
-        for (slot, cc) in [74, 71, 72, 93, 73, 75, 79, 78].into_iter().enumerate() {
+        for (slot, cc) in [74, 71, 76, 77, 93, 18, 19, 16].into_iter().enumerate() {
             mappings.push(MidiMapping::new(
                 next(),
                 MidiSource::Cc { channel: None, cc },
@@ -460,7 +473,7 @@ impl MidiProfile {
                 MidiTarget::FocusedMacro { slot },
             ));
         }
-        for (lane_index, cc) in [22, 23, 24].into_iter().enumerate() {
+        for (lane_index, cc) in [82, 83, 85].into_iter().enumerate() {
             mappings.push(MidiMapping::new(
                 next(),
                 MidiSource::Cc { channel: None, cc },
@@ -472,7 +485,7 @@ impl MidiProfile {
             next(),
             MidiSource::Cc {
                 channel: None,
-                cc: 25,
+                cc: 17,
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
@@ -499,7 +512,7 @@ impl MidiProfile {
         Self {
             id: "standard_cc".into(),
             name: "Standard CC".into(),
-            feedback: FeedbackProtocol::StandardCcNote,
+            feedback: FeedbackProtocol::None,
             pad_channel: Some(9),
             pad_notes: default_pad_notes(),
             mappings,
@@ -556,14 +569,14 @@ impl MidiProfile {
                 },
             },
         ));
-        // Main encoder turn (CC 28, Offset64 relative) & click (CC 118, trigger).
+        // Main encoder turn (CC 28, relative) & click (CC 118, trigger).
         mappings.push(MidiMapping::new(
             next(),
             MidiSource::Cc {
                 channel: Some(0),
                 cc: 28,
             },
-            MidiValueMode::RelativeOffset64,
+            MidiValueMode::RelativeSkip63,
             MidiTarget::Transport {
                 action: MidiTransportAction::NavigateControl,
             },

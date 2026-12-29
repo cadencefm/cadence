@@ -158,6 +158,30 @@ fn minilab3_daw_profile_macros_transport_pads_and_mmc_emit_feedback() {
 }
 
 #[test]
+fn turning_the_minilab_selector_back_returns_to_the_same_control() {
+    let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
+    app.apply(Action::SetMidiProfile {
+        profile: "minilab3_daw".into(),
+    })
+    .unwrap();
+    let rack = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack)).unwrap();
+    app.set_control_cursor(4);
+    // The bytes the hardware sends for a slow click and a fast one, each way.
+    for (right, left, steps) in [(65, 62, 1), (66, 61, 2)] {
+        for (value, expected) in [(right, 4 + steps), (left, 4)] {
+            app.handle_midi(MidiMessage::Control {
+                channel: 0,
+                controller: 28,
+                value,
+            })
+            .unwrap();
+            assert_eq!(app.control_cursor(), expected, "sent {value}");
+        }
+    }
+}
+
+#[test]
 fn a_soft_midi_attack_keeps_its_velocity_in_the_recording() {
     for playing in [false, true] {
         let mut app = App::new_in_memory(Project::demo(), "pianissimo.json".into()).unwrap();
