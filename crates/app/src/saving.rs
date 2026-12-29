@@ -53,7 +53,7 @@ pub(crate) enum Consent {
     Withheld,
 }
 
-/// A destination that may be written, which every write through [`HostIo`] takes. Anyone can name a
+/// A destination that may be written, which every save through [`HostIo`] takes. Anyone can name a
 /// file that isn't there yet. Only this module makes one that replaces a file, so a new kind of
 /// save becomes a `Save` and goes through `App::save`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,11 +63,6 @@ impl Approved {
     /// A name nothing has. If a file turns up there first, the write fails and leaves it alone.
     pub fn unused(path: impl Into<PathBuf>) -> Self {
         Self(Destination::unused(path))
-    }
-
-    /// The settings file, which Cadence keeps and updates.
-    pub fn settings_of(io: &dyn HostIo) -> Self {
-        Self(Destination::replacing(io.config_path()))
     }
 
     /// The song inside a bundle whose folder this is.
@@ -149,20 +144,41 @@ impl Save {
         moved
     }
 
-    fn is_stems(&self) -> bool {
-        let Self::Export { source, .. } = self else {
-            return false;
-        };
-        let mode = match source {
-            ExportSource::Arrangement { mode, .. } => *mode,
-            ExportSource::ActiveTake => ExportMode::MasterWav,
-        };
-        mode == ExportMode::MasterAndStems
+    fn shape(&self) -> Shape {
+        match self {
+            Self::Bundle(_) => Shape::Bundle,
+            Self::Export { source, .. } => match source {
+                ExportSource::Arrangement {
+                    mode: ExportMode::MasterAndStems,
+                    ..
+                } => Shape::Stems,
+                ExportSource::Arrangement {
+                    mode: ExportMode::MasterWav,
+                    ..
+                }
+                | ExportSource::ActiveTake => Shape::File,
+            },
+            Self::Project { .. } | Self::Preset { .. } | Self::MidiProfile(_) | Self::Take(_) => {
+                Shape::File
+            }
+        }
     }
 
     fn fills_a_folder(&self) -> bool {
-        matches!(self, Self::Bundle(_)) || self.is_stems()
+        match self.shape() {
+            Shape::File => false,
+            Shape::Bundle | Shape::Stems => true,
+        }
     }
+}
+
+/// What a save leaves on the disk.
+enum Shape {
+    File,
+    /// A folder with a song and its samples.
+    Bundle,
+    /// A folder with a recording of each part.
+    Stems,
 }
 
 fn shown(path: &Path) -> String {
@@ -173,18 +189,30 @@ fn shown(path: &Path) -> String {
 impl PendingSave {
     pub(crate) fn question(&self) -> Confirmation {
         let folder = |path: &Path| path.parent().map(shown).filter(|name| !name.is_empty());
-        let found = match &self.save {
-            Save::Bundle(path) => format!("{} already has a song in it.", shown(path)),
-            save if save.is_stems() => format!("{} already has stems in it.", shown(save.path())),
-            _ => match folder(&self.in_the_way) {
-                Some(folder) => format!("{} is already in {folder}.", shown(&self.in_the_way)),
-                None => format!("{} is already there.", shown(&self.in_the_way)),
-            },
+        let place = shown(self.save.path());
+        let (found, rest) = match self.save.shape() {
+            Shape::Bundle => (format!("{place} already has a song in it."), ""),
+            Shape::Stems => (
+                format!("{place} already has stems in it."),
+                " Stems with other names stay.",
+            ),
+            Shape::File => {
+                let file = shown(&self.in_the_way);
+                let found = match folder(&self.in_the_way) {
+                    Some(folder) => format!("{file} is already in {folder}."),
+                    None => format!("{file} is already there."),
+                };
+                (found, "")
+            }
         };
-        let beside = shown(self.beside.path());
-        let rest = match self.save.is_stems() {
-            true => " Stems with other names stay.",
-            false => "",
+        let file = shown(self.beside.path());
+        let beside = match (&self.save, &self.beside) {
+            (Save::Preset { preset, .. }, Save::Preset { preset: other, .. })
+                if preset.name != other.name =>
+            {
+                format!("\u{201c}{}\u{201d} in {file}", other.name)
+            }
+            _ => file,
         };
         Confirmation::keep_both_or_replace(format!(
             "{found}\nKeep both saves this one as {beside}. Replacing can't be undone.{rest}"
@@ -275,10 +303,14 @@ impl App {
     /// Say what is wrong before asking anything or rendering a sound.
     fn check_can_save(&self, save: &Save) -> Result<()> {
         let path = save.path();
-        let (taken, kind) = match save.fills_a_folder() {
-            true => (self.io().is_file(path), "a file"),
-            false => (self.io().is_dir(path), "a folder"),
+        let (taken, kind, needed) = match save.fills_a_folder() {
+            true => (self.io().is_file(path), "a file", "folder"),
+            false => (self.io().is_dir(path), "a folder", "file"),
         };
+        ensure!(
+            !path.as_os_str().is_empty(),
+            "Type a name for the {needed} first."
+        );
         ensure!(!taken, "{} is {kind}. Choose another name.", path.display());
         match save {
             Save::MidiProfile(path) => self.check_midi_profile_readable(path),
@@ -320,13 +352,13 @@ impl App {
 
     fn occupant(&self, save: &Save) -> Occupant {
         let path = save.path();
-        let files = match save {
-            Save::Bundle(_) => vec![BundleFolder::at(path).project],
-            _ if save.is_stems() => {
+        let files = match save.shape() {
+            Shape::File => vec![path.to_owned()],
+            Shape::Bundle => vec![BundleFolder::at(path).project],
+            Shape::Stems => {
                 let stems = StemFiles::new(self.doc().project(), self.doc().flags(), path);
                 stems.paths().map(Path::to_owned).collect()
             }
-            _ => vec![path.to_owned()],
         };
         let own = match save {
             Save::Project { .. } => {
@@ -358,11 +390,11 @@ impl App {
             .with_context(|| format!("No free name beside {}", save.path().display()))
     }
 
-    /// Sounds are listed by name, so two that are kept need two names.
+    /// Sounds are listed by name, so one kept beside another with its name needs its own.
     fn renamed(&self, mut save: Save) -> Save {
         if let Save::Preset { preset, .. } = &mut save {
             let listed = self.presets().entries().iter();
-            let taken = listed.map(|item| item.name.as_str()).chain([&*preset.name]);
+            let taken = listed.map(|item| item.name.as_str());
             preset.name = unique_name(&preset.name, taken, Some(MAX_PRESET_NAME));
         }
         save
@@ -438,6 +470,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::file_hub::{FileDialogRequest, FileHubTab};
+    use cadence_core::midi_map::MidiProfile;
 
     const THEIRS: &[u8] = b"somebody else's work";
 
@@ -527,11 +560,16 @@ mod tests {
                 true => to.join("00-Master.wav"),
                 false => to.clone(),
             };
-            io.insert_file(&taken, THEIRS.to_vec());
             app.press_keys(["End"]).unwrap();
+            // Rendering takes a while, and a file that turns up meanwhile stays.
+            let free = render(&mut app, "Enter").export.unwrap().destination;
+            assert_eq!((free.path(), free.replaces()), (to.as_path(), false));
+
+            io.insert_file(&taken, THEIRS.to_vec());
             assert!(render(&mut app, "Enter").export.is_none());
             let beside = render(&mut app, "Enter").export.unwrap().destination;
-            assert!(!io.exists(beside.path()) && !beside.replaces());
+            assert!(!io.exists(beside.path()));
+            assert!(!beside.replaces());
 
             assert!(render(&mut app, "Enter").export.is_none());
             let over = render(&mut app, "y").export.unwrap().destination;
@@ -589,14 +627,41 @@ mod tests {
 
     #[test]
     fn an_answer_about_one_take_never_saves_the_next() {
+        let path = PathBuf::from("/set/mine");
+        let mix = Save::Export {
+            path: path.clone(),
+            source: ExportSource::ActiveTake,
+            sample_rate: 48_000,
+        };
+        for save in [Save::Take(path.clone()), mix] {
+            let (io, mut app) = studio();
+            io.insert_file(&path, THEIRS.to_vec());
+            app.save(save, Consent::Ask).unwrap();
+            assert!(app.in_confirm_mode());
+            record_take(&mut app);
+            assert!(app.press_keys(["y"]).is_err());
+            assert_eq!(io.read_file(&path).unwrap(), THEIRS);
+        }
+    }
+
+    #[test]
+    fn an_answer_about_one_controller_never_saves_another() {
         let (io, mut app) = studio();
-        let file = "/set/e.take.jsonl";
-        io.insert_file(file, THEIRS.to_vec());
-        save_from_hub(&mut app, 5, file);
+        let named = |id: &str| MidiProfile {
+            id: id.into(),
+            ..MidiProfile::default()
+        };
+        let file = "/set/keys.midi.json";
+        io.insert_midi_profile(file, named("theirs"));
+        io.insert_midi_profile("controllers/studio.midi.json", named("studio"));
+        save_from_hub(&mut app, 4, file);
         assert!(app.in_confirm_mode());
-        record_take(&mut app);
+        app.apply(Action::SetMidiProfile {
+            profile: "studio".into(),
+        })
+        .unwrap();
         assert!(app.press_keys(["y"]).is_err());
-        assert_eq!(io.read_file(file).unwrap(), THEIRS);
+        assert_eq!(io.saved_midi_profile(file).unwrap().id, "theirs");
     }
 
     #[test]
@@ -615,27 +680,44 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_is_saved_as_it_was_when_asked_and_two_kept_have_two_names() {
-        for (answer, file, name) in [
-            ("y", "/set/c.preset.json", "Bass"),
-            ("Enter", "/set/c-2.preset.json", "Bass 2"),
-        ] {
+    fn a_sound_is_saved_as_it_was_when_asked() {
+        let (io, mut app) = studio();
+        let rack = app.active_voice_rack_id().unwrap();
+        let sound = app.voice_patch(rack).unwrap().clone();
+        io.insert_file("/set/c.preset.json", THEIRS.to_vec());
+        save_from_hub(&mut app, 3, "/set/c.preset.json");
+        let other = RackPreset::new("Bell", None, RackPatch::default_kit());
+        app.apply_loaded_rack_preset(rack, other).unwrap();
+        app.press_keys(["y"]).unwrap();
+        let saved = io.load_preset(Path::new("/set/c.preset.json")).unwrap();
+        assert_eq!(saved.patch, sound);
+    }
+
+    #[test]
+    fn a_sound_kept_beside_another_is_renamed_only_if_the_browser_has_its_name() {
+        for (folder, name) in [("/studio/presets", "Bass 2"), ("/set", "Bass")] {
             let (io, mut app) = studio();
             let rack = app.active_voice_rack_id().unwrap();
-            let rename = |name: &str| Action::RenameRack {
+            let rename = Action::RenameRack {
                 rack,
-                name: name.into(),
+                name: "Bass".into(),
             };
-            app.apply(rename("Bass")).unwrap();
-            let sound = app.voice_patch(rack).unwrap().clone();
-            io.insert_file("/set/c.preset.json", THEIRS.to_vec());
-            save_from_hub(&mut app, 3, "/set/c.preset.json");
+            app.apply(rename).unwrap();
+            let first = format!("{folder}/c.preset.json");
+            save_from_hub(&mut app, 3, &first);
+            assert!(!app.in_confirm_mode());
 
-            let other = RackPreset::new("Bell", None, RackPatch::default_kit());
-            app.apply_loaded_rack_preset(rack, other).unwrap();
-            app.press_keys([answer]).unwrap();
-            let saved = io.load_preset(Path::new(file)).unwrap();
-            assert_eq!((&*saved.name, saved.patch), (name, sound));
+            save_from_hub(&mut app, 3, &first);
+            let Some(ActiveOverlay::Confirm(ConfirmAction::ReplaceFile(pending))) =
+                app.overlays().top()
+            else {
+                panic!("no question about {first}");
+            };
+            let told = pending.question().message.contains("Bass 2");
+            assert_eq!(told, name == "Bass 2");
+            app.press_keys(["Enter"]).unwrap();
+            let beside = format!("{folder}/c-2.preset.json");
+            assert_eq!(io.load_preset(Path::new(&beside)).unwrap().name, name);
         }
     }
 
@@ -670,7 +752,9 @@ mod tests {
             then: AfterSave::Stay,
         };
         let folder = Save::Bundle("/set/e.take.jsonl".into());
+        let unnamed = Save::Bundle(PathBuf::new());
         for (save, problem) in [
+            (unnamed, "Type a name for the folder"),
             (take, "No take has been recorded"),
             (song, "is a folder"),
             (folder, "is a file"),

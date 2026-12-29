@@ -167,8 +167,8 @@ impl HostIo for TestOsHostIo {
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
         store::next_session_take_path(takes_dir)
     }
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        cadence_formats::take::open_disk_journal_sink(path.to_path_buf())
+    fn open_take_sink(&self, to: &cadence_app::Approved) -> Result<Box<dyn TakeJournalSink>> {
+        cadence_formats::take::open_disk_journal_sink(to.path().to_path_buf())
     }
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
         if recover {

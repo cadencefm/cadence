@@ -779,6 +779,27 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     app.press_keys(["Esc"]).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn the_controller_file_in_use_is_updated_by_whatever_name_it_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, elsewhere) = (dir.path().join("keys.midi.json"), dir.path().join("gear"));
+    std::os::unix::fs::symlink(dir.path(), &elsewhere).unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("song.json"));
+    for path in [&file, &elsewhere.join("keys.midi.json")] {
+        app.open_file_hub(FileHubTab::Save);
+        app.press_keys(["Down", "Down", "Down", "Down", "e", "Ctrl+u"])
+            .unwrap();
+        for c in path.to_str().unwrap().chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.press_keys(["Enter", "Enter"]).unwrap();
+        assert!(!app.in_confirm_mode());
+        assert!(app.status().contains(file.to_str().unwrap()));
+    }
+}
+
 #[test]
 fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
     struct MockExternalFormatHostIo(MemoryHostIo);
@@ -926,9 +947,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         }
         fn open_take_sink(
             &self,
-            path: &Path,
+            to: &cadence_app::Approved,
         ) -> anyhow::Result<Box<dyn cadence_core::take::TakeJournalSink>> {
-            self.0.open_take_sink(path)
+            self.0.open_take_sink(to)
         }
         fn load_take(
             &self,
