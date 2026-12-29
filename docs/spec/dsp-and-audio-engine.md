@@ -31,7 +31,7 @@ All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, 
 | `chorus` | `Chorus`, `QuadratureLfo` | Quadrature LFO phase evaluation (`0°..90°` spread) |
 | `delay` | `Delay`, `DelayLine` (integer/linear/cubic Hermite, O(1) validity reset) | Raised-cosine delay-time crossfade, `PingPong`/`Stereo` blend |
 | `reverb` | `Reverb` (8×8 Hadamard FDN + 4 Schroeder allpass diffusers) | Analytical broadband & HF `-60 dB` RT60 envelopes |
-| `resample` | `resample_stereo` | Off-RT Catmull-Rom stereo sample-rate conversion |
+| `resample` | `resample_stereo` | Off-RT windowed-sinc stereo sample-rate conversion |
 | `slice` | `LivePeakRecorder` | Transient/grid slicing, zero-crossing snap, trim/fade/normalize/reverse buffers, multi-resolution peak + RMS waveform binning |
 
 ---
