@@ -899,6 +899,23 @@ mod tests {
     }
 
     #[test]
+    fn temporary_files_an_interrupted_program_left_are_neither_used_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = ATOMIC_COUNTER.load(Ordering::Relaxed);
+        let left = |n| format!(".cadence.{}.{n}.tmp", std::process::id());
+        let left: Vec<_> = (next..next + 200)
+            .map(|n| dir.path().join(left(n)))
+            .collect();
+        for path in &left {
+            fs::write(path, b"half a mix").unwrap();
+        }
+        let path = dir.path().join("mix.wav");
+        write_atomic_bytes(&path, 8, b"mix").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"mix");
+        assert!(left.iter().all(|p| fs::read(p).unwrap() == b"half a mix"));
+    }
+
+    #[test]
     fn a_numbered_name_keeps_what_kind_of_file_it_is() {
         for (name, second) in [
             ("songs/mix.wav", "songs/mix-2.wav"),
