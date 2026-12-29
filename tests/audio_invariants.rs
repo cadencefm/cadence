@@ -211,6 +211,15 @@ const EXAMPLES: &[Example] = &[
     Example::score("drum-machines", TailExpectation::Looping, 384),
 ];
 
+fn file_names(dir: &Path, extension: &str) -> Vec<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten();
+    files
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == extension))
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect()
+}
+
 #[test]
 fn no_example_project_or_take_contains_absolute_sample_paths() {
     fn check_paths(path: &Path, cap: u64) {
@@ -240,6 +249,8 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
         check_paths(&project, MAX_PROJECT_BYTES);
         load_project(&project).unwrap_or_else(|e| panic!("validate {}: {e:#}", project.display()));
         let takes = dir.join("takes");
+        let checked: Vec<_> = example.performance.iter().map(|(take, _)| *take).collect();
+        assert_eq!(checked, file_names(&takes, "jsonl"), "{}", example.slug);
         if takes.is_dir() {
             for entry in std::fs::read_dir(takes).unwrap() {
                 let path = entry.unwrap().path();
