@@ -21,6 +21,10 @@ tempfile.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 coremidi = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+core-foundation.workspace = true
+
 [dev-dependencies]
+cadence-core = { workspace = true, features = ["test-support"] }
 cadence-app.workspace = true
 cadence-formats.workspace = true

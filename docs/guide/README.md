@@ -58,7 +58,8 @@ From a source checkout, open a project under `examples/` using File Hub or the `
 | Project | Listen for |
 |---|---|
 | **[Meridian](../spec/arrangement-space-figure.html)** · `meridian/project.json` | One chord feeds a pad and an arp. [Keep three bars of the performance](07-performing-and-takes.md#keep-the-live-lead-in-meridian) to compare them with the written lead. |
-| **Afterglow** · `demo/project.json` | The masked lead in Hook Tease, the full hook in the first Drop, the arp derived from chords and separate drum lanes feeding one kit. |
+| **Material Sketch** · `material-sketch/project.json` | One five-note tune heard two ways, over kick and bass. It opens when you launch Cadence without a project. |
+| **Afterglow** · `afterglow/project.json` | The masked lead in Hook Tease, the full hook in the first Drop, the arp derived from chords and separate drum lanes feeding one kit. |
 | **Shared Ground** · `shared-ground/project.json` | Reused verses and choruses with pickups and different local edits. |
 | **Iron Circuit** · `iron-circuit/project.json` | Drum zones, acid filtering, nested buses and rhythmic effects. |
 | **Glass Cathedral** · `glass-cathedral/project.json` | Unequal periods, Euclidean rhythms and seeded curves. |

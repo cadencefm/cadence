@@ -13,6 +13,7 @@ const LOG_CAPACITY: usize = 12;
 
 #[derive(Default)]
 struct Feedback {
+    greeted: bool,
     pads: [Option<(u8, u8, u8)>; 8],
     transport: [Option<bool>; 5],
 }
@@ -42,6 +43,7 @@ pub struct MidiState {
     in_ports: Vec<String>,
     out_ports: Vec<String>,
     custom_profile: Option<MidiProfile>,
+    custom_profile_error: Option<String>,
     learn: Option<MidiTarget>,
     record: bool,
     last_rec_step: Option<MidiRecordingStep>,
@@ -66,6 +68,7 @@ impl Default for MidiState {
             in_ports: Vec::new(),
             out_ports: Vec::new(),
             custom_profile: None,
+            custom_profile_error: None,
             learn: None,
             record: false,
             last_rec_step: None,
@@ -106,6 +109,11 @@ impl MidiState {
     }
     pub fn custom_profile(&self) -> Option<&MidiProfile> {
         self.custom_profile.as_ref()
+    }
+
+    /// What went wrong the last time the custom profile's file was read.
+    pub fn custom_profile_error(&self) -> Option<&str> {
+        self.custom_profile_error.as_deref()
     }
     pub fn learn_target(&self) -> Option<MidiTarget> {
         self.learn
@@ -214,6 +222,25 @@ impl CaptureSession {
 
     pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
         self.midi.custom_profile = profile;
+        self.midi.custom_profile_error = None;
+        self.midi_profile_changed();
+    }
+
+    /// Take what the custom profile's file holds now. Until it can be read again, what it last
+    /// held stays in use.
+    pub(crate) fn reread_custom_midi_profile(&mut self, read: Result<MidiProfile, String>) {
+        self.midi.custom_profile_error = match read {
+            Ok(profile) => {
+                self.midi.custom_profile = Some(profile);
+                None
+            }
+            Err(err) => Some(err),
+        };
+    }
+
+    /// Forget what the knobs have picked up and what the lights show, now that another profile
+    /// decides both.
+    pub(crate) fn midi_profile_changed(&mut self) {
         self.reset_midi_pickup();
         self.reset_midi_feedback();
     }
@@ -347,6 +374,11 @@ impl CaptureSession {
         }
         taps.push_back(now);
         taps.make_contiguous()
+    }
+
+    /// Whether the controller has yet to be told that Cadence is there, which this call does.
+    pub(crate) fn greet_midi_controller(&mut self) -> bool {
+        !std::mem::replace(&mut self.midi.feedback.greeted, true)
     }
 
     pub(crate) fn midi_pad_changed(&mut self, index: usize, rgb: (u8, u8, u8)) -> bool {

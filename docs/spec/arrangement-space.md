@@ -519,7 +519,7 @@ Named: Harmony, Motif
 
 ### 12.3 A Song with Form
 
-[Afterglow](https://github.com/cadencefm/cadence/tree/main/examples/demo) places six sections across eight visits in 64 bars. Follow the [shared chord](#material-rack-and-sound-rack) through the two Builds and Drops. The Chords and Arp lanes both carry song placements. Chords plays Lush Pad through Supersaw. Arp plays Arp Shimmer through Glass Arp with a lane transposition of +12 semitones.
+[Afterglow](https://github.com/cadencefm/cadence/tree/main/examples/afterglow) places six sections across eight visits in 64 bars. Follow the [shared chord](#material-rack-and-sound-rack) through the two Builds and Drops. The Chords and Arp lanes both carry song placements. Chords plays Lush Pad through Supersaw. Arp plays Arp Shimmer through Glass Arp with a lane transposition of +12 semitones.
 
 | Bars | Section | What the listener hears |
 | --- | --- | --- |

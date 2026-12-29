@@ -5,8 +5,9 @@
 //! parent directory, rename) and one bounded reader.
 use anyhow::{bail, ensure, Context, Result};
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
-    io::{BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -106,20 +107,23 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// Expand a leading `~` or `~/` using `HOME` (or `USERPROFILE`), leaving other paths unchanged.
 pub fn expand_tilde(raw: &str) -> PathBuf {
+    expand_home(raw, home_dir().as_deref())
+}
+
+/// The path that `raw` names, where a leading `~` or `~/` means `home`.
+pub fn expand_home(raw: &str, home: Option<&Path>) -> PathBuf {
     let trimmed = raw.trim();
-    if trimmed == "~" {
-        if let Some(dir) = home_dir() {
-            return dir;
-        }
-    } else if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        if let Some(dir) = home_dir() {
-            return dir.join(rest);
-        }
+    let below_home = match trimmed {
+        "~" => Some(""),
+        _ => trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\")),
+    };
+    match (home, below_home) {
+        (Some(home), Some("")) => home.to_owned(),
+        (Some(home), Some(rest)) => home.join(rest),
+        _ => PathBuf::from(trimmed),
     }
-    PathBuf::from(trimmed)
 }
 
 pub fn path_exists(path: &Path) -> bool {
@@ -187,6 +191,8 @@ pub struct BoundedFileWalker {
     scanned_items: usize,
     max_items: usize,
     pub hit_item_limit: bool,
+    /// Folders that are there but could not be opened, and why.
+    pub unreadable: Vec<(PathBuf, std::io::Error)>,
 }
 
 impl BoundedFileWalker {
@@ -196,6 +202,7 @@ impl BoundedFileWalker {
             scanned_items: 0,
             max_items,
             hit_item_limit: false,
+            unreadable: Vec::new(),
         }
     }
 
@@ -208,14 +215,22 @@ impl BoundedFileWalker {
     ) -> std::ops::ControlFlow<()> {
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
-            let Ok(real_dir) = dir.canonicalize() else {
-                continue;
+            let real_dir = match dir.canonicalize() {
+                Ok(real_dir) => real_dir,
+                Err(err) => {
+                    self.could_not_open(dir, err);
+                    continue;
+                }
             };
             if !self.visited_dirs.insert(real_dir.clone()) {
                 continue;
             }
-            let Ok(read_dir) = fs::read_dir(&dir) else {
-                continue;
+            let read_dir = match fs::read_dir(&dir) {
+                Ok(read_dir) => read_dir,
+                Err(err) => {
+                    self.could_not_open(dir, err);
+                    continue;
+                }
             };
             let remaining = self.max_items.saturating_sub(self.scanned_items);
             let mut children: Vec<PathBuf> = read_dir
@@ -231,8 +246,14 @@ impl BoundedFileWalker {
             self.scanned_items = self.scanned_items.saturating_add(children.len());
             children.sort();
             for child in children {
-                let Ok(meta) = fs::symlink_metadata(&child) else {
-                    continue;
+                let meta = match fs::symlink_metadata(&child) {
+                    Ok(meta) => meta,
+                    // The folder lists its names but lets nothing in it be opened.
+                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        self.could_not_open(dir, err);
+                        break;
+                    }
+                    Err(_) => continue,
                 };
                 if meta.file_type().is_dir() {
                     stack.push(child);
@@ -256,54 +277,124 @@ impl BoundedFileWalker {
         }
         std::ops::ControlFlow::Continue(())
     }
+
+    fn could_not_open(&mut self, dir: PathBuf, err: std::io::Error) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            self.unreadable.push((dir, err));
+        }
+    }
+}
+
+/// The file that a link at `path` points to, or `path` itself. A linked file's neighbors, such as
+/// a song's samples, are beside the file it points to.
+pub fn follow_link(path: &Path) -> Result<Cow<'_, Path>> {
+    if !path.is_symlink() {
+        return Ok(path.into());
+    }
+    let file = path.canonicalize();
+    Ok(file
+        .with_context(|| format!("Finding what {} links to", path.display()))?
+        .into())
+}
+
+/// The folder of the files that belong with `path`, such as a song's samples. For a linked file,
+/// that is where the file it points to is.
+pub fn folder_of(path: &Path) -> PathBuf {
+    let file = follow_link(path);
+    let folder = file.as_deref().unwrap_or(path).parent();
+    let named = folder.filter(|folder| !folder.as_os_str().is_empty());
+    named.unwrap_or_else(|| Path::new(".")).to_path_buf()
+}
+
+/// A finished file that waits beside `path` to take its place. Until it is published, `path` stays
+/// as it was, and dropping this instead leaves nothing behind.
+#[must_use = "publish the file to put it in place"]
+pub struct StagedFile {
+    temp: PathBuf,
+    path: PathBuf,
+}
+
+impl StagedFile {
+    /// `payload`, refused over `max_bytes`. A linked file stays linked, and what it links to is
+    /// replaced.
+    pub fn holding(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<Self> {
+        ensure!(
+            payload.len() as u64 <= max_bytes,
+            "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
+            path.display(),
+            payload.len()
+        );
+        Self::filled(&follow_link(path)?, |file| {
+            let mut buffered = BufWriter::new(file);
+            buffered.write_all(payload)?;
+            Ok(buffered.flush()?)
+        })
+    }
+
+    /// A copy of the file `from`. A link at `path` gives way to a file of its own, and what it
+    /// links to is left alone.
+    pub fn copy_of(from: &Path, path: &Path) -> Result<Self> {
+        let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
+        Self::filled(path, |file| {
+            io::copy(&mut source, file)?;
+            Ok(())
+        })
+    }
+
+    fn filled(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<Self> {
+        ensure!(path.file_name().is_some(), "Destination needs a filename");
+        let parent = Self::parent(path);
+        if !parent.exists() {
+            fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
+        }
+        // The name stands alone, since adding to a long one could make it too long for the disk.
+        let temp = parent.join(format!(
+            ".cadence.{}.{}.tmp",
+            std::process::id(),
+            ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .with_context(|| format!("Creating temporary file for {}", path.display()))?;
+        let staged = Self {
+            temp,
+            path: path.to_path_buf(),
+        };
+        let written = fill(&mut file).and_then(|()| Ok(file.sync_all()?));
+        // Windows removes only a closed file.
+        drop(file);
+        written.with_context(|| format!("Writing {}", path.display()))?;
+        Ok(staged)
+    }
+
+    fn parent(path: &Path) -> &Path {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        parent.unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Put the file in place in one step.
+    pub fn publish(self) -> Result<()> {
+        fs::rename(&self.temp, &self.path)
+            .with_context(|| format!("Writing {}", self.path.display()))?;
+        sync_directory(Self::parent(&self.path));
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        // Once published, there is nothing here to remove.
+        let _ = fs::remove_file(&self.temp);
+    }
 }
 
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing
-/// writes over `max_bytes` before touching disk.
+/// writes over `max_bytes` before touching disk. A linked file stays linked, and
+/// what it links to is written.
 pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-    ensure!(
-        payload.len() as u64 <= max_bytes,
-        "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
-        path.display(),
-        payload.len()
-    );
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !parent.exists() {
-        fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
-    }
-    let name = path
-        .file_name()
-        .context("Destination needs a filename")?
-        .to_string_lossy();
-    let temp = parent.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("Creating temporary file for {}", path.display()))?;
-    let result = (|| -> Result<()> {
-        {
-            let mut buffered = BufWriter::new(&mut file);
-            buffered.write_all(payload)?;
-            buffered.flush()?;
-        }
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)?;
-        sync_directory(parent);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result.with_context(|| format!("Writing {}", path.display()))
+    StagedFile::holding(path, max_bytes, payload)?.publish()
 }
 
 /// Write `path` atomically through a sibling temp file, refusing writes over
@@ -693,6 +784,26 @@ mod tests {
         });
         assert!(err.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{\"ok\":true}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_linked_file_updates_what_it_links_to() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("song.json"), b"old").unwrap();
+        let link = dir.path().join("song.json");
+        symlink("kept/song.json", &link).unwrap();
+        write_atomic_bytes(&link, 64, b"new").unwrap();
+        assert_eq!(fs::read(kept.join("song.json")).unwrap(), b"new");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("kept/song.json"));
+
+        // The drive or folder it points to may only be away for now.
+        fs::remove_dir_all(&kept).unwrap();
+        assert!(write_atomic_bytes(&link, 64, b"newer").is_err());
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("kept/song.json"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 pub use super::capture::{maybe_save_png, repo_root};
 use cadence_app::view::FrameView;
-use cadence_app::App;
+use cadence_app::{App, MemoryHostIo};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
@@ -17,11 +17,20 @@ use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULT_W: u32 = 1440;
 pub const DEFAULT_H: u32 = 860;
 pub const STATUS: &str = "Metal · 48 kHz";
+
+/// An app that keeps its files in memory and offers the controllers that ship with Cadence.
+pub fn app_with_controllers(project: Project, path: PathBuf) -> App {
+    let io = MemoryHostIo::default();
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(
+        &repo_root().join("controllers"),
+    ));
+    App::new_with_host_io(project, path, Arc::new(io)).unwrap()
+}
 
 static GPU_POOL: OnceLock<Mutex<Vec<HeadlessGpu>>> = OnceLock::new();
 
@@ -117,11 +126,11 @@ pub fn app_with_sample_library(
     .expect("init GPU test App")
 }
 
-/// Build a self-contained multi-section, multi-rack synthetic showcase song
+/// Build a self-contained multi-section, multi-rack synthetic song
 /// (32 bars, 13 racks, 9 voice racks, Conductor section badges, Macros, and inline transforms).
-pub fn build_showcase_project() -> (Project, PathBuf) {
+pub fn build_full_song() -> (Project, PathBuf) {
     let mut project = Project::demo();
-    project.title = cadence_core::domain::SongName::parse("Afterglow Showcase").unwrap();
+    project.title = cadence_core::domain::SongName::parse("Full Song").unwrap();
     project.bars = cadence_core::domain::BarCount::new(32).unwrap();
     project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
     project.feel = Some(0.16);
@@ -322,7 +331,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     }
 
     // Add an unnamed inline transform + a named bypassed transform so Composition Graph
-    // showcases folded 1-pointer inline chains and bypassed cards out of the box.
+    // shows folded 1-pointer inline chains and bypassed cards out of the box.
     let inline_trans_id = alloc();
     project.nodes.push(Node::new(
         inline_trans_id,
@@ -341,10 +350,8 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
         });
     }
 
-    project
-        .validate()
-        .expect("synthetic showcase project validates");
-    (project, PathBuf::from("showcase.json"))
+    project.validate().expect("synthetic song validates");
+    (project, PathBuf::from("song.json"))
 }
 
 /// Build a deterministic live `AudioSnapshot` populated with master/track waveforms and meters.

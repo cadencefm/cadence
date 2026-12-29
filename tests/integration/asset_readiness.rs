@@ -13,7 +13,6 @@ use cadence_formats::project::load_project;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn sampled_project(path: &str) -> Project {
@@ -49,14 +48,141 @@ fn tone(path: &Path) {
     common::write_sine_wav(path, 1, 8_000, 800, 220.0, 0.61);
 }
 fn check(path: &Path, cwd: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_cadence"))
-        .current_dir(cwd)
+    common::cadence(cwd)
         .arg("--project")
         .arg(path)
         .arg("--sample-roots-only")
         .arg("--check")
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_musicians_own_presets_win_and_a_render_plays_the_grooves_the_editor_does() {
+    use cadence_formats::filter_grooves::{load_filter_grooves_for, save_filter_grooves_file};
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let bank = |folder: &str| {
+        let presets = root.join(folder);
+        fs::create_dir_all(&presets).unwrap();
+        let path = presets.join("filter_grooves.json");
+        let neutral = cadence_core::filter_patterns::FilterEnvPreset::neutral(1);
+        save_filter_grooves_file(&path, &[neutral]).unwrap();
+        (presets, path)
+    };
+    let ((own, own_grooves), (_, song_grooves)) = (bank("own"), bank("song/presets"));
+    let config = cadence_core::config::UserConfig {
+        preset_dirs: vec![own.display().to_string()],
+        ..Default::default()
+    };
+    let shipped = cadence_formats::resources::bundled_root().unwrap();
+    let shipped = shipped.join("presets").canonicalize().unwrap();
+    let shipped_grooves = shipped.join("filter_grooves.json");
+
+    for (song, grooves) in [
+        // Running from the source folder puts a song that was never saved beside the shipped presets.
+        (PathBuf::from("cadence-project.json"), &shipped_grooves),
+        (shipped.with_file_name("untitled.json"), &shipped_grooves),
+        (root.join("song/song.json"), &song_grooves),
+        (root.join("elsewhere.json"), &own_grooves),
+    ] {
+        let roots = cadence_formats::presets::default_preset_roots(&[], Some(&song), &config);
+        let place = |folder| roots.iter().position(|root| root == folder).unwrap();
+        assert!(place(&own) < place(&shipped), "{}", song.display());
+
+        let render = load_filter_grooves_for(&song, &roots);
+        let library = SampleLibrary::from_roots_only(&[], Some(&song));
+        let mut editor = common::app_with_os_io(Project::empty(), song.clone(), library);
+        editor.apply_config(config.clone()).unwrap();
+        for bank in [&render, editor.filter_grooves()] {
+            // The File Hub names this folder, so it is the full one.
+            assert_eq!(
+                bank.source_path(),
+                Some(grooves.as_path()),
+                "{}",
+                song.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn songs_and_controllers_are_remembered_only_beside_the_settings_the_host_was_given() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let (song, settings) = (root.join("song.json"), root.join("own/config.json"));
+    let mut app = App::with_host_io(
+        Project::empty(),
+        Default::default(),
+        song.clone(),
+        SampleLibrary::from_roots_only(&[], Some(&song)),
+        cadence::host::FormatsHostIo::os(settings.clone()),
+    )
+    .unwrap();
+    app.apply_config(Default::default()).unwrap();
+    app.apply(Action::Save { path: song.clone() }).unwrap();
+    let saved = cadence_formats::config::load_user_config_from(&settings).unwrap();
+    assert_eq!(saved.recent_projects, [song]);
+
+    app.open_file_hub_for_midi_profile_save();
+    app.press_keys(["Enter"]).unwrap();
+    let controllers = fs::read_dir(settings.with_file_name("controllers")).unwrap();
+    assert_eq!(controllers.count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let (kept, desk) = (root.join("songs/kept"), root.join("desk"));
+    fs::create_dir_all(&kept).unwrap();
+    fs::create_dir(&desk).unwrap();
+    tone(&kept.join("samples/tone.wav"));
+    let song = kept.join("project.json");
+    save(&sampled_project("samples/tone.wav"), &song);
+    let link = desk.join("project.json");
+    std::os::unix::fs::symlink("../songs/kept/project.json", &link).unwrap();
+    assert!(check(&link, &root).status.success());
+
+    let library = SampleLibrary::from_roots_only(&[], Some(&link));
+    let mut app = common::app_with_os_io(load_project(&link).unwrap(), link.clone(), library);
+    app.apply(Action::SetTempo { bpm: 97.0 }).unwrap();
+    app.apply(Action::Save { path: link.clone() }).unwrap();
+    assert!(link.is_symlink());
+    let tempo = cadence_core::domain::Bpm::new(97.0).unwrap();
+    assert_eq!(load_project(&song).unwrap().bpm, tempo);
+    for path in [&song, &link] {
+        assert!(check(path, &root).status.success(), "{}", path.display());
+    }
+
+    // The song's own presets come along too.
+    let presets = kept.join("presets");
+    fs::create_dir(&presets).unwrap();
+    let config = cadence_core::config::UserConfig::default();
+    let roots = cadence_formats::presets::default_preset_roots(&[], Some(&link), &config);
+    assert_eq!(roots[0], presets);
+
+    // A bundle holds its own song and samples, and never writes into another one's.
+    let read = |name| fs::read(kept.join(name)).unwrap();
+    let before = (read("project.json"), read("samples/tone.wav"));
+    let pack = root.join("pack");
+    fs::create_dir(&pack).unwrap();
+    std::os::unix::fs::symlink(kept.join("samples"), pack.join("samples")).unwrap();
+    for folder in [&desk, &pack] {
+        assert!(app.save_portable_bundle_to(folder).is_err());
+    }
+    fs::remove_file(pack.join("samples")).unwrap();
+    fs::create_dir(pack.join("samples")).unwrap();
+    let linked = pack.join("samples/tone.wav");
+    std::os::unix::fs::symlink(kept.join("samples/tone.wav"), &linked).unwrap();
+    // A copy that fails partway, as reading a folder does, leaves only what was there.
+    assert!(cadence_core::store::StagedFile::copy_of(&kept, &linked).is_err());
+    assert!(linked.is_symlink());
+    assert_eq!(fs::read_dir(pack.join("samples")).unwrap().count(), 1);
+    app.save_portable_bundle_to(&pack).unwrap();
+    assert!(linked.is_file() && !linked.is_symlink());
+    assert_eq!((read("project.json"), read("samples/tone.wav")), before);
 }
 
 #[test]
@@ -81,7 +207,7 @@ fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     );
     let output = folder.path().join("take.wav");
     fs::write(&output, b"keep this existing take").unwrap();
-    let rendered = Command::new(env!("CARGO_BIN_EXE_cadence"))
+    let rendered = common::cadence(folder.path())
         .arg("--project")
         .arg(&path)
         .arg("--sample-roots-only")

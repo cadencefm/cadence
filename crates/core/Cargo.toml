@@ -5,12 +5,18 @@ edition.workspace = true
 license.workspace = true
 description = "Pure musical domain model, composable DSP, evaluation, timeline, and bounded storage primitives for Cadence"
 
+[features]
+# Fixtures for other crates' tests. Enable it only under dev-dependencies.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 symphonia.workspace = true
 wavicle.workspace = true
 
 [dev-dependencies]
+# This crate's own integration tests use the same fixtures.
+cadence-core = { path = ".", features = ["test-support"] }
 hound.workspace = true
 tempfile.workspace = true
 wavicle = { workspace = true, features = ["encode"] }

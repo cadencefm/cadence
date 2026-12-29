@@ -22,16 +22,18 @@ For example, a new parameter needs a single domain descriptor and a single edit 
 
 ## Follow-ups
 
-Before changing a subsystem, check [unplanned follow-ups](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone) and filter by area, for example [GUI](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone+label%3Agui). Review the same view when planning a release.
+Before changing a subsystem, check [unplanned follow-ups](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone) and filter by area, for example [GUI](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up+no%3Amilestone+label%3Agui). Finish the ones your change touches.
 
-- **Fix in scope.** Resolve defects introduced by the change and breaches of hard invariants before merging. Record the check in the PR.
+- **Fix it by default.** Before merging, resolve defects the change introduced, breaches of hard invariants, and anything bad in the code you are changing or that pushes you into a workaround. Give each fix its own small commit and record the check in the PR.
 - **Check the evidence.** Drop unsupported suspicions after investigating them. Explain rejected review findings in the PR. A failed test counts even if a rerun passes. Record the command, environment and pass/fail counts separately from any suspected cause.
+- **Ask about the rest.** When a fix is unrelated, or bigger than the change itself, bring the maintainer one line: where it is, what it causes and which open issue it belongs to. File or edit an issue only on their yes.
 - **Find the owner.** Search open and closed issues by symptom and subsystem. Reuse an open match. For a recurrence, reopen the same issue when appropriate or link a new one to its predecessor. Add evidence only when it changes what the next person needs to know.
-- **Group by outcome.** Combine findings as checklist items when one owner can address them in one reviewable change with a shared acceptance check. Split work that can ship independently. Open a new issue only for an uncovered consequence with a concrete next check. Include a source permalink or failing run.
+- **Group by outcome.** Combine findings as checklist items when one owner can address them in one reviewable change with a shared acceptance check. Split work that can ship independently. Open a new issue only when no open issue covers the consequence and there is a concrete next check. Include a source permalink or failing run.
+- **Clear the list before each tag.** Go through every [open follow-up](https://github.com/cadencefm/cadence/issues?q=is%3Aissue+is%3Aopen+label%3Afollow-up). Merge it into the issue that owns it, give it a milestone or close it.
 
 For example, collect repeat failures of stale socket recovery on the same issue. A broken command parser needs a different test and can ship separately.
 
-Give each actionable deferral one open issue with the `follow-up` label and relevant area and kind. Link it in the PR before merge. Use `Refs` for partial work, check off verified items and use `Closes` only when the whole issue is satisfied. Assign a milestone only when the release needs that outcome.
+Give an agreed follow-up the `follow-up` label with its area and kind, and link it in the PR before merge. Use `Refs` for partial work, check off verified items and use `Closes` only when the whole issue is satisfied. Assign a milestone only when the release needs that outcome.
 
 ## Verification Gates
 
@@ -52,7 +54,7 @@ Keep [docs/verification.md](docs/verification.md) aligned with the automated tes
 ## Examples, Presets & Docs
 
 - **[Factory verification and listening](docs/verification.md#factory-content-and-repeatability).** Run `cargo run --release --example factory -- check` to verify the library and `cargo run --release --example audition -- --output tmp/listening` to render editable comparisons in a new directory. Review deliberate changes by ear and include the regenerated outputs in the same PR.
-- **Reproducible showcases & kits:** Showcase tracks are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-demo -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
+- **Reproducible examples & kits:** Example songs are generated reproducibly through Rust score builders (`examples/*/build.rs`, e.g. `cargo run --release --example build-afterglow -- --analyze`) or real controller key scripts (`*.keys.jsonl`) verified in integration tests (`tests/integration/cli.rs`). Drumkit sample packs and `v1` Rack kit presets can be baked reproducibly via `cadence --render-kit`.
 
 ### Writing documentation
 

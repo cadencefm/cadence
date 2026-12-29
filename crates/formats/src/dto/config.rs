@@ -6,7 +6,7 @@ use cadence_core::filter_patterns::FilterEnvPreset;
 use cadence_core::follow::FollowMode;
 use cadence_core::midi_map::{
     FeedbackProtocol, MidiMapping, MidiPadMode, MidiProfile, MidiSource, MidiTarget,
-    MidiTransportAction, MidiValueMode,
+    MidiTransportAction, MidiValueMode, DEFAULT_PAD_NOTES,
 };
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use serde::{Deserialize, Serialize};
@@ -21,11 +21,11 @@ fn default_true() -> bool {
 }
 
 fn default_pad_notes() -> [u8; 8] {
-    [36, 37, 38, 39, 40, 41, 42, 43]
+    DEFAULT_PAD_NOTES
 }
 
 fn default_midi_profile() -> String {
-    "generic".into()
+    MidiProfile::GENERIC_ID.into()
 }
 
 fn default_scale() -> String {
@@ -214,9 +214,12 @@ impl From<MidiTargetDto> for MidiTarget {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiMappingDto {
-    pub id: u64,
+    /// Settings number their learned mappings. A profile counts its own instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// Named after its target when left out.
     #[serde(default)]
-    pub label: String,
+    pub label: Option<String>,
     pub source: MidiSourceDto,
     #[serde(default)]
     pub mode: ChoiceDto<MidiValueMode>,
@@ -234,8 +237,8 @@ pub struct MidiMappingDto {
 impl From<&MidiMapping> for MidiMappingDto {
     fn from(m: &MidiMapping) -> Self {
         Self {
-            id: m.id,
-            label: m.label.clone(),
+            id: Some(m.id),
+            label: Some(m.label.clone()),
             source: m.source.into(),
             mode: m.mode.into(),
             target: m.target.into(),
@@ -249,12 +252,13 @@ impl From<&MidiMapping> for MidiMappingDto {
 
 impl From<MidiMappingDto> for MidiMapping {
     fn from(dto: MidiMappingDto) -> Self {
+        let target = MidiTarget::from(dto.target);
         Self {
-            id: dto.id,
-            label: dto.label,
+            id: dto.id.unwrap_or_default(),
+            label: dto.label.unwrap_or_else(|| target.default_label()),
             source: dto.source.into(),
             mode: dto.mode.into_inner(),
-            target: dto.target.into(),
+            target,
             min: dto.min,
             max: dto.max,
             invert: dto.invert,
@@ -295,7 +299,6 @@ impl From<FeedbackProtocolDto> for FeedbackProtocol {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiProfileDto {
-    pub id: String,
     pub name: String,
     #[serde(default)]
     pub feedback: FeedbackProtocolDto,
@@ -310,26 +313,35 @@ pub struct MidiProfileDto {
 impl From<&MidiProfile> for MidiProfileDto {
     fn from(p: &MidiProfile) -> Self {
         Self {
-            id: p.id.clone(),
             name: p.name.clone(),
             feedback: p.feedback.into(),
             pad_channel: p.pad_channel,
             pad_notes: p.pad_notes,
-            mappings: p.mappings.iter().map(Into::into).collect(),
+            mappings: p
+                .mappings
+                .iter()
+                .map(|m| MidiMappingDto {
+                    id: None,
+                    ..m.into()
+                })
+                .collect(),
         }
     }
 }
 
-impl From<MidiProfileDto> for MidiProfile {
-    fn from(dto: MidiProfileDto) -> Self {
-        Self {
-            id: dto.id,
-            name: dto.name,
-            feedback: dto.feedback.into(),
-            pad_channel: dto.pad_channel,
-            pad_notes: dto.pad_notes,
-            mappings: dto.mappings.into_iter().map(Into::into).collect(),
-        }
+impl MidiProfileDto {
+    /// The file's name supplies the profile's `id`.
+    pub fn into_profile(self, id: String) -> MidiProfile {
+        let mut profile = MidiProfile {
+            id,
+            name: self.name,
+            feedback: self.feedback.into(),
+            pad_channel: self.pad_channel,
+            pad_notes: self.pad_notes,
+            mappings: Vec::new(),
+        };
+        profile.set_mappings(self.mappings.into_iter().map(Into::into));
+        profile
     }
 }
 

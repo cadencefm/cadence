@@ -17,7 +17,8 @@
 ## Follow-ups
 
 <!-- https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md#follow-ups -->
-- Link each open follow-up issue and the check still needed, or write “None”. Include intermittent failures and rerun results.
+- What did you fix along the way?
+- Link the issue for anything the maintainer agreed to leave and the check still needed, or write “None”. Include intermittent failures and rerun results.
 
 ## Verification
 

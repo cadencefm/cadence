@@ -54,7 +54,7 @@ For an exact-length part, a particular existing rack or a custom start and phase
 
 Undo and redo stay within the open project. Starting, opening or importing a project gives it a fresh history. **Save As** keeps your edits available to undo and makes the new file the destination for subsequent saves. Undoing back to the saved music clears the unsaved marker if the mute and solo settings also match.
 
-When Cadence asks about unsaved changes, press `Enter` or `S` to save and continue. The built-in demo, a blank project and an imported song open **Save As** until you save a native project. If you’re loading a take, the save applies to the current take. Press `Esc` to cancel or `Y` to discard and continue.
+When Cadence asks about unsaved changes, press `Enter` or `S` to save and continue. The song that opens at launch, a blank project and an imported song open **Save As** until you save a native project. If you’re loading a take, the save applies to the current take. Press `Esc` to cancel or `Y` to discard and continue.
 
 Cadence remembers the window size when you quit normally. On macOS, choose **Zoom** to maximize the window on your current desktop. Full screen is a separate setting.
 
@@ -84,11 +84,11 @@ Use **+ Tile** in the header to add another lens, **Follow** to track playback a
 
 Before editing a song from the examples folder, use **Save As** (`Cmd/Ctrl+Shift+S`) to work on a copy.
 
-Open **Afterglow** for this example. In **File Hub** (`Cmd/Ctrl+O`), choose **Quick Open** for examples and recent projects or **Browse** to find `examples/demo/project.json`. Alternatively, close the editor and run these commands from the repository root to fetch the audio and open the project.
+Open **Afterglow** for this example. In **File Hub** (`Cmd/Ctrl+O`), choose **Quick Open** for examples and recent projects or **Browse** to find `examples/afterglow/project.json`. Alternatively, close the editor and run these commands from the repository root to fetch the audio and open the project.
 
 ```sh
 git lfs pull
-cargo run --release -- --project examples/demo/project.json
+cargo run --release -- --project examples/afterglow/project.json
 ```
 
 ![Score and Material Rack with the Output monitor visible](../screenshots/01-arrange.png)

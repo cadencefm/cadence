@@ -32,6 +32,9 @@ pub enum Step {
 pub enum Command {
     Step(Step),
     Play(PathBuf),
+    Unplug,
+    /// Plug it back in. It takes this long to start.
+    Plug(Duration),
     Quit,
 }
 
@@ -49,6 +52,12 @@ fn channel(token: &str) -> Result<u8> {
     let channel: u8 = number(token)?;
     ensure!((1..=16).contains(&channel), "Expected MIDI channel 1–16");
     Ok(channel - 1)
+}
+
+fn delay(token: &str) -> Result<Duration> {
+    let delay = Duration::from_millis(number(token)?);
+    ensure!(delay <= MAX_WAIT, "Maximum wait is 60,000 ms");
+    Ok(delay)
 }
 
 fn position(token: &str) -> Result<Duration> {
@@ -120,11 +129,7 @@ impl FromStr for Step {
     fn from_str(line: &str) -> Result<Self> {
         let words: Vec<_> = line.split_ascii_whitespace().collect();
         Ok(match words.as_slice() {
-            ["wait", ms] => {
-                let delay = Duration::from_millis(number(ms)?);
-                ensure!(delay <= MAX_WAIT, "Maximum wait is 60,000 ms");
-                Self::Wait(delay)
-            }
+            ["wait", ms] => Self::Wait(delay(ms)?),
             ["at", ms, words @ ..] => Self::Send {
                 at: Some(position(ms)?),
                 message: message(words)?,
@@ -181,6 +186,11 @@ impl Command {
         let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         Ok(Some(match verb {
             "play" => Self::Play(path(rest.trim_start())?),
+            "unplug" if rest.is_empty() => Self::Unplug,
+            "plug" => {
+                ensure!(!rest.is_empty(), "Expected plug MILLISECONDS");
+                Self::Plug(delay(rest.trim())?)
+            }
             "quit" if rest.is_empty() => Self::Quit,
             _ => Self::Step(line.parse()?),
         }))
@@ -263,8 +273,8 @@ impl FromStr for Performance {
             match Command::read(line).with_context(|| format!("Line {number}"))? {
                 None => {}
                 Some(Command::Step(step)) => steps.push(step),
-                Some(Command::Play(_) | Command::Quit) => {
-                    bail!("Line {number}: play and quit belong at the cadence-midi prompt")
+                Some(Command::Play(_) | Command::Unplug | Command::Plug(_) | Command::Quit) => {
+                    bail!("Line {number}: play, unplug, plug and quit belong at the cadence-midi prompt")
                 }
             }
         }

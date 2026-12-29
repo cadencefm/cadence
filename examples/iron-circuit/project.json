@@ -6268,7 +6268,7 @@
                 "name": "Sampler",
                 "kind": {
                   "type": "sampler",
-                  "path": "../../examples/demo/samples/brass-pad.wav",
+                  "path": "../../examples/afterglow/samples/brass-pad.wav",
                   "root_midi": 60,
                   "coarse_semitones": 0,
                   "fine_cents": 0.0,

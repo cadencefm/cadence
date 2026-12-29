@@ -4,7 +4,7 @@
 use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
-use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::domain::{BarCount, NoteGate, Velocity};
 use cadence_core::filter_patterns::{FilterEnvPreset, MAX_FILTER_GROOVES_BYTES};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::{Change, Landed};
@@ -13,7 +13,7 @@ use cadence_core::material::{
     SectionInstance, TransformOp, VoiceSlots, VERSION,
 };
 use cadence_core::midi_map::{
-    MidiMapping, MidiPadMode, MidiProfile, MidiSource, MidiTarget, MidiValueMode,
+    MidiMapping, MidiPadMode, MidiProfileCatalog, MidiSource, MidiTarget, MidiValueMode,
     MAX_MIDI_PROFILE_BYTES,
 };
 use cadence_core::mixer::{OutParam, Rack, RackRef};
@@ -22,7 +22,7 @@ use cadence_core::params::{NodeParam, ParamRef, VoiceSlotParam};
 use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{module_sample_key, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
-use cadence_core::sampler::SampleLibrary;
+use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
 use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
@@ -40,7 +40,8 @@ use cadence_formats::filter_grooves::{
     save_filter_grooves_file, write_filter_grooves_json,
 };
 use cadence_formats::midi_profile::{
-    load_midi_profile, parse_midi_profile_json, save_midi_profile, write_midi_profile_json,
+    find_midi_profiles, load_midi_profile, parse_midi_profile_json, save_midi_profile,
+    write_midi_profile_json,
 };
 use cadence_formats::presets::{discover_from_roots, load_preset, parse_preset_json, save_preset};
 use cadence_formats::preview::peek_json_summary;
@@ -71,12 +72,13 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
 
     // 1. Every committed example project parses cleanly, validates, and roundtrips identically.
     let example_paths = [
-        root.join("examples/demo/project.json"),
+        root.join("examples/afterglow/project.json"),
         root.join("examples/drum-machines/project.json"),
         root.join("examples/fivefold-live/project.json"),
         root.join("examples/glass-cathedral/project.json"),
         root.join("examples/iron-circuit/project.json"),
         root.join("examples/material-lab/project.json"),
+        root.join("examples/material-sketch/project.json"),
         root.join("examples/midnight-pulse/project.json"),
         root.join("examples/shared-ground/project.json"),
     ];
@@ -303,14 +305,20 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     }
 
     // 2. MidiProfile roundtrip + oversized cap
-    for id in MidiProfile::BUILTIN_IDS {
-        let prof = MidiProfile::by_id(id);
-        let bytes = write_midi_profile_json(&prof).unwrap();
-        let parsed = parse_midi_profile_json(&bytes).unwrap();
-        assert_eq!(prof, parsed);
-        let p = dir.path().join(format!("{id}.midi.json"));
-        save_midi_profile(&p, &prof).unwrap();
-        assert_eq!(load_midi_profile(&p).unwrap(), prof);
+    let controllers = |own: Option<&Path>, folders: &[&Path]| {
+        let finds = folders.iter().flat_map(|folder| find_midi_profiles(folder));
+        MidiProfileCatalog::new(own.map(Path::to_owned), finds)
+    };
+    let ours = repo_root().join("controllers");
+    let shipped = controllers(None, &[&ours]);
+    assert_eq!(shipped.warnings().next(), None);
+    assert!(shipped.profiles().len() > 1);
+    for prof in shipped.profiles() {
+        let bytes = write_midi_profile_json(prof).unwrap();
+        let p = dir.path().join(format!("{}.midi.json", prof.id));
+        assert_eq!(parse_midi_profile_json(&p, &bytes).unwrap(), *prof);
+        save_midi_profile(&p, prof).unwrap();
+        assert_eq!(load_midi_profile(&p).unwrap(), *prof);
     }
     let huge_midi = dir.path().join("oversized.midi.json");
     fs::write(
@@ -319,6 +327,31 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     )
     .unwrap();
     assert!(load_midi_profile(&huge_midi).is_err());
+
+    let mine = dir.path().join("controllers");
+    fs::create_dir(&mine).unwrap();
+    for (file, text) in [
+        ("keys.midi.json", r#"{"name":"My keys"}"#),
+        ("typo.midi.json", r#"{"name":"Typo""#),
+        ("standard_cc.MIDI.JSON", r#"{"name":"My CCs"}"#),
+        ("plain.json", r#"{"name":"Plain"}"#),
+        ("._keys.midi.json", "left by the Finder"),
+        ("notes.txt", "not a controller"),
+    ] {
+        fs::write(mine.join(file), text).unwrap();
+    }
+    let missing = dir.path().join("nowhere");
+    let found = controllers(Some(&mine), &[&missing, &mine, &ours]);
+    assert_eq!(found.find("keys").unwrap().name, "My keys");
+    assert_eq!(found.find("standard_cc").unwrap().name, "My CCs");
+    assert!(found.find("minilab3_daw").is_some());
+    assert_eq!(found.file("keys"), Some(&*mine.join("keys.midi.json")));
+    let warnings: Vec<&str> = found.warnings().collect();
+    let [typo, plain] = warnings[..] else {
+        panic!("{warnings:?}");
+    };
+    assert!(typo.contains("typo.midi.json") && found.problem("typo") == Some(typo));
+    assert!(plain.contains("plain.midi.json"));
 
     // 3. FilterGrooveCatalog save/load/root fallback
     let groove = FilterEnvPreset {
@@ -470,6 +503,32 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
             Some("./samples/snare_hint.wav")
         ]
     );
+
+    // An export that fails leaves the earlier bundle whole, not half of each.
+    fs::write(&sample_file, b"RIFF1111WAVE").unwrap();
+    let hint_file = &hints[&module_sample_key(rack_id, 2, snare_mod_id)];
+    let too_big = fs::OpenOptions::new().write(true).open(hint_file).unwrap();
+    too_big.set_len(MAX_SAMPLE_FILE_BYTES + 1).unwrap();
+    let files = || {
+        let samples = fs::read_dir(bundle_dir.join("samples")).unwrap();
+        let mut files: Vec<_> = samples.map(|file| file.unwrap().path()).collect();
+        files.push(report.project_path.clone());
+        files.sort();
+        let read = |path: PathBuf| (fs::read(&path).unwrap(), path);
+        files.into_iter().map(read).collect::<Vec<_>>()
+    };
+    let before = files();
+    project.bars = BarCount::new(3).unwrap();
+    save_portable_bundle(
+        &project,
+        &LiveFlags::default(),
+        src_dir.path(),
+        &library,
+        &hints,
+        &bundle_dir,
+    )
+    .unwrap_err();
+    assert_eq!(files(), before);
 }
 
 #[test]
@@ -1169,4 +1228,40 @@ fn project_dto_rejects_invalid_song_fields_and_mismatched_rack_payloads() {
     let mut dto = ProjectDto::from(&project);
     dto.master.voice = Some(patch);
     assert!(Project::try_from(dto).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_controllers_folder_that_cannot_be_opened_is_named_at_any_depth() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("controllers");
+    let shut = own.join("stage");
+    fs::create_dir_all(&shut).unwrap();
+    save_midi_profile(
+        &shut.join("keys.midi.json"),
+        MidiProfileCatalog::default().generic(),
+    )
+    .unwrap();
+    let look = || MidiProfileCatalog::new(Some(own.clone()), find_midi_profiles(&own));
+    let last = look();
+    assert!(last.find("keys").is_some());
+
+    // The second mode still lists the names inside.
+    for (folder, mode) in [(&shut, 0o000), (&own, 0o000), (&shut, 0o644), (&own, 0o644)] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        // Nothing is closed to an administrator.
+        let closed = fs::metadata(folder.join("keys.midi.json"))
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied);
+        let next = look();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        if closed {
+            let problem = next.problem("keys").unwrap().to_owned();
+            assert!(problem.contains(&folder.display().to_string()), "{problem}");
+            let kept = next.keeping(&last, None);
+            assert!(kept.find("keys").is_some());
+            assert_eq!(kept.problem("keys"), Some(&*problem));
+        }
+    }
+    assert_eq!(look().problem("keys"), None);
 }

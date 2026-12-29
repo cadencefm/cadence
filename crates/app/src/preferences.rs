@@ -92,12 +92,7 @@ impl App {
         let prev_status = self.feedback_mut().suspend();
         self.apply_config_layout(layout);
         *self.preferences_mut() = preferences;
-        let profile = self
-            .config()
-            .midi_profile_path
-            .as_deref()
-            .and_then(|path| self.io().load_midi_profile(path).ok());
-        self.activate_midi_profile(profile);
+        self.use_midi_profile_from_settings();
         self.refresh_catalogs(state::CatalogRefresh::Settings);
         let follow = self.config().default_follow == FollowMode::Active;
         self.session_mut().enable_follow(follow);
@@ -231,7 +226,23 @@ impl App {
         self.commit(vec![Edit::SetLiveTiming { timing }], label)
     }
 
-    pub(crate) fn reset_config(&mut self) -> Result<()> {
+    /// One key puts back every setting, so ask first and name what can't be brought back.
+    pub(crate) fn request_reset_config(&mut self) {
+        let costs = self.midi_profile_reset_costs();
+        self.open_confirm_overlay(crate::confirm::ConfirmAction::ResetSettings(costs));
+    }
+
+    /// The musician agreed to a reset that costs `agreed`. Ask again if it has come to cost
+    /// something else, such as a control learned while the question was open.
+    pub(crate) fn confirm_reset_config(&mut self, agreed: &[String]) -> Result<()> {
+        if self.midi_profile_reset_costs() == agreed {
+            return self.reset_config();
+        }
+        self.request_reset_config();
+        Ok(())
+    }
+
+    fn reset_config(&mut self) -> Result<()> {
         self.activate_config(self.preferences().defaults_for_reset())?;
         self.reload_sample_library_from_config();
         let owners = self.owners();

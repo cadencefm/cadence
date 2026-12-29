@@ -1,6 +1,7 @@
 //! Confirmation choices shared by keyboard, pointer, and the visible prompt.
 pub(crate) mod project;
 use crate::commands::ConfirmVerb;
+use crate::midi::ProfileChange;
 use crate::removal::PendingRemoval;
 use crate::*;
 use project::ProjectRequest;
@@ -9,11 +10,18 @@ use project::ProjectRequest;
 pub(crate) enum ConfirmAction {
     Quit,
     Project(ProjectRequest),
-    LoadTake { path: PathBuf, generation: u64 },
+    LoadTake {
+        path: PathBuf,
+        generation: u64,
+    },
     Delete(PendingRemoval),
-    DiscardTake { generation: u64 },
+    DiscardTake {
+        generation: u64,
+    },
     ClearMidiMappings,
-    SwitchMidiProfile(String),
+    ChangeMidiProfile(ProfileChange),
+    /// Everything in Settings, with what that costs besides.
+    ResetSettings(Vec<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -166,33 +174,19 @@ impl App {
                     "Clear All",
                     "CLEAR USER MIDI MAPPINGS",
                     format!(
-                        "Clear {count} user MIDI mapping{}? Built-in profile bindings remain.",
+                        "Clear {count} user MIDI mapping{}? The profile's own bindings remain.",
                         if count == 1 { "" } else { "s" }
                     ),
                 )
             }
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
-                let detail = match (
-                    self.midi().custom_profile(),
-                    self.config().midi_mappings.len(),
-                ) {
-                    (Some(custom), 0) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
-                        custom.name
-                    ),
-                    (Some(custom), n) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' \
-                         and clears {n} user mapping{}.",
-                        custom.name,
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    (None, n) => format!(
-                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                };
-                plain("Switch", "SWITCH MIDI PROFILE", detail)
+            ConfirmAction::ChangeMidiProfile(change) => {
+                plain("Switch", "SWITCH MIDI PROFILE", change.question())
+            }
+            ConfirmAction::ResetSettings(costs) => {
+                let everything = "Put every setting back to its default? That includes your \
+                                  folders, devices and recent projects.";
+                let detail = [&[everything.to_owned()], &costs[..]].concat().join(" ");
+                plain("Reset", "RESET SETTINGS", detail)
             }
         }
     }
@@ -251,8 +245,10 @@ impl App {
             ConfirmAction::Delete(pending) => self.remove(pending.removal()),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-            ConfirmAction::SwitchMidiProfile(target_id) => {
-                Ok(self.apply_builtin_midi_profile(&target_id, true))
+            ConfirmAction::ChangeMidiProfile(change) => self.confirm_midi_profile(change),
+            ConfirmAction::ResetSettings(costs) => {
+                self.confirm_reset_config(&costs)?;
+                Ok(Outcome::default())
             }
         }
     }

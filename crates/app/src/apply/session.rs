@@ -35,24 +35,6 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
-        let normalized = profile.trim().to_ascii_lowercase();
-        ensure!(
-            matches!(
-                normalized.as_str(),
-                "generic"
-                    | "standard_cc"
-                    | "standard"
-                    | "minilab3"
-                    | "minilab3_daw"
-                    | "minilab_3"
-                    | "arturia_minilab3"
-            ),
-            "Unknown MIDI profile '{profile}'; use generic, standard_cc, or minilab3_daw"
-        );
-        Ok(self.apply_builtin_midi_profile(&normalized, false))
-    }
-
     pub(crate) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,

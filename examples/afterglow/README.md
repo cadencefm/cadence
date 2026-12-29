@@ -10,22 +10,22 @@ Listen to the Lead at bar 9, then again in the first Drop at bar 25. Half the ho
 
 ```sh
 # Open Afterglow in Cadence's GPU instrument
-cargo run --release -- --project examples/demo/project.json
+cargo run --release -- --project examples/afterglow/project.json
 
 # Verify project & repo-relative MIT sample assets
-cargo run --release -- --project examples/demo/project.json --sample-roots-only --check
+cargo run --release -- --project examples/afterglow/project.json --sample-roots-only --check
 
 # Render full 48 kHz stereo WAV
-cargo run --release -- --project examples/demo/project.json --render afterglow.wav
+cargo run --release -- --project examples/afterglow/project.json --render afterglow.wav
 
 # Verify the decoded project and inspect the recipe's section dynamics without writing
-cargo run --release --locked --no-default-features --example build-demo -- --check --analyze
+cargo run --release --locked --no-default-features --example build-afterglow -- --check --analyze
 
 # Stage a new JSON for comparison, preserving relative sample paths
-cargo run --release --locked --no-default-features --example build-demo -- --output /tmp/demo.json
+cargo run --release --locked --no-default-features --example build-afterglow -- --output /tmp/afterglow.json
 ```
 
-The builder defaults to `--check`. Use `--analyze --wav /tmp/demo.wav` to keep the render. Both output paths must be new. Only `--write` replaces the checked-in `project.json`.
+The builder defaults to `--check`. Use `--analyze --wav /tmp/afterglow.wav` to keep the render. Both output paths must be new. Only `--write` replaces the checked-in `project.json`.
 
 In Studio, try the following.
 
@@ -69,7 +69,7 @@ The number keys with Alt select the six reusable sections. Use bar cues for a sp
 - **One 4-bar `Harmony` node** (`0, -2, +2, -1` in F minor) drives `Pad Chords` (`Follow`), `Drop Stabs` (`Follow` + `Mask`), `Sparkle Arp` (`Arp(UpDown)` + `Shape`, with `ArpRate` pinned to `×2` on Build #2 and Climax), `Rolling Bass` (`NotesFromValues` + `RangeFold(36..48)` + `Shape`), and `Warm Sub` (`RangeFold(36..48)` + `Velocity`). Edit one chord degree in `Harmony` and every harmonic layer follows in lockstep!
 - **MIT `Rack` `EDM Kit` + 7 Folded Lanes & Per-Note `Control` Locks:** 9 stereo-placed kit zones (`SD`, `CP`, `CH`, `OH`, `CR`, `RD`, `LT`, `HT`, `RS`) loaded from repo-relative MIT `../../factory-samples/edm-kit/` WAVs are sequenced across 7 focused lanes (`Crash`, `Snare`, `Clap`, `Hats`, `Open Hat`, `Ride`, `Rim`, folded to one instrument row in Arrange), with hi-hat choke group `1`, `Every(4)` stereo tom turnarounds (`HT → LT`), `Swing(0.14)` → `Chance(0.90)` hats, a 4-bar festival snare build (`Concat` + `Ratchet(2)` + `Shape(Crescendo)`), and per-note `Control` locks resolved via curated `panel_pins` pitching `SD` up an octave (`0 → +12 st`), sweeping `SD` cutoff (`4.2 → 18.5 kHz`), and panning `RS` rimshots across drops.
 - **Dedicated `FX Sweep` Riser & Downlifter Lane (16 Lanes Folding to 9 Instruments):** A 3-voice unison mono-legato noise + fifth-detuned saw synth driven by `Build Riser` and `Drop Impact` nodes plus three 64-bar modulation arcs (`Sweep Cutoff Arc`, `Sweep Pitch Arc` sweeping `+24 st` up into drops and `-12 st` down on impact, and `Sweep Gain Arc`), sculpted with `Sweep Sculpt` EQ, sent into `Hall` + `Echo`, and sidechain-ducked off the `Kick` lane.
-- **Studio Mixing & Mastering (20 FX Devices):** 8 sculpted Synth Racks (F1 Analog Kick, Tech Perc, Sub Drive, widened 5-voice `Supersaw`, octave-stacked 5-voice `Anthem Lead`, Glass Arp, Shimmer Bell, `FX Sweep`) + 1 multi-zone Kit `Rack` (`EDM Kit`) feeding 9 Audio channels → `Drums` (`Compressor` + `Drive(Tape)` + `Eq`) and `Music` (rhythmic `Filter` + `Compressor` + `Eq`) groups + `Echo` (`Delay(PingPong)` dotted-8th + `Eq`) and `Hall` (`Reverb` + `Eq`) returns + sculpted channel inserts (`Kick` `Kick Sculpt` Eq, `Bass` Drive+Eq, `Chords` Chorus+Eq, `Lead` Eq, `FX Sweep` `Sweep Sculpt` Eq) → `Master` (`Compressor` glue + `Eq` + `Limiter` at `-0.8 dBFS` ceiling), with 5 lane-triggered sidechain `Duck` envelopes off `Kick` and `Build Kick` (`Kick -> Music`, `Kick -> Bass`, `Kick -> Hall`, `Build Kick -> Music`, `Kick -> FX Sweep`). Run `--render-report` or `build-demo -- --analyze` to inspect loudness, stereo width, and bus telemetry.
+- **Studio Mixing & Mastering (20 FX Devices):** 8 sculpted Synth Racks (F1 Analog Kick, Tech Perc, Sub Drive, widened 5-voice `Supersaw`, octave-stacked 5-voice `Anthem Lead`, Glass Arp, Shimmer Bell, `FX Sweep`) + 1 multi-zone Kit `Rack` (`EDM Kit`) feeding 9 Audio channels → `Drums` (`Compressor` + `Drive(Tape)` + `Eq`) and `Music` (rhythmic `Filter` + `Compressor` + `Eq`) groups + `Echo` (`Delay(PingPong)` dotted-8th + `Eq`) and `Hall` (`Reverb` + `Eq`) returns + sculpted channel inserts (`Kick` `Kick Sculpt` Eq, `Bass` Drive+Eq, `Chords` Chorus+Eq, `Lead` Eq, `FX Sweep` `Sweep Sculpt` Eq) → `Master` (`Compressor` glue + `Eq` + `Limiter` at `-0.8 dBFS` ceiling), with 5 lane-triggered sidechain `Duck` envelopes off `Kick` and `Build Kick` (`Kick -> Music`, `Kick -> Bass`, `Kick -> Hall`, `Build Kick -> Music`, `Kick -> FX Sweep`). Run `--render-report` or `build-afterglow -- --analyze` to inspect loudness, stereo width, and bus telemetry.
 
 ## Explore Further
 

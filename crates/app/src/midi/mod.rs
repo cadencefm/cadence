@@ -5,14 +5,17 @@ mod deck_ui;
 mod dispatch;
 mod feedback;
 mod learn;
+mod profile_change;
 mod record;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use profile_change::{ProfileChange, ProfileChoice};
+
 use crate::verbs::ObjectVerb;
 use crate::*;
 use cadence_core::midi_map::{
-    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile,
+    FeedbackProtocol, MidiFeedback, MidiMapping, MidiPadMode, MidiProfile, MidiProfileCatalog,
 };
 use cadence_core::music::note_name;
 use cadence_core::runtime::{MidiInputEvent, MidiMessage, MidiPortScan};
@@ -125,12 +128,20 @@ impl App {
         self.focused_deck_kind() == Some(DeckKind::Midi)
     }
 
-    /// Active device profile (custom loaded JSON overrides built-in ID).
+    /// The controller profiles there are to choose from.
+    pub fn controllers(&self) -> &MidiProfileCatalog {
+        self.assets().controllers()
+    }
+
+    /// The profile loaded from a file of the musician's choice, else the chosen one from the
+    /// list. Generic MIDI stands in while a chosen profile is missing.
     pub fn active_midi_profile(&self) -> MidiProfile {
-        if let Some(custom) = self.midi().custom_profile() {
-            return custom.clone();
-        }
-        MidiProfile::by_id(&self.config().midi_profile)
+        let controllers = self.controllers();
+        self.midi()
+            .custom_profile()
+            .or_else(|| controllers.find(&self.config().midi_profile))
+            .unwrap_or_else(|| controllers.generic())
+            .clone()
     }
 
     /// Active feedback wire protocol from the current device profile.
@@ -160,9 +171,69 @@ impl App {
         self.capture_mut().reset_midi_pickup();
     }
 
-    pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
-        self.capture_mut().activate_midi_profile(profile);
-        self.constrain_midi_rows();
+    /// Why the chosen controller profile isn't in use, or is running from an older copy.
+    pub fn midi_profile_problem(&self) -> Option<String> {
+        if self.config().midi_profile_path.is_some() {
+            return self.midi().custom_profile_error().map(str::to_owned);
+        }
+        let chosen = &self.config().midi_profile;
+        let controllers = self.controllers();
+        match controllers.problem(chosen) {
+            Some(problem) => Some(problem.to_owned()),
+            None if controllers.find(chosen).is_some() => None,
+            None => Some(format!("No profile '{chosen}' in controllers")),
+        }
+    }
+
+    /// The file that the active profile came from.
+    pub(crate) fn active_midi_profile_file(&self) -> Option<PathBuf> {
+        let custom = self.midi().custom_profile().is_some();
+        let custom = self.config().midi_profile_path.clone().filter(|_| custom);
+        custom.or_else(|| {
+            let id = self.active_midi_profile().id;
+            self.controllers().file(&id).map(Path::to_owned)
+        })
+    }
+
+    /// Where the active profile is saved unless the musician chooses another place. Controls
+    /// learned on Generic MIDI make a new controller, which leaves Generic as it was.
+    pub(crate) fn own_midi_profile_file(&self) -> Option<PathBuf> {
+        let controllers = self.controllers();
+        let id = self.active_midi_profile().id;
+        if id != MidiProfile::GENERIC_ID || controllers.file(&id).is_some() {
+            return controllers.own_file(&id);
+        }
+        let taken = |file: &PathBuf| self.io().exists(file);
+        std::iter::once("my_controller".to_owned())
+            .chain((2..).map(|n| format!("my_controller_{n}")))
+            .map(|id| controllers.own_file(&id))
+            .find(|file| !file.as_ref().is_some_and(taken))?
+    }
+
+    /// Take up controller profiles added or edited since the last look. Knobs and lights are
+    /// disturbed only if the profile in use has changed.
+    pub(crate) fn rescan_controllers(&mut self) {
+        let before = self.active_midi_profile();
+        let listed = self.midi().custom_profile().is_none();
+        let in_use = listed.then_some(before.id.as_str());
+        let owners = self.owners();
+        owners.assets.rescan_controllers(owners.io, in_use);
+        self.reread_custom_midi_profile();
+        if self.active_midi_profile() != before {
+            self.capture_mut().midi_profile_changed();
+            self.constrain_midi_rows();
+        }
+    }
+
+    pub(crate) fn reread_custom_midi_profile(&mut self) {
+        let Some(path) = &self.config().midi_profile_path else {
+            return;
+        };
+        let read = self
+            .io()
+            .load_midi_profile(path)
+            .map_err(|err| format!("Cannot read {}: {}", path.display(), err.root_cause()));
+        self.capture_mut().reread_custom_midi_profile(read);
     }
 
     /// Keep the MIDI deck's cursor on a row that exists.

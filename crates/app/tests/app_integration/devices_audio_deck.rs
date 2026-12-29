@@ -634,11 +634,6 @@ fn rising_edge_audio_health_alerts_midi_out_error_and_outcome_merge() {
         .unwrap();
     assert!(in_out.audio_input_reconfigure.is_some());
     assert!(in_out.audio_reconfigure.is_none());
-    app.apply(Action::SetMidiProfile {
-        profile: "standard_cc".into(),
-    })
-    .unwrap();
-    assert_eq!(app.config().midi_profile, "standard_cc");
 
     // 6. Outcome::merge preserves audio_reconfigure, audio_input_reconfigure, recording_command, audio_restart, and audio_rescan.
     let mut dst = Outcome::default();

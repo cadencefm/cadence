@@ -1012,7 +1012,7 @@ fn decode_with_symphonia_owned(
 
 #[derive(Clone, Debug)]
 pub struct SampleEntry {
-    /// Portable relative label such as `demo/reese-bass.wav` or `Drums/Kicks/808 Kick.wav`
+    /// Portable relative label such as `afterglow/reese-bass.wav` or `Drums/Kicks/808 Kick.wav`
     pub label: String,
     pub category: String,
     pub name: String,
@@ -1198,15 +1198,8 @@ impl SampleLibrary {
     /// Rebase project-relative assets when opening another score in this session.
     /// The project's samples directory precedes configured library aliases.
     pub fn set_project_path(&mut self, path: &Path) {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let absolute = if parent.is_absolute() {
-            parent.to_path_buf()
-        } else {
-            std::env::current_dir().unwrap_or_default().join(parent)
-        };
+        let folder = crate::store::folder_of(path);
+        let absolute = std::path::absolute(&folder).unwrap_or(folder);
         let project_dir = absolute.canonicalize().unwrap_or(absolute);
         if self.change_directory(project_dir, |candidate| {
             candidate

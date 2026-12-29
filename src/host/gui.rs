@@ -18,7 +18,7 @@ use cadence_engine::audio::{
     probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
 };
 #[cfg(feature = "midi")]
-use cadence_engine::midi::{MidiPortWatch, ReceivedMidi};
+use cadence_engine::midi::{MidiPortScanner, MidiPortWatch, ReceivedMidi};
 use cadence_gui::{FrameCapture, GuiOptions, HostBridge, HostPollResult};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -26,6 +26,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+/// A held note sounds on after its controller is unplugged until the next look at the ports.
+#[cfg(feature = "midi")]
+const MIDI_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
 
 struct HotplugProbeWorker<S, R> {
@@ -36,7 +39,7 @@ struct HotplugProbeWorker<S, R> {
 }
 
 impl<S: Send + 'static, R: Send + 'static> HotplugProbeWorker<S, R> {
-    fn spawn(name: &str, probe: impl Fn(S) -> R + Send + 'static) -> Result<Self> {
+    fn spawn(name: &str, mut probe: impl FnMut(S) -> R + Send + 'static) -> Result<Self> {
         let (req_tx, req_rx) = mpsc::sync_channel::<S>(1);
         let (res_tx, res_rx) = mpsc::sync_channel::<R>(1);
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
@@ -99,10 +102,10 @@ struct MidiInventory {
 
 #[cfg(feature = "midi")]
 impl MidiInventory {
-    fn probe(watch: &MidiPortWatch) -> Result<Self> {
+    fn probe(scanner: &mut MidiPortScanner, watch: &MidiPortWatch) -> Result<Self> {
         Ok(Self {
-            inputs: watch.inputs()?,
-            outputs: watch.outputs()?,
+            inputs: scanner.inputs(watch)?,
+            outputs: scanner.outputs(watch)?,
         })
     }
 }
@@ -149,11 +152,11 @@ impl GuiOutcomeHooks {
 
     #[cfg(feature = "midi")]
     fn sync_midi_out_error(&self, app: &mut App) -> bool {
-        let next = self
-            .midi_out
-            .as_ref()
-            .and_then(|out| out.last_error())
-            .map(str::to_owned);
+        // Without a connection, the error says why there is none.
+        let Some(output) = &self.midi_out else {
+            return false;
+        };
+        let next = output.last_error().map(str::to_owned);
         if app.devices().midi_out_error != next {
             app.set_midi_out_error(next);
             true
@@ -165,6 +168,30 @@ impl GuiOutcomeHooks {
     #[cfg(not(feature = "midi"))]
     fn sync_midi_out_error(&self, _app: &mut App) -> bool {
         false
+    }
+
+    /// Switch the controller's display and lights on, and show it where everything stands.
+    #[cfg(feature = "midi")]
+    fn greet_controller(&mut self, app: &mut App) {
+        if let Some(output) = &mut self.midi_out {
+            let sync = app.force_midi_feedback_sync();
+            output.send_feedback(app.active_midi_feedback_protocol(), &sync);
+            self.sync_midi_out_error(app);
+        }
+    }
+
+    /// Greet a controller again once it starts listening. One that has just been plugged in
+    /// misses the greeting it gets on connecting.
+    #[cfg(feature = "midi")]
+    fn greet_started_controller(&mut self, app: &mut App) {
+        let protocol = app.active_midi_feedback_protocol();
+        if self
+            .midi_out
+            .as_mut()
+            .is_some_and(|output| output.has_started(protocol))
+        {
+            self.greet_controller(app);
+        }
     }
 
     #[cfg(feature = "midi")]
@@ -254,11 +281,7 @@ impl GuiOutcomeHooks {
             app.set_midi_out_port(state);
         }
         if !req.is_empty() {
-            if let Some(output) = &mut self.midi_out {
-                let sync = app.force_midi_feedback_sync();
-                output.send_feedback(app.active_midi_feedback_protocol(), &sync);
-                self.sync_midi_out_error(app);
-            }
+            self.greet_controller(app);
         }
         released
     }
@@ -267,7 +290,7 @@ impl GuiOutcomeHooks {
     fn handle_midi_impl(&mut self, app: &mut App, outcome: &Outcome) -> Vec<RackNoteOff> {
         let mut request = MidiConnectRequest::default();
         if outcome.midi_rescan {
-            match MidiInventory::probe(&self.midi_watch()) {
+            match MidiInventory::probe(&mut MidiPortScanner::open(), &self.midi_watch()) {
                 Err(err) => app.set_status(format!("MIDI rescan failed: {err:#}")),
                 Ok(ports) => {
                     let midi = format!(
@@ -646,13 +669,13 @@ impl HostBridge for EngineBridge<'_> {
                     }
                 }
             }
-            if self.last_midi_poll.elapsed() >= DEVICE_POLL_INTERVAL
-                && !self.midi_probe.is_pending()
+            if self.last_midi_poll.elapsed() >= MIDI_POLL_INTERVAL && !self.midi_probe.is_pending()
             {
                 self.last_midi_poll = Instant::now();
                 self.midi_probe
                     .request((self.last_midi_poll, self.hooks.midi_watch()));
             }
+            self.hooks.greet_started_controller(app);
         }
         // Drain any completed off-GUI CoreAudio hot-plug probe results and trigger the next
         // periodic background probe without blocking the GUI event loop.
@@ -714,6 +737,8 @@ pub fn run_gui(
     ctl: Option<CtlServer>,
 ) -> Result<()> {
     #[cfg(feature = "midi")]
+    let mut midi_scanner = MidiPortScanner::open();
+    #[cfg(feature = "midi")]
     let (midi_in_conn, midi_out_conn) = {
         let ins = cadence_engine::midi::list_ports().unwrap_or_default();
         let outs = cadence_engine::midi::list_output_ports().unwrap_or_default();
@@ -721,16 +746,17 @@ pub fn run_gui(
 
         // Explicit CLI --midi-in fails loudly if requested & unavailable; saved config port auto-connects softly
         // while surfacing a diagnostic status warning when unplugged.
-        let mut midi_startup_warnings: Vec<String> = Vec::new();
+        let mut midi_startup_notes: Vec<String> = Vec::new();
+        let already_said = app.status().to_owned();
         let in_conn = if let Some(filter) = midi_in {
             let input = cadence_engine::midi::connect(filter)?;
-            app.set_status(format!("MIDI IN: {}", input.port));
+            midi_startup_notes.push(format!("MIDI IN: {}", input.port));
             Some(input)
         } else if let Some(saved) = app.config().midi_in_port.clone() {
             match cadence_engine::midi::connect_exact(&saved) {
                 Ok(input) => Some(input),
                 Err(err) => {
-                    midi_startup_warnings
+                    midi_startup_notes
                         .push(format!("Saved MIDI IN '{saved}' unavailable ({err:#})"));
                     None
                 }
@@ -750,13 +776,13 @@ pub fn run_gui(
         let released = app.replace_midi_input(input_state);
         super::release_notes(engine, &released)?;
 
-        let mut out_conn = if let Some(filter) = midi_out {
+        let out_conn = if let Some(filter) = midi_out {
             Some(cadence_engine::midi::connect_output(filter)?)
         } else if let Some(saved) = app.config().midi_out_port.as_deref() {
             match cadence_engine::midi::connect_output_exact(saved) {
                 Ok(output) => Some(output),
                 Err(err) => {
-                    midi_startup_warnings
+                    midi_startup_notes
                         .push(format!("Saved MIDI OUT '{saved}' unavailable ({err:#})"));
                     app.set_midi_out_error(Some(format!("{err:#}")));
                     None
@@ -767,15 +793,14 @@ pub fn run_gui(
                 .input_port()
                 .and_then(|name| cadence_engine::midi::connect_output_exact(name).ok())
         };
-        if let Some(output) = &mut out_conn {
+        if let Some(output) = &out_conn {
             app.set_midi_out_port(MidiPort::Connected(output.port.clone()));
-            let sync = app.force_midi_feedback_sync();
-            output.send_feedback(app.active_midi_feedback_protocol(), &sync);
         } else if let Some(saved) = app.config().midi_out_port.clone() {
             app.set_midi_out_port(MidiPort::Missing(saved));
         }
-        if !midi_startup_warnings.is_empty() {
-            app.set_status(midi_startup_warnings.join(" · "));
+        if !midi_startup_notes.is_empty() {
+            midi_startup_notes.extend(Some(already_said).filter(|said| !said.is_empty()));
+            app.set_status(midi_startup_notes.join(" · "));
         }
         (in_conn, out_conn)
     };
@@ -797,7 +822,6 @@ pub fn run_gui(
         recovery,
         recorder: HostRecorder::default(),
     };
-    hooks.sync_midi_out_error(app);
     let mut bridge = EngineBridge {
         engine,
         hooks,
@@ -807,8 +831,8 @@ pub fn run_gui(
             probe_audio_device_change(&spec)
         })?,
         #[cfg(feature = "midi")]
-        midi_probe: HotplugProbeWorker::spawn("cadence-midi-hotplug", |(started, watch)| {
-            (started, MidiInventory::probe(&watch))
+        midi_probe: HotplugProbeWorker::spawn("cadence-midi-hotplug", move |(started, watch)| {
+            (started, MidiInventory::probe(&mut midi_scanner, &watch))
         })?,
         #[cfg(feature = "midi")]
         last_midi_poll: Instant::now(),
@@ -816,6 +840,8 @@ pub fn run_gui(
         device_poll_interval: DEVICE_POLL_INTERVAL,
         last_device_change_notice: None,
     };
+    #[cfg(feature = "midi")]
+    bridge.hooks.greet_controller(app);
     let options = GuiOptions {
         title: format!("Cadence — {}", app.project().title),
     };
@@ -891,6 +917,30 @@ fn import_asset_dialog_spec() -> (String, String, Vec<&'static str>) {
     (title, filter_label, exts)
 }
 
+fn save_dialog(title: &str, suggested: &Path, kind: &str, extension: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter(kind, &[extension]);
+    if let Some(name) = suggested.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    if let Some(folder) = nearest_folder(suggested) {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.save_file()
+}
+
+/// The folder `file` is in, or the closest one above it that is there.
+fn nearest_folder(file: &Path) -> Option<PathBuf> {
+    let above = file.ancestors().skip(1);
+    above
+        .map(|dir| match dir.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => dir,
+        })
+        .find_map(|dir| dir.canonicalize().ok().filter(|dir| dir.is_dir()))
+}
+
 fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
     match req {
         FileDialogRequest::OpenProject => {
@@ -900,29 +950,30 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::SaveProjectAs { default_name, .. } => rfd::FileDialog::new()
-            .set_title("Save Cadence Project As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Project", &["json"])
-            .save_file(),
+        FileDialogRequest::SaveProjectAs { suggested, .. } => save_dialog(
+            "Save Cadence Project As",
+            suggested,
+            "Cadence Project",
+            "json",
+        ),
         FileDialogRequest::SaveBundleDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Portable Project Bundle")
             .pick_folder(),
-        FileDialogRequest::SaveRackPreset { default_name } => rfd::FileDialog::new()
-            .set_title("Save Instrument Preset As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Instrument Preset", &["json"])
-            .save_file(),
-        FileDialogRequest::SaveMidiProfile { default_name } => rfd::FileDialog::new()
-            .set_title("Save MIDI Profile As")
-            .set_file_name(default_name)
-            .add_filter("Cadence MIDI Profile", &["json"])
-            .save_file(),
-        FileDialogRequest::SaveTake { default_name } => rfd::FileDialog::new()
-            .set_title("Save Live Take As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Live Take", &["jsonl"])
-            .save_file(),
+        FileDialogRequest::SaveRackPreset { suggested } => save_dialog(
+            "Save Instrument Preset As",
+            suggested,
+            "Cadence Instrument Preset",
+            "json",
+        ),
+        FileDialogRequest::SaveMidiProfile { suggested } => save_dialog(
+            "Save MIDI Profile As",
+            suggested,
+            "Cadence MIDI Profile",
+            "json",
+        ),
+        FileDialogRequest::SaveTake { suggested } => {
+            save_dialog("Save Live Take As", suggested, "Cadence Live Take", "jsonl")
+        }
         FileDialogRequest::ImportAsset => {
             let (title, filter_label, exts) = import_asset_dialog_spec();
             rfd::FileDialog::new()
@@ -930,11 +981,9 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::ExportWav { default_name } => rfd::FileDialog::new()
-            .set_title("Export Stereo WAV")
-            .set_file_name(default_name)
-            .add_filter("WAV Audio", &["wav"])
-            .save_file(),
+        FileDialogRequest::ExportWav { suggested } => {
+            save_dialog("Export Stereo WAV", suggested, "WAV Audio", "wav")
+        }
         FileDialogRequest::ExportStemsDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Master + Voice Rack Stems")
             .pick_folder(),
@@ -953,6 +1002,17 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_dialog_starts_in_the_closest_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().canonicalize().unwrap();
+        for file in ["mix.wav", "takes/one.take.jsonl", "a/b/c.json"] {
+            assert_eq!(nearest_folder(&song.join(file)), Some(song.clone()));
+        }
+        let here = Path::new(".").canonicalize().unwrap();
+        assert_eq!(nearest_folder(Path::new("song.json")), Some(here));
+    }
 
     #[cfg(feature = "midi")]
     #[test]

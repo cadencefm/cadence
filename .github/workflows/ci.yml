@@ -57,6 +57,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy (full workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Tests and examples switch on test fixtures that the program itself must do without.
+      - name: Clippy (program alone)
+        run: cargo clippy --workspace -- -D warnings
       - name: Clippy (headless no-default-features)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
       - name: Check Rust API documentation

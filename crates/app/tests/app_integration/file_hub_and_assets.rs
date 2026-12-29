@@ -78,7 +78,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     io.insert_preset("/virtual/studio/neon-acid.json", custom_preset.clone());
 
     // Seed a MIDI profile `.json` to verify Open tab routes it cleanly too.
-    let midi_prof = MidiProfile::minilab3_daw();
+    let midi_prof = MidiProfile::default();
     io.insert_midi_profile("/virtual/studio/studio-pad.json", midi_prof);
 
     // Build an external PresetCatalog from a synthetic temp dir (Synth + Kit Rack) and wire into MemoryHostIo.
@@ -739,7 +739,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let midi_out = dir.path().join("custom.midi.json");
     app.apply_file_dialog_result(
         FileDialogRequest::SaveMidiProfile {
-            default_name: "custom.midi.json".into(),
+            suggested: midi_out.clone(),
         },
         midi_out.clone(),
     )
@@ -877,6 +877,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
         ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
             self.0.save_filter_grooves_file(path, grooves)
+        }
+        fn discover_midi_profiles(&self) -> cadence_core::midi_map::MidiProfileCatalog {
+            self.0.discover_midi_profiles()
         }
         fn load_midi_profile(
             &self,
@@ -1133,7 +1136,14 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     let expected_scale = cadence_core::music::named_scale(&app.config().default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
+    // Resetting everything asks first, and Esc goes back to Settings as they were.
     app.press_keys(["r"]).unwrap();
+    assert_eq!(app.mode_name(), "CONFIRM");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS");
+    assert_eq!(app.config().default_root_midi, 84);
+    app.press_keys(["r", "y"]).unwrap();
+    assert_ne!(app.config().default_root_midi, 84);
     let (save, _) = app
         .hints()
         .into_iter()

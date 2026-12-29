@@ -9,7 +9,7 @@ use cadence_core::filter_patterns::{
     FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
 };
 use cadence_core::material::Project;
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog, MAX_MIDI_PROFILE_BYTES};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset, MAX_PRESET_BYTES};
 use cadence_core::rack::ModuleSampleKey;
@@ -24,7 +24,7 @@ use std::sync::Arc;
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 
 enum StorageBackend {
-    Os,
+    Os { settings: PathBuf },
     Virtual(Arc<dyn HostIo>),
 }
 
@@ -47,10 +47,12 @@ impl FormatsHostIo {
         Arc::new(Self::new(inner))
     }
 
-    /// Standard OS-backed [`HostIo`] with all `cadence-formats` persistence and import codecs.
-    pub fn default_os() -> Arc<dyn HostIo> {
+    /// OS-backed [`HostIo`] with all `cadence-formats` persistence and import codecs. Settings are
+    /// saved to `settings`, and controllers beside it, so only the program itself names the
+    /// musician's own.
+    pub fn os(settings: PathBuf) -> Arc<dyn HostIo> {
         Arc::new(Self {
-            backend: StorageBackend::Os,
+            backend: StorageBackend::Os { settings },
         })
     }
 }
@@ -58,7 +60,7 @@ impl FormatsHostIo {
 impl HostIo for FormatsHostIo {
     fn bundled_examples_dir(&self) -> Option<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => {
+            StorageBackend::Os { .. } => {
                 cadence_formats::resources::bundled_root().map(|root| root.join("examples"))
             }
             StorageBackend::Virtual(inner) => inner.bundled_examples_dir(),
@@ -67,98 +69,101 @@ impl HostIo for FormatsHostIo {
 
     fn current_dir(&self) -> Result<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => store::current_dir(),
+            StorageBackend::Os { .. } => store::current_dir(),
             StorageBackend::Virtual(inner) => inner.current_dir(),
         }
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => store::home_dir(),
+            StorageBackend::Os { .. } => store::home_dir(),
             StorageBackend::Virtual(inner) => inner.home_dir(),
         }
     }
 
     fn exists(&self, path: &Path) -> bool {
         match &self.backend {
-            StorageBackend::Os => store::path_exists(path),
+            StorageBackend::Os { .. } => store::path_exists(path),
             StorageBackend::Virtual(inner) => inner.exists(path),
         }
     }
 
     fn is_dir(&self, path: &Path) -> bool {
         match &self.backend {
-            StorageBackend::Os => store::is_dir(path),
+            StorageBackend::Os { .. } => store::is_dir(path),
             StorageBackend::Virtual(inner) => inner.is_dir(path),
         }
     }
 
     fn is_file(&self, path: &Path) -> bool {
         match &self.backend {
-            StorageBackend::Os => store::is_file(path),
+            StorageBackend::Os { .. } => store::is_file(path),
             StorageBackend::Virtual(inner) => inner.is_file(path),
         }
     }
 
     fn file_len(&self, path: &Path) -> Result<u64> {
         match &self.backend {
-            StorageBackend::Os => store::file_len(path),
+            StorageBackend::Os { .. } => store::file_len(path),
             StorageBackend::Virtual(inner) => inner.file_len(path),
         }
     }
 
     fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => store::canonicalize(path),
+            StorageBackend::Os { .. } => store::canonicalize(path),
             StorageBackend::Virtual(inner) => inner.canonicalize(path),
         }
     }
 
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>> {
         match &self.backend {
-            StorageBackend::Os => store::read_dir_entries(path),
+            StorageBackend::Os { .. } => store::read_dir_entries(path),
             StorageBackend::Virtual(inner) => inner.read_dir(path),
         }
     }
 
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         match &self.backend {
-            StorageBackend::Os => store::read_bounded(path, max_bytes),
+            StorageBackend::Os { .. } => store::read_bounded(path, max_bytes),
             StorageBackend::Virtual(inner) => inner.read_bounded(path, max_bytes),
         }
     }
 
     fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
         match &self.backend {
-            StorageBackend::Os => store::write_atomic_bytes(path, max_bytes, payload),
+            StorageBackend::Os { .. } => store::write_atomic_bytes(path, max_bytes, payload),
             StorageBackend::Virtual(inner) => inner.write_atomic(path, max_bytes, payload),
         }
     }
 
     fn create_dir_all(&self, path: &Path) -> Result<()> {
         match &self.backend {
-            StorageBackend::Os => store::create_dir_all(path),
+            StorageBackend::Os { .. } => store::create_dir_all(path),
             StorageBackend::Virtual(inner) => inner.create_dir_all(path),
         }
     }
 
     fn remove_file(&self, path: &Path) -> Result<()> {
         match &self.backend {
-            StorageBackend::Os => store::remove_file(path),
+            StorageBackend::Os { .. } => store::remove_file(path),
             StorageBackend::Virtual(inner) => inner.remove_file(path),
         }
     }
 
     fn config_path(&self) -> PathBuf {
         match &self.backend {
-            StorageBackend::Os => cadence_formats::config::default_path(),
+            StorageBackend::Os { settings } => settings.clone(),
             StorageBackend::Virtual(inner) => inner.config_path(),
         }
     }
 
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => cadence_formats::config::save_user_config_default(config),
+            StorageBackend::Os { settings } => {
+                cadence_formats::config::save_user_config_to(settings, config)?;
+                Ok(settings.clone())
+            }
             StorageBackend::Virtual(inner) => {
                 let bytes = cadence_formats::config::write_user_config_json(config)?;
                 let path = inner.save_user_config(config)?;
@@ -197,7 +202,7 @@ impl HostIo for FormatsHostIo {
         config: &UserConfig,
     ) -> PresetCatalog {
         match &self.backend {
-            StorageBackend::Os => {
+            StorageBackend::Os { .. } => {
                 cadence_formats::presets::discover_presets(extra_dirs, project_path, config)
             }
             StorageBackend::Virtual(inner) => {
@@ -213,7 +218,7 @@ impl HostIo for FormatsHostIo {
         config: &UserConfig,
     ) -> SampleLibrary {
         match &self.backend {
-            StorageBackend::Os => cadence_formats::samples::discover_samples_with_config(
+            StorageBackend::Os { .. } => cadence_formats::samples::discover_samples_with_config(
                 extra_dirs,
                 project_path,
                 config,
@@ -226,7 +231,7 @@ impl HostIo for FormatsHostIo {
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
         match &self.backend {
-            StorageBackend::Os => {
+            StorageBackend::Os { .. } => {
                 cadence_formats::filter_grooves::load_filter_grooves_from_roots(roots)
             }
             StorageBackend::Virtual(inner) => {
@@ -265,11 +270,20 @@ impl HostIo for FormatsHostIo {
         Ok(catalog.with_source_path(path.to_path_buf()))
     }
 
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        match &self.backend {
+            StorageBackend::Os { settings } => {
+                cadence_formats::midi_profile::discover_midi_profiles(settings)
+            }
+            StorageBackend::Virtual(inner) => inner.discover_midi_profiles(),
+        }
+    }
+
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         let bytes = self
             .read_bounded(path, MAX_MIDI_PROFILE_BYTES)
             .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        cadence_formats::midi_profile::parse_midi_profile_json(&bytes)
+        cadence_formats::midi_profile::parse_midi_profile_json(path, &bytes)
     }
 
     fn save_midi_profile(&self, path: &Path, profile: &MidiProfile) -> Result<()> {
@@ -287,7 +301,7 @@ impl HostIo for FormatsHostIo {
         target_dir: &Path,
     ) -> Result<BundleReport> {
         match &self.backend {
-            StorageBackend::Os => cadence_formats::bundle::save_portable_bundle(
+            StorageBackend::Os { .. } => cadence_formats::bundle::save_portable_bundle(
                 project, flags, asset_base, library, resolved, target_dir,
             ),
             StorageBackend::Virtual(inner) => {
@@ -312,14 +326,16 @@ impl HostIo for FormatsHostIo {
 
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
         match &self.backend {
-            StorageBackend::Os => store::next_session_take_path(takes_dir),
+            StorageBackend::Os { .. } => store::next_session_take_path(takes_dir),
             StorageBackend::Virtual(inner) => inner.next_session_take_path(takes_dir),
         }
     }
 
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
         match &self.backend {
-            StorageBackend::Os => cadence_formats::take::open_disk_journal_sink(path.to_path_buf()),
+            StorageBackend::Os { .. } => {
+                cadence_formats::take::open_disk_journal_sink(path.to_path_buf())
+            }
             StorageBackend::Virtual(inner) => {
                 let target = path.to_path_buf();
                 let io = Arc::clone(inner);
@@ -347,14 +363,14 @@ impl HostIo for FormatsHostIo {
 
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
         match &self.backend {
-            StorageBackend::Os => store::prune_takes_dir(takes_dir, max_keep),
+            StorageBackend::Os { .. } => store::prune_takes_dir(takes_dir, max_keep),
             StorageBackend::Virtual(inner) => inner.prune_takes_dir(takes_dir, max_keep),
         }
     }
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>> {
         match &self.backend {
-            StorageBackend::Os => cadence_core::sampler::load_sample_file(path, label),
+            StorageBackend::Os { .. } => cadence_core::sampler::load_sample_file(path, label),
             StorageBackend::Virtual(inner) => inner.load_sample_file(path, label),
         }
     }

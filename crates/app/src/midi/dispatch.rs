@@ -26,8 +26,11 @@ impl App {
         pickup_display_label: &str,
     ) -> ContinuousMidiStep {
         match mapping.mode {
-            MidiValueMode::RelativeSigned | MidiValueMode::RelativeOffset64 => {
-                let Some(delta) = mapping.mode.decode_relative_delta(raw_u8) else {
+            MidiValueMode::RelativeSigned
+            | MidiValueMode::RelativeOffset64
+            | MidiValueMode::RelativeSkip63 => {
+                let turned = mapping.mode.decode_relative_delta(raw_u8);
+                let Some(delta) = turned.filter(|delta| *delta != 0) else {
                     return ContinuousMidiStep::Ignore;
                 };
                 let sign = if mapping.invert { -1.0 } else { 1.0 };
@@ -335,11 +338,13 @@ impl App {
         raw_u8: u8,
     ) -> Result<(Outcome, String)> {
         if action == MidiTransportAction::NavigateControl {
-            let delta = mapping
-                .mode
-                .decode_relative_delta(raw_u8)
-                .unwrap_or(if raw_u8 >= 64 { 1 } else { -1 });
-            let steps = delta.unsigned_abs().max(1) as usize;
+            let delta = match mapping.mode.decode_relative_delta(raw_u8) {
+                Some(0) => return Ok((Outcome::default(), String::new())),
+                Some(clicks) => clicks,
+                None if raw_u8 >= 64 => 1,
+                None => -1,
+            };
+            let steps = usize::from(delta.unsigned_abs());
             let down = (delta > 0) ^ mapping.invert;
             let mut line1 = "Navigate".to_string();
             let mut line2 = String::new();

@@ -20,7 +20,7 @@ fn repo_root() -> PathBuf {
 
 #[derive(Clone, Copy)]
 enum TailExpectation {
-    /// Seamless looping showcase whose final beat plays at full energy into bar 1.
+    /// Seamless loop whose final beat plays at full energy into bar 1.
     Looping,
     /// Song ends with an outro fade/ring that drops at least 6 dB below main peak.
     Decays,
@@ -175,14 +175,14 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
 
 // The release gate renders the entire score. Debug builds start long scores
 // closer to the climax to exercise the transition into their final bars.
-struct Showcase {
+struct Example {
     slug: &'static str,
     tail: TailExpectation,
     debug_start: u64,
     performance: Option<(&'static str, u32)>,
 }
 
-impl Showcase {
+impl Example {
     const fn score(slug: &'static str, tail: TailExpectation, debug_start: u64) -> Self {
         Self {
             slug,
@@ -198,17 +198,27 @@ impl Showcase {
     }
 }
 
-const SHOWCASES: &[Showcase] = &[
-    Showcase::score("demo", TailExpectation::Decays, 832),
-    Showcase::score("shared-ground", TailExpectation::Looping, 320),
-    Showcase::score("midnight-pulse", TailExpectation::Looping, 320),
-    Showcase::score("glass-cathedral", TailExpectation::Decays, 320),
-    Showcase::score("iron-circuit", TailExpectation::Silent, 576),
-    Showcase::score("fivefold-live", TailExpectation::Silent, 704).with_take("set.take.jsonl", 2),
-    Showcase::score("meridian", TailExpectation::Looping, 0).with_take("lead.take.jsonl", 0),
-    Showcase::score("material-lab", TailExpectation::Silent, 0),
-    Showcase::score("drum-machines", TailExpectation::Looping, 384),
+const EXAMPLES: &[Example] = &[
+    Example::score("afterglow", TailExpectation::Decays, 832),
+    Example::score("material-sketch", TailExpectation::Looping, 0),
+    Example::score("shared-ground", TailExpectation::Looping, 320),
+    Example::score("midnight-pulse", TailExpectation::Looping, 320),
+    Example::score("glass-cathedral", TailExpectation::Decays, 320),
+    Example::score("iron-circuit", TailExpectation::Silent, 576),
+    Example::score("fivefold-live", TailExpectation::Silent, 704).with_take("set.take.jsonl", 2),
+    Example::score("meridian", TailExpectation::Looping, 0).with_take("lead.take.jsonl", 0),
+    Example::score("material-lab", TailExpectation::Silent, 0),
+    Example::score("drum-machines", TailExpectation::Looping, 384),
 ];
+
+fn file_names(dir: &Path, extension: &str) -> Vec<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten();
+    files
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == extension))
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect()
+}
 
 #[test]
 fn no_example_project_or_take_contains_absolute_sample_paths() {
@@ -221,12 +231,26 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
         );
     }
 
-    for example in SHOWCASES {
+    // A new song is checked too, here and for its sound.
+    let mut songs: Vec<String> = std::fs::read_dir(repo_root().join("examples"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().join("project.json").is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    let mut checked: Vec<&str> = EXAMPLES.iter().map(|example| example.slug).collect();
+    songs.sort();
+    checked.sort_unstable();
+    assert_eq!(checked, songs);
+
+    for example in EXAMPLES {
         let dir = repo_root().join("examples").join(example.slug);
         let project = dir.join("project.json");
         check_paths(&project, MAX_PROJECT_BYTES);
         load_project(&project).unwrap_or_else(|e| panic!("validate {}: {e:#}", project.display()));
         let takes = dir.join("takes");
+        let checked: Vec<_> = example.performance.iter().map(|(take, _)| *take).collect();
+        assert_eq!(checked, file_names(&takes, "jsonl"), "{}", example.slug);
         if takes.is_dir() {
             for entry in std::fs::read_dir(takes).unwrap() {
                 let path = entry.unwrap().path();
@@ -465,7 +489,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         LiveFlags::default(),
         proj_path.clone(),
         lib,
-        cadence::host::FormatsHostIo::default_os(),
+        cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
     app.save_project(&proj_path).unwrap();
@@ -582,7 +606,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         LiveFlags::default(),
         proj_path,
         live_lib,
-        cadence::host::FormatsHostIo::default_os(),
+        cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
 
@@ -607,20 +631,20 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
 }
 
 #[test]
-fn all_showcase_examples_and_takes_pass_signal_hygiene() {
+fn all_examples_and_takes_pass_signal_hygiene() {
     let sr = if cfg!(debug_assertions) {
         24_000
     } else {
         48_000
     };
     std::thread::scope(|scope| {
-        for showcase in SHOWCASES {
-            let Showcase {
+        for example in EXAMPLES {
+            let Example {
                 slug,
                 tail,
                 debug_start,
                 performance,
-            } = *showcase;
+            } = *example;
             let start = if cfg!(debug_assertions) {
                 debug_start
             } else {

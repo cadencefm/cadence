@@ -7,7 +7,7 @@ use cadence_app::App;
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 use cadence_core::material::Project;
-use cadence_core::midi_map::MidiProfile;
+use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog};
 use cadence_core::mixer::LiveFlags;
 use cadence_core::presets::{PresetCatalog, RackPreset};
 use cadence_core::rack::ModuleSampleKey;
@@ -19,7 +19,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// OS + `cadence-formats` [`HostIo`] for disk-backed `cadence-app` integration tests.
+/// OS + `cadence-formats` [`HostIo`] for disk-backed `cadence-app` integration tests. Settings go
+/// to a private folder instead of the ones on this machine.
 pub struct TestOsHostIo;
 
 pub fn test_os_host_io() -> Arc<dyn HostIo> {
@@ -83,10 +84,13 @@ impl HostIo for TestOsHostIo {
         Ok(())
     }
     fn config_path(&self) -> PathBuf {
-        cadence_formats::config::default_path()
+        let private = format!("cadence-app-tests-{}", std::process::id());
+        std::env::temp_dir().join(private).join("config.json")
     }
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
-        cadence_formats::config::save_user_config_default(config)
+        let path = self.config_path();
+        cadence_formats::config::save_user_config_to(&path, config)?;
+        Ok(path)
     }
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         cadence_formats::project::load_document(path)
@@ -128,6 +132,11 @@ impl HostIo for TestOsHostIo {
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
         cadence_formats::filter_grooves::save_filter_grooves_file(path, grooves)
+    }
+    fn discover_midi_profiles(&self) -> MidiProfileCatalog {
+        let shipped = repo_root().join("controllers");
+        let finds = cadence_formats::midi_profile::find_midi_profiles(&shipped);
+        MidiProfileCatalog::new(None, finds)
     }
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         cadence_formats::midi_profile::load_midi_profile(path)

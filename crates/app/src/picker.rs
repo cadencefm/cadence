@@ -4,6 +4,7 @@ use super::links_ui::LinkMenuAction;
 use super::verbs::Replace;
 use super::*;
 use crate::layout::TileId;
+use crate::midi::ProfileChoice;
 use crate::preview_browser::{FilterListKeyOutcome, FilterPicker};
 use crate::view::GraphCable;
 use cadence_core::domain::{NoteGate, Velocity};
@@ -115,7 +116,10 @@ pub(super) enum Purpose {
         is_input: bool,
         ports: Vec<Option<String>>,
     },
-    MidiProfile,
+    /// Profile IDs in list order. **Load** and **Save** follow them.
+    MidiProfile {
+        ids: Vec<String>,
+    },
     MidiPadMode,
     MidiAddMapping {
         targets: Vec<(cadence_core::midi_map::MidiTarget, String)>,
@@ -182,7 +186,7 @@ impl Purpose {
             Self::MacroBindTarget { .. } => "No binding added",
             Self::LinkMenu { .. } => "Links unchanged",
             Self::MixerAdd { .. } | Self::GraphAdd => "Nothing added",
-            Self::MidiPort { .. } | Self::MidiProfile | Self::MidiPadMode => {
+            Self::MidiPort { .. } | Self::MidiProfile { .. } | Self::MidiPadMode => {
                 "MIDI settings unchanged"
             }
             Self::MidiAddMapping { .. } => "No MIDI mapping added",
@@ -1807,48 +1811,55 @@ impl App {
     }
 
     pub(crate) fn open_midi_profile_picker(&mut self) -> Result<Outcome> {
-        use cadence_core::midi_map::MidiProfile;
-        let mut items: Vec<(Id, String, String)> = MidiProfile::BUILTIN_IDS
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                let prof = MidiProfile::by_id(id);
-                (
-                    i as Id,
-                    prof.name,
-                    format!(
-                        "{} bindings · feedback: {}",
-                        prof.mappings.len(),
-                        prof.feedback.label()
-                    ),
-                )
+        self.rescan_controllers();
+        let profiles = self.controllers().profiles();
+        let ids: Vec<String> = self
+            .controllers()
+            .profiles()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut items: Vec<(Id, String, String)> = (0..)
+            .zip(profiles)
+            .map(|(i, prof)| {
+                let detail = format!(
+                    "{} bindings · feedback: {}",
+                    prof.mappings.len(),
+                    prof.feedback.label()
+                );
+                (i, prof.name.clone(), detail)
             })
             .collect();
         items.push((
-            100,
+            ids.len() as Id,
             "Load Custom Profile (.midi.json)…".into(),
             "Browse or import a custom controller profile JSON via File Hub".into(),
         ));
         items.push((
-            101,
+            ids.len() as Id + 1,
             "Save Active Profile (.midi.json)…".into(),
             "Export active profile and user MIDI Learn mappings via File Hub".into(),
         ));
         let current = if self.midi().custom_profile().is_some() {
             None
         } else {
-            MidiProfile::BUILTIN_IDS
-                .iter()
-                .position(|&id| id == self.config().midi_profile)
+            ids.iter()
+                .position(|id| *id == self.config().midi_profile)
                 .map(|i| i as Id)
         };
         let cursor = current.unwrap_or(0) as usize;
+        let problem = self.midi_profile_problem().or_else(|| {
+            let mut warnings = self.controllers().warnings();
+            warnings.next().map(str::to_owned)
+        });
         self.open_picker(Picker {
-            purpose: Purpose::MidiProfile,
+            purpose: Purpose::MidiProfile { ids },
             title: "MIDI CONTROLLER PROFILE".into(),
             list: FilterPicker::new(items, cursor),
             current,
         });
+        if let Some(problem) = problem {
+            self.set_status(problem);
+        }
         Ok(Outcome::default())
     }
 
@@ -2461,7 +2472,7 @@ impl App {
                 | Purpose::MixerAdd { .. }
                 | Purpose::GraphAdd
                 | Purpose::MidiPort { .. }
-                | Purpose::MidiProfile
+                | Purpose::MidiProfile { .. }
                 | Purpose::MidiPadMode
                 | Purpose::MidiAddMapping { .. }
                 | Purpose::AudioOutput { .. }
@@ -2746,23 +2757,16 @@ impl App {
                     self.set_midi_out_port_choice(port)
                 }
             }
-            Purpose::MidiProfile => {
-                use cadence_core::midi_map::MidiProfile;
-                match chosen {
-                    100 => {
-                        self.open_file_hub_for_midi_profile_load();
-                        Outcome::default()
-                    }
-                    101 => {
-                        self.open_file_hub_for_midi_profile_save();
-                        Outcome::default()
-                    }
-                    idx => {
-                        let id = *MidiProfile::BUILTIN_IDS
-                            .get(idx as usize)
-                            .context("MIDI profile choice missing")?;
-                        self.request_switch_midi_profile(id)
-                    }
+            Purpose::MidiProfile { ids } => {
+                let chosen = chosen as usize;
+                if let Some(id) = ids.get(chosen) {
+                    self.request_midi_profile(ProfileChoice::Listed(id.clone()))?
+                } else if chosen == ids.len() {
+                    self.open_file_hub_for_midi_profile_load();
+                    Outcome::default()
+                } else {
+                    self.open_file_hub_for_midi_profile_save();
+                    Outcome::default()
                 }
             }
             Purpose::MidiPadMode => {

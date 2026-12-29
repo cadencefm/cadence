@@ -41,10 +41,10 @@ Wait for the 24-bit WAV to finish writing. Transport recording compensates for e
 
 Choose **MIDI** and select an input. Play a key and watch the MIDI monitor. Select an output if the controller accepts feedback. Try a profile before creating individual mappings.
 
-The port list refreshes automatically. Unplugging the input releases held notes. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
+The port list refreshes automatically. If you unplug the input, held notes stop within a few seconds, when your computer reports that it has gone. If a port disappears, Cadence reconnects when exactly one port with that name returns. Input and output reconnect independently. A controller can take a few seconds to start up after you plug it in. Its lights and display come back once it is ready. On a Mac, that works however quickly you plug it back in. Choose **Off** to stop using a port, or press `R` to rescan immediately. If Cadence reports dropped MIDI input during recording, listen back to that passage before relying on it. Cadence releases held hardware notes at the gap, but it cannot recover messages the device stream lost.
 
-- **Generic MIDI** gives you a starting point for your own bindings.
-- **Standard CC** maps eight focused controls, three lane outputs and Master gain. CC 74 is the first focused control. CCs 105–109 toggle the loop, stop, play or pause, toggle MIDI recording and tap tempo, respectively.
+- **Generic MIDI** gives you a starting point for your own bindings. It sends nothing to the controller.
+- **Standard CC** maps eight focused controls, three lane outputs and Master gain. It matches the knobs and faders of a MiniLab 3 in its Arturia program, and other controllers can be set to send the same numbers. CC 74 is the first focused control. CCs 105–109 toggle the loop, stop, play or pause, toggle MIDI recording and tap tempo, respectively. It sends nothing to the controller.
 - **Arturia MiniLab 3 (DAW)** adds display and pad feedback. In DAW mode, choose the controller’s input and feedback output. On the tested macOS setup both ports were named **Minilab3 MIDI**. Turn the knob below the display to navigate controls and press it to confirm. The four faders control the racks playing the first three lanes and Master. Lanes sharing a rack share its fader.
 
 Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first of the eight knobs controls **Filter Lift**. Focus a Sound Rack or effect and the same knobs can address its controls instead. Learn a target directly to keep a knob on one parameter. With **Pickup** enabled, move an absolute knob slowly toward the displayed software value to take control without a jump.
@@ -56,7 +56,30 @@ Try **Afterglow** with the Macros lens focused (`G` → `E` → `1`). The first 
 3. Test the mapping. To cancel while armed, press `M` again or `Esc`. To unlearn a user mapping, arm Learn on that target and press `X`.
 4. In **Devices → MIDI**, `C` opens the mapping target picker. A mapping row can be selected for re-learning. `W` inverts the focused mapping where supported. `R` rescans ports.
 
-Use **Save Active MIDI Profile** in File Hub or the palette to export the active profile and learned mappings. Use **Load Custom MIDI Profile** to import one.
+Use **Save Active MIDI Profile** in File Hub or the palette to keep everything you’ve learned with the profile. Press `Enter` to save it to your own controllers, ready for every song. Learn some more and save again to update the same file. If you type the name of another controller’s file, Cadence leaves that file alone. Press `F` on the save row to pick it in your system’s own dialog and replace it. Use **Load Custom MIDI Profile** to import one.
+
+### Add your controller to the list
+
+Give a controller its own profile and every song starts with its knobs where you expect them. A profile is one text file. Put it in the `controllers` folder beside your [settings file](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor), which on macOS is `~/Library/Application Support/cadence/controllers`. Create the folder if it isn’t there.
+
+The quickest start is to learn a few controls on **Generic MIDI**, then choose **Save Active MIDI Profile** and press `Enter`. That makes `my_controller.midi.json` in the folder, and the new controller is in use at once. Give it a `"name"` of your own in a text editor whenever you like. You can also write one by hand. This one, saved as `studio_keys.midi.json`, puts two knobs on the first two focused controls and a button on play.
+
+```json
+{
+  "name": "Studio Keys",
+  "mappings": [
+    { "source": { "kind": "cc", "cc": 20 }, "target": { "kind": "focused_macro", "slot": 0 } },
+    { "source": { "kind": "cc", "cc": 21 }, "target": { "kind": "focused_macro", "slot": 1 } },
+    { "source": { "kind": "cc", "cc": 41 }, "mode": "trigger", "target": { "kind": "transport", "action": "play_pause" } }
+  ]
+}
+```
+
+Open the **Profile** picker in **Devices → MIDI** and choose **Studio Keys**. Turn the first knob and watch the control it moves. The picker reads the folder each time you open it. Edit the file while the song plays, open the picker and your change is live. If a slip makes the file unreadable, the status line says what is wrong, your controls keep working as they last did, and saving leaves the file for you to fix.
+
+- Cadence knows a profile by its file name. To change one that came with Cadence, choose it, learn over it and save. Yours takes its place. Delete your file to bring the original back. If yours is in use, its controls stay until you choose another profile or restart Cadence. The profiles that came with it are `standard_cc.midi.json` and `minilab3_daw.midi.json`.
+- To answer only one MIDI channel, add `"channel"` to a source. Files count channels from 0, so channel 1 is `0`.
+- If your controller’s pads light up when they are sent notes, add `"feedback": "standard_cc_note"`. Leave it out for a synth, which would play those notes.
 
 ### Record MIDI notes and automation
 
@@ -84,7 +107,9 @@ cc 1 74 64
 
 Channels run from 1 to 16. Notes, controllers and program numbers run from 0 to 127. Use a velocity of 1 to 127 for `on`. With Pickup active, send values near the current macro position first. Run `cadence-midi --help` for pitch bend, program change and transport commands.
 
-For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
+For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Choose **Arturia MiniLab 3 (DAW)** to see them, since Standard CC sends nothing back. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
+
+To hear what a loose cable does to a held note, press a key with `on 1 60 96`, then type `unplug`. The note stops when Cadence notices. Type `plug 3000` to plug the controller back in. It then ignores everything for three seconds, about as long as a MiniLab 3 takes to start. With the MiniLab 3 profile, the display and lights come back as `FEEDBACK` lines.
 
 ### Save a performance from your controller
 
@@ -112,11 +137,11 @@ Open it in a text editor to change a note or a velocity. If the good part starts
 
 The file keeps played time. It does not know the song’s tempo or bar lines.
 
-Other devices can come and go while you record. If the controller itself is unplugged, the recording ends within about a second, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
+Other devices can come and go while you record. If the controller itself is unplugged and stays that way, the recording ends within a few seconds, along with any keys you were holding, and keeps what arrived. If messages are lost, the recorder says how many, marks the place in the file and releases the keys that were down, as Cadence does. It leaves out aftertouch, which Cadence does not use, and tells you how many messages that was. It never replaces an existing file. If you stop before playing anything, it says so and saves no file, so the name stays free.
 
 ## Set studio defaults
 
-Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `Cmd/Ctrl+S` in Settings saves the configuration.
+Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `R` puts every setting back to its default, after asking. `Cmd/Ctrl+S` in Settings saves the configuration.
 
 Preferences are shared across projects. Launch with a separate [configuration path](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor) for a test setup. If Cadence reports an unreadable configuration, it starts with defaults and suppresses automatic writes. Copy the original file before saving replacement settings.
 

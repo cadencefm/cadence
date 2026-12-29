@@ -420,14 +420,9 @@ impl Preferences {
     pub(crate) fn profile_path(&mut self, path: &Path) {
         self.config.midi_profile_path = Some(path.to_owned());
     }
-    pub(crate) fn builtin_profile(&mut self, id: &str, clear: bool) -> MidiProfile {
-        let profile = MidiProfile::by_id(id);
+    pub(crate) fn listed_profile(&mut self, id: String) {
         self.config.midi_profile_path = None;
-        self.config.midi_profile.clone_from(&profile.id);
-        if clear {
-            self.clear_mappings();
-        }
-        profile
+        self.config.midi_profile = id;
     }
 
     pub(crate) fn clear_mappings(&mut self) -> usize {
@@ -481,14 +476,9 @@ impl Preferences {
     }
 
     fn next_mapping_id(&self) -> Result<u64> {
-        const USER_MAPPING_BASE: u64 = 1000;
-        self.config
-            .midi_mappings
-            .iter()
-            .map(|m| m.id)
-            .max()
-            .unwrap_or(USER_MAPPING_BASE)
-            .checked_add(1)
+        let last = self.config.midi_mappings.iter().map(|m| m.id).max();
+        last.map_or(Some(0), |id| id.checked_add(1))
+            .map(|next| next.max(MidiMapping::FIRST_LEARNED_ID))
             .context("MIDI mapping identity space exhausted")
     }
     fn overlaps(a: &MidiMapping, b: &MidiMapping) -> bool {

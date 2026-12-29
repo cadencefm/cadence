@@ -2,7 +2,7 @@
 //! its whole tree, so missing content never leaks in from the build checkout.
 use std::path::{Path, PathBuf};
 
-/// Parent of `presets`, `factory-samples` and `examples` for this executable.
+/// Parent of `presets`, `controllers`, `factory-samples` and `examples` for this executable.
 pub fn bundled_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     resolve(
@@ -27,7 +27,7 @@ fn resolve(exe: Option<&Path>, workspace: Option<&Path>) -> Option<PathBuf> {
         // Cargo also creates an examples directory containing compiled binaries.
         if dir.join("presets").is_dir()
             || dir.join("factory-samples").is_dir()
-            || dir.join("examples/demo/project.json").is_file()
+            || dir.join("examples/afterglow/project.json").is_file()
         {
             return Some(dir.to_path_buf());
         }

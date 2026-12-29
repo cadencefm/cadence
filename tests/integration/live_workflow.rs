@@ -77,7 +77,7 @@ fn afterglow_fader_drag_updates_playback_and_undo_restores_the_mix() {
     use cadence_core::mixer::{OutParam, RackRef};
     use std::time::Instant;
 
-    let path = crate::common::repo_root().join("examples/demo/project.json");
+    let path = crate::common::repo_root().join("examples/afterglow/project.json");
     let (project, flags) = cadence_formats::project::load_document(&path).unwrap();
     let lead = project
         .voice_racks()
@@ -86,14 +86,7 @@ fn afterglow_fader_drag_updates_playback_and_undo_restores_the_mix() {
     let rack = RackRef::Rack(lead.id);
     let original = lead.out.gain;
     let library = crate::common::factory_sample_library(Some(&path), true);
-    let mut app = App::with_host_io(
-        project,
-        flags,
-        path,
-        library,
-        cadence::host::FormatsHostIo::default_os(),
-    )
-    .unwrap();
+    let mut app = App::with_host_io(project, flags, path, library, crate::common::os_io()).unwrap();
     app.ensure_samples_ready().unwrap();
     playing_live(&mut app);
 

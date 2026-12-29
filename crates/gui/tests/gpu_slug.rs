@@ -314,7 +314,7 @@ fn headless_metal_slug_on_demand_unicode_and_overlay_bloom() {
     );
 }
 
-fn build_slug_showcase_display_list(
+fn build_slug_specimen_display_list(
     logical_w: f32,
     logical_h: f32,
     scale: f32,
@@ -504,7 +504,7 @@ fn build_slug_showcase_display_list(
         TextAlign::Left,
     );
 
-    const SHOWCASE_SYMBOLS: [(&str, &str); 20] = [
+    const SPECIMEN_SYMBOLS: [(&str, &str); 20] = [
         ("▶", "Play"),
         ("■", "Stop"),
         ("◉", "Record"),
@@ -529,7 +529,7 @@ fn build_slug_showcase_display_list(
     let cols = 5usize;
     let cell_w = (right_top.w - 28.0) / cols as f32;
     let cell_h = 68.0;
-    for (idx, (sym, name)) in SHOWCASE_SYMBOLS.into_iter().enumerate() {
+    for (idx, (sym, name)) in SPECIMEN_SYMBOLS.into_iter().enumerate() {
         let c = idx % cols;
         let r = idx / cols;
         let cell = Rect::new(
@@ -639,19 +639,19 @@ fn headless_metal_slug_renders_both_families_scales_and_themes_cleanly() {
                 (Theme::studio_light(), "light"),
             ] {
                 let dl =
-                    build_slug_showcase_display_list(logical_w, logical_h, scale, family, &theme);
+                    build_slug_specimen_display_list(logical_w, logical_h, scale, family, &theme);
                 assert_eq!(dl.first_missing_glyph(), None);
                 let rgba = gpu
                     .render_display_list_rgba8(&dl, &theme)
-                    .expect("render Slug showcase");
+                    .expect("render Slug specimen");
                 let ratio = distinct_pixel_ratio(&rgba, theme.surface.canvas);
                 assert!(
                     ratio > 0.15,
-                    "Slug showcase ({fam_tag} {theme_tag} {dpi_tag}) must render rich vector content (ratio={ratio:.4})"
+                    "Slug specimen ({fam_tag} {theme_tag} {dpi_tag}) must render rich vector content (ratio={ratio:.4})"
                 );
                 if theme_tag != "neon" && fam_tag == "intel" {
                     maybe_save_png(
-                        &format!("slug_showcase_{fam_tag}_{theme_tag}_{dpi_tag}.png"),
+                        &format!("slug_specimen_{fam_tag}_{theme_tag}_{dpi_tag}.png"),
                         phys_w,
                         phys_h,
                         &rgba,

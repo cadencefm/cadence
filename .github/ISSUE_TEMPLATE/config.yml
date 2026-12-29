@@ -5,7 +5,7 @@ contact_links:
     about: Check work by area and add new evidence to a matching issue.
   - name: GitHub Discussions
     url: https://github.com/cadencefm/cadence/discussions
-    about: Ask questions, share showcase tracks/presets, or discuss open-ended musical ideas
+    about: Ask questions, share tracks/presets, or discuss open-ended musical ideas
   - name: Cadence Documentation
     url: https://cadence.fm/
     about: Read the User Guide, Keymap Spec, DSP & Engine Spec, and CLI reference

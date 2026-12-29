@@ -35,10 +35,10 @@ jobs:
           lfs: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Verify flagship screenshots (PR check)
+      - name: Verify docs screenshots (PR check)
         if: github.event_name == 'pull_request'
         run: cargo run --no-default-features --features gui --example render-docs-screenshots -- --check
-      - name: Render all flagship screenshots with live 48 kHz telemetry
+      - name: Render all docs screenshots with live 48 kHz telemetry
         if: github.event_name == 'workflow_dispatch'
         run: cargo run --no-default-features --features gui --example render-docs-screenshots
       - name: Show screenshot diff summary
@@ -71,5 +71,5 @@ jobs:
             --base main \
             --head "$branch" \
             --title "docs: refresh Metal GPU screenshots" \
-            --body "Regenerated all flagship screenshots via \`cargo run --no-default-features --features gui --example render-docs-screenshots\` on \`macos-latest\`." \
+            --body "Regenerated all docs screenshots via \`cargo run --no-default-features --features gui --example render-docs-screenshots\` on \`macos-latest\`." \
             || echo "PR already open for $branch; branch updated."

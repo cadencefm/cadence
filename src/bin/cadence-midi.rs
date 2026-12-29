@@ -21,6 +21,9 @@ Enter one command per line. Channels are 1–16. Other MIDI bytes are 0–127.
                               A time that goes back starts a new count
   play FILE                   Perform a file of the commands above, then release its keys.
                               In a terminal, any new line stops it
+  unplug                      Pull the cable out without releasing any keys
+  plug MILLISECONDS           Plug it back in. It ignores everything while it starts, which
+                              takes this long. A MiniLab 3 needs about 3000
   quit                        Release held keys and close both ports
 
 Record a file from a real controller with cadence-midi-log.
@@ -125,11 +128,18 @@ mod controller {
         ControlFlow::Continue(())
     }
 
+    #[derive(Debug, PartialEq)]
+    enum Act {
+        Send(MidiMessage),
+        Unplug,
+        Plug(Duration),
+    }
+
     /// Runs one command after another until `quit` or the end of input.
     fn session(
         mut lines: Lines,
         mut out: impl Write,
-        mut send: impl FnMut(MidiMessage) -> Result<()>,
+        mut act: impl FnMut(Act) -> Result<()>,
     ) -> Result<()> {
         let mut clock = Clock::default();
         while let Some(line) = lines.next() {
@@ -147,11 +157,15 @@ mod controller {
                         if lines.typed {
                             writeln!(out, "PLAYING {} · press Enter to stop", path.display())?;
                         }
-                        performance.play(|time| lines.pause(time), &mut send)
+                        performance.play(|time| lines.pause(time), |m| act(Act::Send(m)))
                     }
                     Err(err) => Err(err),
                 },
-                Ok(Some(Command::Step(step))) => clock.perform(step, sleep, &mut send).map(drop),
+                Ok(Some(Command::Step(step))) => clock
+                    .perform(step, sleep, |message| act(Act::Send(message)))
+                    .map(drop),
+                Ok(Some(Command::Unplug)) => act(Act::Unplug),
+                Ok(Some(Command::Plug(starting))) => act(Act::Plug(starting)),
                 Err(err) => Err(err),
             };
             match result {
@@ -191,8 +205,10 @@ mod controller {
                 Ok(())
             },
         )?;
-        let result = session(Lines::from_stdin(), io::stdout(), |message| {
-            port.send(message)
+        let result = session(Lines::from_stdin(), io::stdout(), |act| match act {
+            Act::Send(message) => port.send(message),
+            Act::Unplug => port.unplug(),
+            Act::Plug(starting) => port.plug(starting),
         });
         drop(port);
         feedback
@@ -208,35 +224,35 @@ mod controller {
     mod tests {
         use super::*;
 
-        const PRESS: MidiMessage = MidiMessage::NoteOn {
+        const PRESS: Act = Act::Send(MidiMessage::NoteOn {
             channel: 0,
             note: 60,
             velocity: 96,
-        };
-        const RELEASE: MidiMessage = MidiMessage::NoteOff {
+        });
+        const RELEASE: Act = Act::Send(MidiMessage::NoteOff {
             channel: 0,
             note: 60,
-        };
+        });
 
         /// The outcome, what was printed and what was sent when `input` arrives at once.
-        fn run(input: &[&str], typed: bool) -> (Result<()>, String, Vec<MidiMessage>) {
+        fn run(input: &[&str], typed: bool) -> (Result<()>, String, Vec<Act>) {
             let (lines, received) = mpsc::sync_channel(QUEUE_DEPTH);
             for &line in input {
                 lines.send(Ok(line.to_owned())).unwrap();
             }
             drop(lines);
             let next = None;
-            let (mut out, mut sent) = (Vec::new(), Vec::new());
+            let (mut out, mut acts) = (Vec::new(), Vec::new());
             let lines = Lines {
                 received,
                 next,
                 typed,
             };
-            let result = session(lines, &mut out, |message| {
-                sent.push(message);
+            let result = session(lines, &mut out, |act| {
+                acts.push(act);
                 Ok(())
             });
-            (result, String::from_utf8(out).unwrap(), sent)
+            (result, String::from_utf8(out).unwrap(), acts)
         }
 
         #[test]
@@ -264,6 +280,15 @@ mod controller {
             assert!(result.is_err());
             assert_eq!(sent, [PRESS, RELEASE, PRESS]);
             assert_eq!(out, "OK\nOK\n");
+        }
+
+        #[test]
+        fn a_script_pulls_the_cable_and_plugs_it_back_in() {
+            let (result, _, acts) = run(&["on 1 60 96", "unplug", "plug 3000"], false);
+            result.unwrap();
+            let starting = Duration::from_secs(3);
+            assert_eq!(acts, [PRESS, Act::Unplug, Act::Plug(starting)]);
+            assert!(run(&["plug"], false).0.is_err());
         }
 
         #[test]

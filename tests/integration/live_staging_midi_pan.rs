@@ -15,6 +15,7 @@ use cadence_core::params::{InstrumentParam, ModuleParam, ParamRef, ValueMode};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_engine::midi::encode_feedback;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1057,6 +1058,9 @@ fn midi_pad_mutes_reflect_staged_state_profile_validation_and_config_persistence
 fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let io = Arc::new(MemoryHostIo::new(dir.path()));
+    let shipped = crate::common::repo_root().join("controllers");
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(&shipped));
+    let controllers = io.discover_midi_profiles();
     let mut app = App::new_with_host_io(
         Project::demo(),
         dir.path().join("midi_deck.json"),
@@ -1222,17 +1226,17 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`w` must toggle invert on selected user mapping"
     );
 
-    // Switching built-in Profile while user mappings exist triggers Confirm overlay!
+    // Switching Profile while user mappings exist triggers Confirm overlay!
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 2,
         activate: true,
     })
     .unwrap();
-    keys(&mut app, ["Down", "Enter"]);
+    keys(&mut app, ["Up", "Enter"]);
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
-        "Switching built-in Profile with user mappings must open Confirm overlay"
+        "Switching Profile with user mappings must open Confirm overlay"
     );
     keys(&mut app, ["Esc"]);
     assert_eq!(app.mode_name(), "STUDIO");
@@ -1246,7 +1250,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let custom_path = dir.path().join("my-rig.midi.json");
     app.apply_file_dialog_result(
         cadence_app::FileDialogRequest::SaveMidiProfile {
-            default_name: "my-rig.midi.json".into(),
+            suggested: custom_path.clone(),
         },
         custom_path.clone(),
     )
@@ -1256,6 +1260,10 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         app.config().midi_profile_path.as_deref(),
         Some(custom_path.as_path()),
         "Saving custom profile must persist midi_profile_path in UserConfig"
+    );
+    assert!(
+        app.config().midi_mappings.is_empty(),
+        "the file holds the learned mapping now"
     );
     let persisted_cfg = io.saved_config().expect("persisted UserConfig");
     assert_eq!(
@@ -1290,14 +1298,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "apply_config must reload custom .midi.json mappings automatically"
     );
 
-    // 7. `X` opens Confirm overlay to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
-    keys(&mut app, ["X"]);
-    assert_eq!(app.mode_name(), "CONFIRM");
-    keys(&mut app, ["y"]);
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert!(app.config().midi_mappings.is_empty());
-
-    // Add a user mapping and delete it with `x`.
+    // 7. `x` deletes one user mapping. `X` opens the Confirm overlay to clear them all.
     let mut fixture = app.config().clone();
     fixture.show_output_monitor = app.monitor_visible();
     fixture.midi_mappings.push(MidiMapping::new(
@@ -1314,7 +1315,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
             },
         },
     ));
-    app.apply_config(fixture).unwrap();
+    app.apply_config(fixture.clone()).unwrap();
     app.set_config_persist_on_change(false);
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
@@ -1326,9 +1327,15 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         app.config().midi_mappings.is_empty(),
         "`x` must delete the focused user mapping"
     );
+    app.apply_config(fixture).unwrap();
+    keys(&mut app, ["X"]);
+    assert_eq!(app.mode_name(), "CONFIRM");
+    keys(&mut app, ["y"]);
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(app.config().midi_mappings.is_empty());
 
-    // 8. Built-in `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
-    let std_profile = cadence_core::midi_map::MidiProfile::standard_cc();
+    // 8. `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
+    let std_profile = controllers.find("standard_cc").unwrap();
     let master_cc = std_profile
         .mappings
         .iter()
@@ -1365,4 +1372,39 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         (after_master - before_master).abs() > 0.1 && after_master > 0.05 && after_master < before_master,
         "standard_cc Master Gain CC=64 must lower Master out gain cleanly (before={before_master}, after={after_master})"
     );
+}
+
+/// The device is unknown: a synth would play what it is sent, and a loopback port would return
+/// it to Cadence as playing.
+#[test]
+fn playing_a_controller_without_a_profile_of_its_own_sends_it_nothing() {
+    for profile in ["generic", "standard_cc"] {
+        let mut app =
+            crate::common::app_with_controllers(Project::demo(), PathBuf::from("test.json"));
+        let mut sent = app
+            .apply(Action::SetMidiProfile {
+                profile: profile.into(),
+            })
+            .unwrap()
+            .midi_feedback;
+        let pad = MidiMessage::NoteOn {
+            channel: 9,
+            note: 36,
+            velocity: 100,
+        };
+        let knob = MidiMessage::Control {
+            channel: 0,
+            controller: 74,
+            value: 64,
+        };
+        for message in [pad, knob, MidiMessage::Mmc { command: 0x02 }] {
+            sent.extend(app.handle_midi(message).unwrap().midi_feedback);
+        }
+        let protocol = app.active_midi_feedback_protocol();
+        let packets: Vec<_> = sent
+            .iter()
+            .flat_map(|event| encode_feedback(protocol, event))
+            .collect();
+        assert!(packets.is_empty(), "{profile}: {packets:?}");
+    }
 }

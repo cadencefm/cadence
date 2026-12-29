@@ -1,12 +1,11 @@
-//! Reproducible builder for Cadence's Acid Electro / Hardware Groovebox flagship showcase:
-//! **"Iron Circuit"**.
+//! Reproducible builder for **"Iron Circuit"**, an acid electro / hardware groovebox example.
 //!
 //! 48 bars · 132 BPM · A natural minor (~1:27 full hardware-groovebox journey).
 //!
-//! Showcases Cadence capabilities musically:
+//! Puts these to musical use:
 //! - Unified modular `RackPatch` instruments together: dual drum kits (`TR-808` + `TR-909` with
 //!   per-note `TransformOp::Control` locks & continuous modulations), standalone sampler (`Electro Stab`
-//!   using `../../examples/demo/samples/brass-pad.wav`), and 3 sculpted modular synth Racks
+//!   using `../../examples/afterglow/samples/brass-pad.wav`), and 3 sculpted modular synth Racks
 //!   (`Acid 303` with native `AcidLowPass` velocity accent, `Fold Bass`, `Gate Pad`).
 //! - Nested `Group -> Group` DAG routing:
 //!   `808 Kit` + `909 Kit` -> `Percussion` Group -> `Rhythm` Group (joined by `Fold Bass`) -> `Master`,
@@ -624,7 +623,7 @@ fn electro_stab_rack() -> RackPatch {
                 1,
                 "Sampler",
                 ModuleKind::Sampler(SamplerModule {
-                    path: Some("../../examples/demo/samples/brass-pad.wav".into()),
+                    path: Some("../../examples/afterglow/samples/brass-pad.wav".into()),
                     root_midi: 60,
                     coarse_semitones: 0,
                     fine_cents: 0.0,
@@ -3182,10 +3181,10 @@ pub fn build() -> Result<Project> {
 }
 
 #[cfg(not(test))]
-#[path = "../support/showcase.rs"]
-mod showcase;
+#[path = "../support/recipe.rs"]
+mod recipe;
 
 #[cfg(not(test))]
 fn main() -> Result<()> {
-    showcase::run("iron-circuit", build)
+    recipe::run("iron-circuit", build)
 }

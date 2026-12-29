@@ -1,4 +1,5 @@
-use crate::common;
+use crate::common::{self, cadence};
+use cadence_app::{Action, App};
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
 use cadence_core::mixer::LiveFlags;
@@ -6,7 +7,7 @@ use cadence_core::store::SessionDir;
 use cadence_core::take::{Take, TakeChange};
 use cadence_engine::audio::{render_schedule_pcm, RenderReport};
 use cadence_formats::project::{load_document, load_project, save_document, SessionRecovery};
-use cadence_formats::take::load_take;
+use cadence_formats::take::{load_take, save_take};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -16,33 +17,18 @@ use std::{
 };
 use tempfile::tempdir;
 
-#[path = "../../examples/demo/build.rs"]
+#[path = "../../examples/afterglow/build.rs"]
 mod afterglow;
 #[path = "../../examples/glass-cathedral/build.rs"]
 mod glass_cathedral;
 #[path = "../../examples/iron-circuit/build.rs"]
 mod iron_circuit;
 
-fn exported_demo() -> Project {
-    Project::demo()
-}
 fn save(project: &Project, path: &Path) {
     let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(path));
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
         .save_project(path)
         .unwrap();
-}
-
-fn cadence(directory: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    command
-        .current_dir(directory)
-        .env("HOME", directory)
-        .env("XDG_CONFIG_HOME", directory.join(".config"))
-        .env_remove("CADENCE_CONFIG_PATH")
-        .env_remove("CADENCE_CTL_SOCK")
-        .stdin(Stdio::null());
-    command
 }
 
 /// Run checked-in scripts from a private working directory. Relative take
@@ -85,9 +71,13 @@ fn stdio(directory: &Path, input: Vec<u8>) -> Output {
 }
 
 fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
-    let mut child = cadence(directory)
-        .args(["--stdio", "--silent"])
-        .args(args)
+    let mut command = cadence(directory);
+    command.args(["--stdio", "--silent"]).args(args);
+    feed(&mut command, input)
+}
+
+fn feed(command: &mut Command, input: Vec<u8>) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -99,6 +89,44 @@ fn stdio_with(directory: &Path, args: &[&str], input: Vec<u8>) -> Output {
     let output = child.wait_with_output().unwrap();
     writer.join().unwrap().unwrap();
     output
+}
+
+#[test]
+fn a_take_or_recovered_work_does_without_the_song_that_opens_at_launch() {
+    let work = InterruptedSong::with_tempos(&[151.0]);
+    let root = work.dir.path();
+    let program = root.join("Bare.app/Contents/MacOS/cadence");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_cadence"), &program).unwrap();
+    let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(4);
+    app.apply(Action::Stop).unwrap();
+    save_take(&root.join("jam.take.jsonl"), &app.current_take().unwrap()).unwrap();
+    let run = |args: &str| {
+        common::cadence_at(&program, root)
+            .args(["--silent", "--sample-roots-only"])
+            .args(args.split(' '))
+            .output()
+            .unwrap()
+    };
+    assert_success(&run("--take jam.take.jsonl --render jam.wav"));
+    assert_success(&run("--session-dir session --recover --check"));
+
+    // Without either, there is nothing to check or write.
+    for args in [
+        "--check",
+        "--render song.wav",
+        "--take jam.take.jsonl --render other.wav --check",
+        "--take jam.take.jsonl --render other.wav --output other.json",
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("material-sketch"), "{args}: {said}");
+    }
+    assert!(!root.join("other.json").exists() && !root.join("song.wav").exists());
 }
 
 #[test]
@@ -164,10 +192,10 @@ impl InterruptedSong {
     fn with_tempos(tempos: &[f64]) -> Self {
         let dir = tempdir().unwrap();
         let song = dir.path().join("song.json");
-        save(&exported_demo(), &song);
+        save(&Project::demo(), &song);
         let session = SessionDir::at(dir.path().join("session"));
         for &bpm in tempos {
-            let mut project = exported_demo();
+            let mut project = Project::demo();
             project.bpm = cadence_core::domain::Bpm::new(bpm).unwrap();
             SessionRecovery::open(session.acquire_lock().unwrap())
                 .unwrap()
@@ -258,6 +286,22 @@ fn recovered_status_tells_what_each_way_of_keeping_the_work_does() {
         "Undo reverts",
     ] {
         assert!(status(&state).contains(promise), "{}", status(&state));
+    }
+
+    // Something else that went wrong at launch comes first, but doesn't take its place.
+    let settings = work.dir.path().join("settings.json");
+    fs::write(&settings, r#"{"midi_profile":"studio_keys"}"#).unwrap();
+    let mut command = cadence(work.dir.path());
+    command
+        .env("CADENCE_CONFIG_PATH", settings)
+        .args(["--stdio", "--silent", "--recover"])
+        .args(["--project", "song.json", "--session-dir", "session"]);
+    let ask = format!("{}\n", json!({"action":{"op":"get_state"}}));
+    let output = feed(&mut command, ask.into_bytes());
+    assert_success(&output);
+    let state = responses(&output).pop().unwrap();
+    for said in ["studio_keys", "Save replaces the saved song"] {
+        assert!(status(&state).contains(said), "{}", status(&state));
     }
 
     let beside = work.dir.path().join("recovered.json");
@@ -372,7 +416,7 @@ fn script_conflicts_and_invalid_edits_preserve_the_last_valid_revision() {
 
     let mut expected = Project::demo();
     expected.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
-    let mut saved_expected = exported_demo();
+    let mut saved_expected = Project::demo();
     saved_expected.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
     assert_eq!(load_project(&saved).unwrap(), saved_expected);
     assert_eq!(
@@ -392,13 +436,7 @@ fn script_save_load_and_output_round_trip_the_edited_score() {
     let checkpoint = directory.path().join("checkpoint.json");
     let final_score = directory.path().join("final.json");
     let script = directory.path().join("requests.jsonl");
-    let output = cadence(directory.path())
-        .arg("--write-demo")
-        .arg(&original)
-        .output()
-        .unwrap();
-    assert_success(&output);
-    assert_eq!(load_project(&original).unwrap(), exported_demo());
+    save(&Project::demo(), &original);
     write_script(
         &script,
         &[
@@ -428,12 +466,12 @@ fn script_save_load_and_output_round_trip_the_edited_score() {
     assert_eq!(lines[4]["revision"], 3);
     assert_eq!(lines[4]["bpm"], 99.0);
     assert_eq!(lines[6]["revision"], 4);
-    let mut expected = exported_demo();
+    let mut expected = Project::demo();
     expected.bpm = cadence_core::domain::Bpm::new(132.0).unwrap();
     expected.title = cadence_core::domain::SongName::parse("Retained relationships").unwrap();
     assert_eq!(load_project(&checkpoint).unwrap(), expected);
     assert_eq!(load_project(&final_score).unwrap(), expected);
-    assert_eq!(load_project(&original).unwrap(), exported_demo());
+    assert_eq!(load_project(&original).unwrap(), Project::demo());
 }
 
 #[test]
@@ -658,10 +696,20 @@ fn stdio_recovers_after_oversized_and_invalid_lines_and_accepts_eof() {
 }
 
 #[test]
+fn launching_without_a_song_opens_material_sketch() {
+    let directory = tempdir().unwrap();
+    let output = cadence(directory.path()).arg("--check").output().unwrap();
+    assert_success(&output);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["title"], "Material Sketch");
+    assert_eq!(report["ready"], true);
+}
+
+#[test]
 fn conflicting_modes_are_rejected_before_any_file_is_written() {
     let directory = tempdir().unwrap();
     let output = cadence(directory.path())
-        .args(["--write-demo", "ignored.json", "--check"])
+        .args(["--stdio", "--output", "ignored.json", "--check"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -1069,7 +1117,7 @@ fn independent_timed_sessions_preserve_the_active_launch_and_render_identically(
         let input = dir.path().join("input.json");
         let output = dir.path().join("authored.json");
         let script = dir.path().join("perform.keys.jsonl");
-        save_document(&input, &exported_demo(), &LiveFlags::default()).unwrap();
+        save_document(&input, &Project::demo(), &LiveFlags::default()).unwrap();
         write_script(
             &script,
             &[
@@ -1342,7 +1390,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     use cadence_core::take::TakeJournal;
 
     let dir = tempdir().unwrap();
-    let project = exported_demo();
+    let project = Project::demo();
     let project_path = dir.path().join("song.json");
     save(&project, &project_path);
 
@@ -1881,7 +1929,7 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
 
     // 1. Clean demo project reports an empty `control_warnings` array and zero warnings on stderr.
     let clean_path = dir.path().join("clean.json");
-    save(&exported_demo(), &clean_path);
+    save(&Project::demo(), &clean_path);
     let clean_out = cadence(dir.path())
         .arg("--project")
         .arg(&clean_path)
@@ -2046,12 +2094,12 @@ fn check_example_recipe(root: &Path, dir: &Path, slug: &str) {
         ("build.jsonl", command)
     } else {
         let build = match slug {
-            "demo" => afterglow::build,
+            "afterglow" => afterglow::build,
             "glass-cathedral" => glass_cathedral::build,
             "iron-circuit" => iron_circuit::build,
             // These scores are authored directly. Meridian's performance
             // and Fivefold's setup and performance have separate replay tests.
-            "meridian" | "midnight-pulse" | "fivefold-live" => return,
+            "material-sketch" | "meridian" | "midnight-pulse" | "fivefold-live" => return,
             _ => panic!("Declare the authoring source of examples/{slug}/project.json"),
         };
         let rebuilt = build().unwrap_or_else(|e| panic!("examples/{slug}/build.rs: {e:#}"));

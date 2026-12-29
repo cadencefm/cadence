@@ -12,7 +12,7 @@ Each pull request to `main` runs formatting, Clippy, Rustdoc, the book, the full
 
 A change to the workspace version in `Cargo.toml` also requires the macOS workspace and release audio checks. Pushes to `rc/**` and manual CI runs cover both platforms. Tests that record and play through the system’s own MIDI ports run on macOS only. To request a native check on a branch, run `gh workflow run ci.yml --ref <branch>`. Pages deploys separately from `main`.
 
-Before tagging, verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
+Before tagging, [clear the open follow-ups](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md#follow-ups). Then verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
 
 ## Project capacity
 
@@ -68,11 +68,12 @@ Structural invariants — crate dependency firewalls, zero `serde` inside core/e
 | 1 | `cargo fmt --all -- --check` | Uniform formatting across all crates, tests, and examples |
 | 2 | `cargo clippy --workspace --all-targets -- -D warnings` | Zero lint warnings across default features (`audio`, `midi`, `gui`, `rbs`) |
 | 3 | `cargo clippy --no-default-features --all-targets -- -D warnings` | Zero lint warnings in minimal headless configuration |
+| 3a | `cargo clippy --workspace -- -D warnings` | The program builds without the test fixtures that tests and examples switch on |
 | 4 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Rustdoc rejects warnings such as unresolved references to Rust items. |
 | 5 | `cargo test -p cadence-engine --lib` | Debug stack safety (heap-boxed engine, voice pool, router, scratch, and active effects), `CheckedAllocator` zero-RT-allocation/drop proofs, and engine/routing contracts |
 | 5a | `cargo test -p cadence-engine --no-default-features --lib` | Run the engine unit suite, including silent metering, without device backends. Linux CI checks this independently of the root headless build. |
 | 6 | `cargo test --workspace` | Full workspace unit, integration, protocol, and headless Metal/Vulkan GPU suites |
-| 7 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and showcase signal hygiene |
+| 7 | `cargo test --profile release-fast --no-default-features --test audio_invariants` | Release-mode determinism, offline-vs-real-time parity, pan/limiter/headroom laws, mixed-meter & sub-step timing, asset portability, and signal hygiene of the shipped examples |
 | 8 | Visual PNG inspection *(on GUI edits)* | Visual review of headless Metal/Vulkan PNG renders across **`85%`, `100%`, and `150%` `ui_scale`** and both dark (`MidnightNeon` / `CadenceDark`) and light (`StudioLight`) themes per [Design System](spec/design-system.md) |
 
 ---
@@ -125,7 +126,7 @@ The Rust builders for Afterglow, Glass Cathedral and Iron Circuit check their pr
 
 ## 3. DSP & Audio Engine Contract Pyramid
 
-Core audio verification is deliberately decoupled from demo projects so new processors, operating modes, or routing topologies cannot slip past default patches:
+Core audio verification is deliberately decoupled from the example projects so new processors, operating modes, or routing topologies cannot slip past default patches:
 
 1. **Exhaustive `StereoEffect` Contract Matrix (`crates/core/src/dsp/contract_tests.rs`):**
    - Exhaustive `match` factory over every processor kind and mode using non-neutral parameter pairs across `48 kHz` and `96 kHz`.
@@ -136,8 +137,8 @@ Core audio verification is deliberately decoupled from demo projects so new proc
 3. **Synthetic Engine Rig & Sleeping-vs-Awake Oracle (`crates/engine/`):**
    - Self-contained multi-bar synthetic rig exercising all 8 non-neutral studio processors, chained bus routing, parallel sends, sidechain ducking, chained PDC, sleeping channels under continuous automation, fractional sub-step offsets, drum choke groups, mono legato, per-note `Control` locks, and off-RT hot-swaps.
    - Verifies arbitrary block-size parity (`1..512`), `CheckedAllocator` zero-RT-allocation/drop proofs, deterministic parallel stem exports, transport-step preservation across device reconfigures, and sleeping-vs-awake output/meter parity.
-4. **Showcase Signal Hygiene & Mixed-Meter Timing (`tests/audio_invariants.rs`):**
-   - Validates all canonical showcase compositions (*Meridian*, *Afterglow*, *Shared Ground*, *Midnight Pulse*, *Iron Circuit*, *Glass Cathedral*, *Fivefold Live* song + take, and *Signal Garden*) for schema validity, repo-relative asset portability, finite audible levels, zero digital clipping (`!clipped` and `0` full-scale samples), bounded DC offset, and clean tail decay, plus sample-accurate mixed-meter and fractional sub-step timing.
+4. **Example Signal Hygiene & Mixed-Meter Timing (`tests/audio_invariants.rs`):**
+   - Validates every song in `examples/`, and the takes shipped with them, for schema validity, repo-relative asset portability, finite audible levels, zero digital clipping (`!clipped` and `0` full-scale samples), bounded DC offset, and clean tail decay, plus sample-accurate mixed-meter and fractional sub-step timing.
 
 ---
 
@@ -158,5 +159,5 @@ Record the commit, platform, build options, device, fixture and observed result 
 | Shared material | In Afterglow, pin Chord Cell through Arp Shimmer and select Lush Pad in Score. Follow the respective Sound Rack links to Glass Arp and Supersaw. Return to the same step and visit. Check a visit edit against the other Build and undo. |
 | Timing | Compare a 14-step phrase against a 16-step bar. Check reversed and scaled readers, an offset branch, a pickup and explicit Silence against the evaluated events. |
 | Performance | Stage a launch at a cycle boundary, record a take, reopen and replay it. Compare the chosen [kept intervals](spec/material-and-timing.md#keeping-a-performance) with replay, including a change inside a bar. Check cancellation, undo and recovery after a failed save. |
-| Audio and control | Verify device status, output and input monitoring, MIDI Learn, release on loss of input, and the distinction between a ride and a written value. Render a demo and its stems, reopen a bundle away from its original assets and compare the audible result. |
+| Audio and control | Verify device status, output and input monitoring, MIDI Learn, release on loss of input, and the distinction between a ride and a written value. Render an example and its stems, reopen a bundle away from its original assets and compare the audible result. |
 | Remote operation | Use an explicit socket in an isolated session. Verify the project and revision, execute an edit and reject a stale request. Compare state, rendered frame, speaker tap and a render of the corresponding passage. |

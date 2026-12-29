@@ -16,7 +16,7 @@ Cadence 0.3.4 reads native project schema 3. The same identifier applies to a bu
 ## Check a project
 
 ```sh
-cadence --project examples/demo/project.json --sample-roots-only --check
+cadence --project examples/afterglow/project.json --sample-roots-only --check
 ```
 
 The JSON report includes the song title, tempo, meter, bars, object counts, revision and sample readiness. Check **valid** and **ready** separately. A valid project with missing required samples prints its report and exits with an error. An invalid document can fail before producing a report. Inspect `sample_issues` for broken paths and `control_warnings` for unresolved or ambiguous per-note control names.
@@ -26,7 +26,6 @@ Useful options when starting a session include the following.
 | Option | Effect |
 |---|---|
 | `--empty` | Start a blank project |
-| `--write-demo demo.json` | Export the built-in Material Sketch song |
 | `--silent` | Run the synth and transport without opening an audio device |
 | `--audio-device NAME` and `--buffer-size FRAMES` | Request an output device by name substring and a buffer size of 32–8,192 frames for this session |
 | `--sample-dir DIR` and `--preset-dir DIR` | Add search roots. Repeat for multiple directories. |
@@ -40,7 +39,7 @@ Useful options when starting a session include the following.
 These commands run without opening the editor. The first renders a stereo WAV plus a report. The second exports a master and stems over the first sixteen bars.
 
 ```sh
-cadence --sample-roots-only --project examples/demo/project.json \
+cadence --sample-roots-only --project examples/afterglow/project.json \
   --render afterglow.wav --render-report afterglow-report.json --sample-rate 48000
 
 cadence --sample-roots-only --project examples/iron-circuit/project.json \
@@ -128,7 +127,7 @@ In a terminal at the repository root, start Afterglow with an isolated session. 
 session="$PWD/tmp/guide-session"
 mkdir -p "$session"
 CADENCE_CONFIG_PATH="$session/config.json" target/release/cadence \
-  --project examples/demo/project.json --sample-roots-only \
+  --project examples/afterglow/project.json --sample-roots-only \
   --session-dir "$session" --ctl
 ```
 

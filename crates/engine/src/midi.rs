@@ -8,12 +8,24 @@ pub use cadence_core::runtime::{MidiInputEvent, MidiMessage};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+#[cfg(feature = "midi")]
+mod absence;
 #[cfg(all(feature = "midi", unix))]
 mod controller;
 #[cfg(all(feature = "midi", unix))]
 pub use controller::VirtualController;
 mod held;
 pub use held::HeldKeys;
+#[cfg(feature = "midi")]
+mod identity;
+
+/// Connecting reads the name of every port, which fails if one closes meanwhile.
+#[cfg(all(test, feature = "midi", target_os = "macos"))]
+fn take_turns() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Input in the order the driver delivered it, before any musical meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,15 +352,20 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 
 #[cfg(feature = "midi")]
 mod device {
+    use super::absence::{self, Absence};
     use super::ring;
-    use super::{encode_feedback, MidiMessage, ReceivedMidi};
+    use super::{encode_feedback, identity, MidiMessage, ReceivedMidi};
     use anyhow::{anyhow, ensure, Context, Result};
     use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback};
     use cadence_core::runtime::MidiPortScan;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     pub struct MidiInput {
         connection: midir::MidiInputConnection<()>,
         endpoint: midir::MidiInputPort,
+        absence: Absence,
         events: ring::Receiver,
         pub port: String,
     }
@@ -356,8 +373,57 @@ mod device {
     pub struct MidiOutput {
         connection: midir::MidiOutputConnection,
         endpoint: midir::MidiOutputPort,
+        absence: Absence,
+        startup: Option<Startup>,
+        /// What the device was last addressed in, so that it can be released in the same terms.
+        speaking: FeedbackProtocol,
         last_error: Option<String>,
         pub port: String,
+    }
+
+    /// Asks a newly connected device to identify itself until it answers. A controller's ports
+    /// appear seconds before it starts to listen, and whatever it is sent before then is lost.
+    struct Startup {
+        answered: Arc<AtomicBool>,
+        _listener: midir::MidiInputConnection<()>,
+        ask_at: Instant,
+        give_up_at: Instant,
+    }
+
+    impl Startup {
+        const ASK_EVERY: Duration = Duration::from_millis(250);
+        /// Many devices never answer. A MiniLab 3 takes about three seconds.
+        const PATIENCE: Duration = Duration::from_secs(10);
+
+        /// Listens to the input that shares the output's name. Without one there is no answer to
+        /// wait for.
+        fn listen(name: &str) -> Option<Self> {
+            let input = midir::MidiInput::new("cadence").ok()?;
+            let (port, _) = PortChoice::Exact(name)
+                .select(&input, source_attached)
+                .ok()?;
+            let answered = Arc::new(AtomicBool::new(false));
+            let heard = Arc::clone(&answered);
+            let listener = input
+                .connect(
+                    &port,
+                    "cadence-startup",
+                    move |_, bytes, _| {
+                        if identity::is_reply(bytes) {
+                            heard.store(true, Ordering::Release);
+                        }
+                    },
+                    (),
+                )
+                .ok()?;
+            let now = Instant::now();
+            Some(Self {
+                answered,
+                _listener: listener,
+                ask_at: now,
+                give_up_at: now + Self::PATIENCE,
+            })
+        }
     }
 
     /// A failed name lookup invalidates the scan. A partial list could make a
@@ -369,16 +435,32 @@ mod device {
             .collect()
     }
 
-    /// Only a port that has left the list counts as lost, because the editor would reconnect
-    /// on every scan to one that is offline but still listed, whereas the recorder never
-    /// reconnects and checks the offline mark with [`MidiInput::is_connected`].
-    fn scan<M: midir::MidiIO>(device: &M, active: Option<&M::Port>) -> Result<MidiPortScan>
+    /// The ports whose devices are here. The system can keep listing a device for a while after
+    /// it is unplugged.
+    fn attached_ports<M: midir::MidiIO>(
+        device: &M,
+        is_attached: impl Fn(&M::Port) -> bool,
+    ) -> Vec<M::Port> {
+        let mut ports = device.ports();
+        ports.retain(is_attached);
+        ports
+    }
+
+    /// Leaving an unplugged device out of the names, as well as counting its connection as
+    /// lost, keeps the editor from trying to reconnect to it. One that has been away and is back
+    /// is listed, and its connection still counts as lost.
+    fn scan<M: midir::MidiIO>(
+        device: &M,
+        active: Option<&(M::Port, Absence)>,
+        is_attached: impl Fn(&M::Port) -> bool,
+    ) -> Result<MidiPortScan>
     where
         M::Port: PartialEq,
     {
-        let ports = device.ports();
+        let ports = attached_ports(device, is_attached);
         let names = port_names(device, &ports)?;
-        let connection_lost = active.is_some_and(|endpoint| !ports.contains(endpoint));
+        let connection_lost = active
+            .is_some_and(|(endpoint, absence)| absence.noticed() || !ports.contains(endpoint));
         Ok(MidiPortScan {
             names,
             connection_lost,
@@ -389,47 +471,131 @@ mod device {
     /// Enumeration and endpoint comparison run on the probe worker.
     #[derive(Default)]
     pub struct MidiPortWatch {
-        input: Option<midir::MidiInputPort>,
-        output: Option<midir::MidiOutputPort>,
+        input: Option<(midir::MidiInputPort, Absence)>,
+        output: Option<(midir::MidiOutputPort, Absence)>,
     }
 
     impl MidiPortWatch {
         pub fn new(input: Option<&MidiInput>, output: Option<&MidiOutput>) -> Self {
             Self {
-                input: input.map(|input| input.endpoint.clone()),
-                output: output.map(|output| output.endpoint.clone()),
+                input: input.map(|input| (input.endpoint.clone(), input.absence.clone())),
+                output: output.map(|output| (output.endpoint.clone(), output.absence.clone())),
+            }
+        }
+    }
+
+    /// Lists the ports as often as it is asked. macOS holds on to a little memory each time MIDI
+    /// is opened, for as long as the editor runs, so keep one of these for repeated scans.
+    pub struct MidiPortScanner {
+        input: Option<midir::MidiInput>,
+        output: Option<midir::MidiOutput>,
+    }
+
+    impl MidiPortScanner {
+        /// Starts listening for devices that come and go. Open the first one on the thread that
+        /// runs the window, because the system reports there. It can then work on any thread.
+        pub fn open() -> Self {
+            absence::listen();
+            Self {
+                input: None,
+                output: None,
             }
         }
 
-        pub fn inputs(&self) -> Result<MidiPortScan> {
-            let device = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
-            scan(&device, self.input.as_ref())
+        pub fn inputs(&mut self, watch: &MidiPortWatch) -> Result<MidiPortScan> {
+            let device = match &mut self.input {
+                Some(device) => device,
+                none => {
+                    none.insert(midir::MidiInput::new("cadence").context("Opening MIDI input")?)
+                }
+            };
+            scan(device, watch.input.as_ref(), source_attached)
         }
 
-        pub fn outputs(&self) -> Result<MidiPortScan> {
-            let device = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-            scan(&device, self.output.as_ref())
+        pub fn outputs(&mut self, watch: &MidiPortWatch) -> Result<MidiPortScan> {
+            let device = match &mut self.output {
+                Some(device) => device,
+                none => {
+                    none.insert(midir::MidiOutput::new("cadence").context("Opening MIDI output")?)
+                }
+            };
+            scan(device, watch.output.as_ref(), destination_attached)
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn endpoint<E: std::ops::Deref<Target = coremidi::Endpoint>>(
+        mut endpoints: impl Iterator<Item = E>,
+        id: &str,
+    ) -> Option<E> {
+        endpoints.find(|endpoint| {
+            endpoint
+                .unique_id()
+                .is_some_and(|endpoint| endpoint.to_string() == id)
+        })
+    }
+
+    /// Whether the device behind `endpoint` is still plugged in.
+    ///
+    /// An unplugged device keeps its name and identity and is only marked offline. It also
+    /// stays listed in a process that has no event loop to refresh the list.
+    #[cfg(target_os = "macos")]
+    fn is_online(endpoint: &coremidi::Endpoint) -> bool {
+        let offline = coremidi::Properties::offline();
+        !endpoint.get_property(&offline).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn source_attached(port: &midir::MidiInputPort) -> bool {
+        endpoint(coremidi::Sources.into_iter(), &port.id()).is_some_and(|source| is_online(&source))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn destination_attached(port: &midir::MidiOutputPort) -> bool {
+        endpoint(coremidi::Destinations.into_iter(), &port.id())
+            .is_some_and(|destination| is_online(&destination))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_source(port: &midir::MidiInputPort) -> Absence {
+        endpoint(coremidi::Sources.into_iter(), &port.id())
+            .map(|source| Absence::watch(coremidi::AnyObject::Source(source)))
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_destination(port: &midir::MidiOutputPort) -> Absence {
+        endpoint(coremidi::Destinations.into_iter(), &port.id())
+            .map(|destination| Absence::watch(coremidi::AnyObject::Destination(destination)))
+            .unwrap_or_default()
+    }
+
+    /// Only macOS says when a device comes and goes. Elsewhere the list of ports is all there is.
+    #[cfg(not(target_os = "macos"))]
+    fn watch_source(_: &midir::MidiInputPort) -> Absence {
+        Absence::default()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn watch_destination(_: &midir::MidiOutputPort) -> Absence {
+        Absence::default()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn source_attached(_: &midir::MidiInputPort) -> bool {
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn destination_attached(_: &midir::MidiOutputPort) -> bool {
+        true
     }
 
     /// Whether the system still offers the device behind `port`. Other ports can come
     /// and go without affecting the answer.
     #[cfg(target_os = "macos")]
     fn is_present(port: &midir::MidiInputPort) -> bool {
-        // An unplugged device keeps its name and identity and is only marked offline.
-        // It also stays listed in a process that has no event loop to refresh the list.
-        let id = port.id();
-        coremidi::Sources
-            .into_iter()
-            .find(|source| {
-                source
-                    .unique_id()
-                    .is_some_and(|source| source.to_string() == id)
-            })
-            .is_some_and(|source| {
-                let offline = coremidi::Properties::offline();
-                !source.get_property(&offline).unwrap_or(false)
-            })
+        source_attached(port)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -439,11 +605,13 @@ mod device {
     }
 
     pub fn list_ports() -> Result<Vec<String>> {
-        Ok(MidiPortWatch::default().inputs()?.names)
+        let scan = MidiPortScanner::open().inputs(&MidiPortWatch::default());
+        Ok(scan?.names)
     }
 
     pub fn list_output_ports() -> Result<Vec<String>> {
-        Ok(MidiPortWatch::default().outputs()?.names)
+        let scan = MidiPortScanner::open().outputs(&MidiPortWatch::default());
+        Ok(scan?.names)
     }
 
     enum PortChoice<'a> {
@@ -452,8 +620,12 @@ mod device {
     }
 
     impl PortChoice<'_> {
-        fn select<M: midir::MidiIO>(self, device: &M) -> Result<(M::Port, String)> {
-            let ports = device.ports();
+        fn select<M: midir::MidiIO>(
+            self,
+            device: &M,
+            is_attached: impl Fn(&M::Port) -> bool,
+        ) -> Result<(M::Port, String)> {
+            let ports = attached_ports(device, is_attached);
             let names = port_names(device, &ports)?;
             let available = names.join(", ");
             let mut candidates = ports.into_iter().zip(names);
@@ -496,7 +668,10 @@ mod device {
         let mut input = midir::MidiInput::new("cadence").context("Opening MIDI input")?;
         // Keep SysEx enabled so universal MMC transport messages arrive cleanly.
         input.ignore(midir::Ignore::Time | midir::Ignore::ActiveSense);
-        let (port, name) = choice.select(&input).context("Selecting MIDI input")?;
+        let (port, name) = choice
+            .select(&input, source_attached)
+            .context("Selecting MIDI input")?;
+        let absence = watch_source(&port);
         let (mut sender, events) = ring::channel();
         let connection = input
             .connect(
@@ -505,7 +680,7 @@ mod device {
                 move |at_micros, bytes, _| {
                     if let Some(message) = MidiMessage::parse(bytes) {
                         sender.push(at_micros, message);
-                    } else {
+                    } else if !identity::is_reply(bytes) {
                         sender.skip();
                     }
                 },
@@ -515,6 +690,7 @@ mod device {
         Ok(MidiInput {
             connection,
             endpoint: port,
+            absence,
             events,
             port: name,
         })
@@ -532,13 +708,19 @@ mod device {
 
     fn open_output(choice: PortChoice<'_>) -> Result<MidiOutput> {
         let output = midir::MidiOutput::new("cadence").context("Opening MIDI output")?;
-        let (port, name) = choice.select(&output).context("Selecting MIDI output")?;
+        let (port, name) = choice
+            .select(&output, destination_attached)
+            .context("Selecting MIDI output")?;
+        let absence = watch_destination(&port);
         let connection = output
             .connect(&port, "cadence-out")
             .map_err(|error| anyhow!("Connecting to MIDI output {name}: {error}"))?;
         Ok(MidiOutput {
             connection,
             endpoint: port,
+            absence,
+            startup: Startup::listen(&name),
+            speaking: FeedbackProtocol::None,
             last_error: None,
             port: name,
         })
@@ -571,22 +753,53 @@ mod device {
     }
 
     impl MidiOutput {
-        /// Send feedback packets, surfacing any OS MIDI output failure cleanly.
+        /// Says once that the device has started listening since it was connected. Send it all
+        /// its feedback again then, because it may have missed what came before.
+        ///
+        /// Call this regularly. It does the asking, which stops at the answer or after a while.
+        pub fn has_started(&mut self, protocol: FeedbackProtocol) -> bool {
+            let now = Instant::now();
+            let Some(startup) = &mut self.startup else {
+                return false;
+            };
+            let answered = startup.answered.load(Ordering::Acquire);
+            if answered || now >= startup.give_up_at {
+                self.startup = None;
+                return answered;
+            }
+            if protocol != FeedbackProtocol::None && now >= startup.ask_at {
+                startup.ask_at = now + Startup::ASK_EVERY;
+                // A lost port shows up in the next scan, and the next request may arrive.
+                let _ = self.connection.send(&identity::REQUEST);
+            }
+            false
+        }
+
+        /// Send feedback packets, surfacing any OS MIDI output failure cleanly. A change of
+        /// protocol first gives the device back its own lights and display.
         pub fn try_send_feedback(
             &mut self,
             protocol: FeedbackProtocol,
             events: &[MidiFeedback],
         ) -> Result<()> {
-            for ev in events {
-                for packet in encode_feedback(protocol, ev) {
-                    if let Err(err) = self.connection.send(&packet) {
-                        let msg = format!("MIDI OUT send to {} failed: {err}", self.port);
-                        self.last_error = Some(msg.clone());
-                        return Err(anyhow!(msg));
-                    }
+            if self.speaking != protocol {
+                let release = encode_feedback(self.speaking, &MidiFeedback::InitDawMode(false));
+                self.send_packets(release)?;
+                self.speaking = protocol;
+            }
+            self.send_packets(events.iter().flat_map(|ev| encode_feedback(protocol, ev)))?;
+            self.last_error = None;
+            Ok(())
+        }
+
+        fn send_packets(&mut self, packets: impl IntoIterator<Item = Vec<u8>>) -> Result<()> {
+            for packet in packets {
+                if let Err(err) = self.connection.send(&packet) {
+                    let msg = format!("MIDI OUT send to {} failed: {err}", self.port);
+                    self.last_error = Some(msg.clone());
+                    return Err(anyhow!(msg));
                 }
             }
-            self.last_error = None;
             Ok(())
         }
 
@@ -602,7 +815,7 @@ mod device {
 
     #[cfg(test)]
     mod tests {
-        use super::{port_names, scan, PortChoice};
+        use super::{port_names, scan, Absence, PortChoice};
         use midir::{MidiIO, PortInfoError};
 
         struct Ports(&'static [Option<&'static str>]);
@@ -625,50 +838,69 @@ mod device {
         #[test]
         fn a_same_name_replacement_is_distinct_from_a_surviving_endpoint() {
             let ports = Ports(&[Some("Keys")]);
-            let original = scan(&ports, Some(&0)).unwrap();
-            let replacement = scan(&ports, Some(&9)).unwrap();
+            let attached = |_: &usize| true;
+            let active = |port: usize| (port, Absence::default());
+            let original = scan(&ports, Some(&active(0)), attached).unwrap();
+            let replacement = scan(&ports, Some(&active(9)), attached).unwrap();
             assert_eq!(original.names, replacement.names);
             assert!(!original.connection_lost);
             assert!(replacement.connection_lost);
-            assert!(!scan(&ports, None).unwrap().connection_lost);
-            assert!(scan(&Ports(&[Some("Keys"), None]), Some(&0)).is_err());
+            assert!(!scan(&ports, None, attached).unwrap().connection_lost);
+            let interrupted = Ports(&[Some("Keys"), None]);
+            assert!(scan(&interrupted, Some(&active(0)), attached).is_err());
         }
 
         #[test]
         fn explicit_ports_require_unique_names_and_complete_scans() {
             use PortChoice::{Exact, FirstContaining};
+            let attached = |_: &usize| true;
             let ports = Ports(&[
                 Some("Keys MIDI 2"),
                 Some("Keys MIDI"),
                 Some("Pads"),
                 Some("Pads"),
             ]);
-            assert_eq!(FirstContaining("keys midi").select(&ports).unwrap().0, 0);
-            assert_eq!(FirstContaining("").select(&ports).unwrap().0, 0);
-            assert_eq!(Exact("Keys MIDI").select(&ports).unwrap().0, 1);
-            assert!(Exact("Keys").select(&ports).is_err());
-            assert!(Exact("keys midi").select(&ports).is_err());
-            assert!(Exact("Pads").select(&ports).is_err());
-            let missing = FirstContaining("organ").select(&ports).unwrap_err();
+            assert_eq!(
+                FirstContaining("keys midi")
+                    .select(&ports, attached)
+                    .unwrap()
+                    .0,
+                0
+            );
+            assert_eq!(FirstContaining("").select(&ports, attached).unwrap().0, 0);
+            assert_eq!(Exact("Keys MIDI").select(&ports, attached).unwrap().0, 1);
+            assert!(Exact("Keys").select(&ports, attached).is_err());
+            assert!(Exact("keys midi").select(&ports, attached).is_err());
+            assert!(Exact("Pads").select(&ports, attached).is_err());
+            let missing = FirstContaining("organ")
+                .select(&ports, attached)
+                .unwrap_err();
             assert!(missing.to_string().ends_with("Keys MIDI, Pads, Pads"));
-            let empty = FirstContaining("organ").select(&Ports(&[])).unwrap_err();
+            let empty = FirstContaining("organ")
+                .select(&Ports(&[]), attached)
+                .unwrap_err();
             assert_eq!(empty.to_string(), "No MIDI ports are available");
             let interrupted = Ports(&[Some("Keys MIDI"), None]);
             assert!(port_names(&interrupted, &interrupted.ports()).is_err());
-            assert!(Exact("Keys MIDI").select(&interrupted).is_err());
+            assert!(Exact("Keys MIDI").select(&interrupted, attached).is_err());
+            // One of the twins has been unplugged and is still listed.
+            assert_eq!(
+                Exact("Pads").select(&ports, |port| *port != 2).unwrap().0,
+                3
+            );
         }
 
         /// These need the operating system's own MIDI service.
         #[cfg(target_os = "macos")]
         mod virtual_ports {
-            use crate::midi::{connect_exact, MidiMessage, ReceivedMidi, VirtualController};
-            use std::sync::{Mutex, MutexGuard, PoisonError};
-
-            /// Connecting reads the name of every port, which fails if one closes meanwhile.
-            fn take_turns() -> MutexGuard<'static, ()> {
-                static TURN: Mutex<()> = Mutex::new(());
-                TURN.lock().unwrap_or_else(PoisonError::into_inner)
-            }
+            use crate::midi::{
+                connect_exact, connect_output_exact, identity, take_turns, MidiMessage,
+                MidiPortScanner, MidiPortWatch, ReceivedMidi, VirtualController,
+            };
+            use cadence_core::midi_map::FeedbackProtocol;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::Arc;
+            use std::time::{Duration, Instant};
 
             /// Other tests and programs share the system's port names.
             fn unique(name: &str) -> String {
@@ -729,6 +961,10 @@ mod device {
                     &[0xd0, 70],
                     &[0xa0, 60, 40],
                     &[0x80, 60, 0],
+                    // Saying what it is, because some program asked. Nobody played this.
+                    &[
+                        0xf0, 0x7e, 0x7f, 0x06, 0x02, 0x7d, 0, 0, 0, 0, 0, 0, 0, 0, 0xf7,
+                    ],
                 ] {
                     pads.received(&coremidi::PacketBuffer::new(0, bytes))
                         .unwrap();
@@ -743,14 +979,106 @@ mod device {
             fn an_unplugged_device_that_keeps_its_name_counts_as_disconnected() {
                 let _turn = take_turns();
                 let name = unique("usb");
+                let mut scanner = MidiPortScanner::open();
+                let first = scanner.inputs(&MidiPortWatch::default()).unwrap();
+                assert!(!first.names.contains(&name));
                 let client = coremidi::Client::new(&name).unwrap();
                 let device = client.virtual_source(&name).unwrap();
-                let input = connect_exact(&name).unwrap();
                 let offline = coremidi::Properties::offline();
                 for unplugged in [false, true, false] {
+                    device.set_property(&offline, false).unwrap();
+                    let input = connect_exact(&name).unwrap();
                     device.set_property(&offline, unplugged).unwrap();
                     assert_eq!(input.is_connected(), !unplugged);
+                    let watch = MidiPortWatch::new(Some(&input), None);
+                    let scan = scanner.inputs(&watch).unwrap();
+                    assert_eq!(scan.connection_lost, unplugged);
+                    assert_eq!(scan.names.contains(&name), !unplugged);
                     assert_eq!(device.display_name().as_ref(), Some(&name));
+                }
+            }
+
+            /// Takes as long to start as a controller that has just been plugged in, and
+            /// ignores everything until then.
+            #[test]
+            fn a_controller_is_greeted_again_once_when_it_starts_listening() {
+                const ANSWER: [u8; 17] = [
+                    0xF0, 0x7E, 0x7F, 0x06, 0x02, 0x00, 0x20, 0x6B, 2, 0, 4, 1, 1, 1, 0, 1, 0xF7,
+                ];
+                let _turn = take_turns();
+                let name = unique("starting");
+                let client = coremidi::Client::new(&name).unwrap();
+                let source = client.virtual_source(&name).unwrap();
+                let requests = Arc::new(AtomicUsize::new(0));
+                let asked = Arc::clone(&requests);
+                let _destination = client
+                    .virtual_destination(&name, move |packets| {
+                        let sent = packets
+                            .iter()
+                            .filter(|p| p.data() == identity::REQUEST)
+                            .count();
+                        asked.fetch_add(sent, Ordering::Relaxed);
+                    })
+                    .unwrap();
+                let mut output = connect_output_exact(&name).unwrap();
+                let mut started_within = |time| {
+                    let end = Instant::now() + time;
+                    let mut started = 0;
+                    while Instant::now() < end {
+                        started += usize::from(output.has_started(FeedbackProtocol::ArturiaDaw));
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    started
+                };
+                let say = |bytes: &[u8]| {
+                    source
+                        .received(&coremidi::PacketBuffer::new(0, bytes))
+                        .unwrap();
+                };
+
+                say(&[0x90, 60, 90]);
+                assert_eq!(started_within(Duration::from_millis(700)), 0);
+                let asked = requests.load(Ordering::Relaxed);
+                assert!(asked >= 2, "{asked}");
+                say(&ANSWER);
+                assert_eq!(started_within(Duration::from_millis(400)), 1);
+                let asked = requests.load(Ordering::Relaxed);
+                say(&ANSWER);
+                assert_eq!(started_within(Duration::from_millis(400)), 0);
+                assert_eq!(requests.load(Ordering::Relaxed), asked);
+            }
+
+            #[test]
+            fn a_controller_gets_its_lights_back_when_its_profile_stops_using_them() {
+                use crate::midi::encode_feedback;
+                use cadence_core::midi_map::MidiFeedback;
+                use FeedbackProtocol::{ArturiaDaw, None, StandardCcNote};
+                let _turn = take_turns();
+                let name = unique("released");
+                let client = coremidi::Client::new(&name).unwrap();
+                let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let into = Arc::clone(&heard);
+                let _destination = client
+                    .virtual_destination(&name, move |packets| {
+                        let mut heard = into.lock().unwrap();
+                        heard.extend(packets.iter().map(|p| p.data().to_vec()));
+                    })
+                    .unwrap();
+                let mut output = connect_output_exact(&name).unwrap();
+                let mode = MidiFeedback::InitDawMode;
+                let packet = |on| encode_feedback(ArturiaDaw, &mode(on)).remove(0);
+                for (protocol, on, expected) in [
+                    (None, false, vec![]),
+                    (ArturiaDaw, true, vec![packet(true)]),
+                    (None, false, vec![packet(false)]),
+                    (None, false, vec![]),
+                    (ArturiaDaw, true, vec![packet(true)]),
+                    (StandardCcNote, true, vec![packet(false)]),
+                ] {
+                    output.try_send_feedback(protocol, &[mode(on)]).unwrap();
+                    // Delivery runs on a thread of the system's own.
+                    std::thread::sleep(Duration::from_millis(60));
+                    assert_eq!(std::mem::take(&mut *heard.lock().unwrap()), expected);
                 }
             }
         }
@@ -760,7 +1088,7 @@ mod device {
 #[cfg(feature = "midi")]
 pub use device::{
     connect, connect_exact, connect_output, connect_output_exact, list_output_ports, list_ports,
-    MidiInput, MidiOutput, MidiPortWatch,
+    MidiInput, MidiOutput, MidiPortScanner, MidiPortWatch,
 };
 
 #[cfg(test)]

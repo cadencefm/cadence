@@ -30,7 +30,7 @@ Read [`ARCHITECTURE.md`](ARCHITECTURE.md) and this file before designing, editin
 ### Planning and parallel ownership
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/spec/`](docs/spec/lenses-and-interaction.md) describe the target contracts. [GitHub Issues](https://github.com/cadencefm/cadence/issues) tracks open implementation work, defects and cleanup. [Milestones](https://github.com/cadencefm/cadence/milestones) group agreed release requirements. Preserve unfinished work when closing verified parts.
-- Before changing a subsystem, identify the owning type, the authoritative transition or calculation, and the related issues and dependencies. Fix a missing boundary before extending behavior that relies on it. Report unresolved gaps with a concrete source location, consequence and verification criterion. Link the existing issue when one applies.
+- Before changing a subsystem, identify the owning type, the authoritative transition or calculation, and the related issues and dependencies. Fix a missing boundary before extending behavior that relies on it. Bring an unresolved gap to the maintainer [as you would a smell](#3-code-smell-radar--fix-what-you-find).
 - Parallel assignments need explicit file or API ownership. Coordinate shared type changes before migrating call sites. Integration includes testing the combined tree and exercising the user workflow. Passing an isolated crate suite alone cannot close a cross-crate item.
 - If a feature needs `&mut App`, a wider dependency, a mutable accessor or a second copy of a rule, first check the [owner’s interface](ARCHITECTURE.md#designing-a-controller-boundary). Give the caller the smallest operation it needs. Migrate all callers and remove the bypass in the same change. Keep the owner’s fields private in a module separate from its callers. Crate-root privacy still lets descendants reach the fields.
 - When several inputs promise the same action, find the owning operation before writing a new branch. Handlers supply intent. The owner decides validity and effects. Avoid returning raw mutable state or making the caller repeat a precondition. An overridable default trait method cannot guarantee a mandatory check.
@@ -55,8 +55,12 @@ Target crate firewalls and subsystem contracts are defined in [`ARCHITECTURE.md`
   - **Painter's order & boundary purity:** Emit quads and curves into the single ordered `DisplayList` with scoped `with_clip` only; pointer handlers read strictly from `FrameView` + `HitMap` and mutate strictly through typed `App` pointer/command entry points.
 - **`src/` (`cadence` host binary):** Owns CLI, unified `HostSession`, OS/hardware I/O, native file dialogs, `HostIo` implementation, and the edge wire RPC / `--ctl` / MCP protocol codec.
 
-## 3. Code Smell Radar — Actively Hunt & Bubble Up
-Use the [follow-up workflow](CONTRIBUTING.md#follow-ups) when starting work and before handoff. The integrating agent consolidates reviewer findings and checks that each actionable deferral has one open GitHub issue. Link it in the PR and completion report. If GitHub is unavailable, preserve the proposed issue text in the handoff and verify the link before merge.
+## 3. Code Smell Radar — Fix What You Find
+**Don’t ignore something bad because it was there before you.** Fix it on the same branch, in its own small commit, when it is in the code you are changing or pushes you into an awkward choice. A workaround means the fix belongs to this change.
+
+When the fix is unrelated, or bigger than the change itself, ask the maintainer. Give one line with the `file:line`, the consequence and the open issue it belongs to. File or edit an issue only on their yes. Reviewers and sub-agents report to the integrating agent, who checks the [follow-ups](CONTRIBUTING.md#follow-ups) and asks once.
+
+Look for:
 
 1. **God-structs & monolithic match ladders:** Adding new state fields onto `App` instead of an owned sub-controller/Lens, or adding parallel N-variant `match` arms instead of composing a shared trait or metadata table.
 2. **Snowflake paths & backdoor constructors:** A preset, command, or special flag creating or mutating an entity outside the canonical domain/UI path.
@@ -69,7 +73,7 @@ Use the [follow-up workflow](CONTRIBUTING.md#follow-ups) when starting work and 
 
 ## 4. Verification Gates (Before Completing Work)
 
-Before landing code, have someone who did not write it read the whole diff against the hard invariants and smell radar. The reviewer independently picks a plausible next caller and tries the most tempting mistake. Show where Rust rejects it or which behavior exposes it. Resolve findings before landing. For performance claims, measure the same operation on the same project and build profile before and after.
+Before landing code, have someone who did not write it read the whole diff against the hard invariants and smell radar. The reviewer independently picks a plausible next caller and tries the most tempting mistake. Show where Rust rejects it or which behavior exposes it. The reviewer also asks: **what was changed only to satisfy a check?** If a name, wording or structure changed to get past a test or lint that was wrong, undo it and fix or remove the check in the same change. Resolve findings before landing. For performance claims, measure the same operation on the same project and build profile before and after.
 
 Run all applicable gates after your final edit and report exact results:
 1. `cargo fmt --all -- --check`
@@ -80,4 +84,4 @@ Run all applicable gates after your final edit and report exact results:
 6. `cargo test --workspace` (all unit, integration, and headless GPU suites)
 7. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
 8. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
-9. End each completion report with **`### Smells / Follow-ups Spotted`**. Give each finding’s `file:line`, consequence and fix or issue link. If there are none, say `None spotted`.
+9. Say in the completion report what you fixed along the way and what you need the maintainer to decide.

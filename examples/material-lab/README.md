@@ -39,7 +39,7 @@ The two construction sessions start empty. They use Phrase Bloom to write indivi
 ```sh
 target/release/cadence --empty --sample-roots-only --preset-dir presets \
   --key-script examples/material-lab/authoring.keys.jsonl --check --render /tmp/lead.wav
-target/release/cadence --empty --sample-roots-only --sample-dir examples/demo/samples \
+target/release/cadence --empty --sample-roots-only --sample-dir examples/afterglow/samples \
   --key-script examples/material-lab/sounds.keys.jsonl --check --render /tmp/sampler.wav
 ```
 

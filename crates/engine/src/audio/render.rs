@@ -450,6 +450,14 @@ fn write_stereo_wav_atomic<T>(
         "WAV bit depth must be 16 or 24 bits"
     );
     ensure_riff_wav_stereo_size(expected_frames, bits_per_sample)?;
+    let linked;
+    let destination = match destination {
+        WavDestination::Export(path) => {
+            linked = cadence_core::store::follow_link(path)?;
+            WavDestination::Export(&linked)
+        }
+        sample => sample,
+    };
     let dest = destination.path();
     dest.file_name()
         .context("WAV destination needs a filename")?;
@@ -1220,6 +1228,22 @@ mod tests {
         );
         assert_eq!(std::fs::read(&dest).unwrap(), b"another recording");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exporting_over_a_link_updates_the_file_it_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mix, link) = (dir.path().join("mix.wav"), dir.path().join("latest.wav"));
+        std::fs::write(&mix, b"last week").unwrap();
+        std::os::unix::fs::symlink("mix.wav", &link).unwrap();
+        write_stereo_wav_atomic(WavDestination::Export(&link), 8_000, 16, 1, |writer| {
+            writer.write_sample(1_i16)?;
+            Ok(writer.write_sample(-1_i16)?)
+        })
+        .unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(hound::WavReader::open(&mix).unwrap().duration(), 1);
     }
 
     #[test]

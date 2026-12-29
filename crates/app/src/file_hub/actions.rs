@@ -4,9 +4,19 @@ use super::{
     slugify, ExportMode, ExportScopeKind, FileDialogRequest, FileEntryKind, FileHubState,
     FileHubTab,
 };
+use crate::midi::ProfileChoice;
 use crate::*;
+use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
 use std::collections::HashMap;
+
+/// What saving does with a file that is already there and isn't the one in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OtherFile {
+    Leave,
+    /// The musician has agreed to replace it.
+    Replace,
+}
 
 impl App {
     /// Save a self-contained portable project bundle (`project.json` + copied `samples/`).
@@ -92,46 +102,39 @@ impl App {
         })
     }
 
-    /// Save the active MIDI profile (including user-learned bindings) to `path` and persist its path in `UserConfig`.
-    pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
+    /// Save the active MIDI profile, learned controls included, and go on using it from its file.
+    fn save_active_midi_profile(&mut self, path: &Path, other: OtherFile) -> Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let there = self.io().exists(path);
+        if there {
+            let read = self.io().load_midi_profile(path);
+            read.with_context(|| format!("Left {name} as it was, because Cadence cannot read it"))?;
+        }
+        // Changes made to the file by hand since the last look belong in what is saved.
+        self.rescan_controllers();
+        let place = |path: &Path| self.io().canonicalize(path).ok();
+        let in_use = self
+            .active_midi_profile_file()
+            .filter(|file| place(file).is_some_and(|file| place(path) == Some(file)));
+        ensure!(
+            !there || in_use.is_some() || other == OtherFile::Replace,
+            "{name} is another controller. Choose another name, or press F to replace it."
+        );
+        // Typed in another letter case, it is still the same file.
+        let path = in_use.as_deref().unwrap_or(path);
         let mut prof = self.active_midi_profile();
-        prof.mappings = self
-            .effective_midi_mappings()
-            .into_iter()
-            .map(|(m, _)| m)
-            .collect();
+        let id = MidiProfile::id_for_file(path);
+        if prof.id != id {
+            // A file of its own makes this a profile of its own, listed beside the original.
+            prof.name.clone_from(&id);
+            prof.id = id;
+        }
+        let mappings = self.effective_midi_mappings();
+        prof.set_mappings(mappings.into_iter().map(|(mapping, _)| mapping));
         self.io().save_midi_profile(path, &prof)?;
-        self.activate_midi_profile(Some(prof));
-        self.preferences_mut().profile_path(path);
-        self.maybe_persist_config();
+        self.use_saved_midi_profile(path, prof);
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
-    }
-
-    /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and Devices),
-    /// persisting `config.midi_profile_path` cleanly for future sessions.
-    pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let prof = self.io().load_midi_profile(path)?;
-        self.set_status(format!(
-            "Loaded MIDI profile '{}' ({} bindings)",
-            prof.name,
-            prof.mappings.len()
-        ));
-        self.activate_midi_profile(Some(prof));
-        self.preferences_mut().profile_path(path);
-        self.maybe_persist_config();
-        Ok(Outcome {
-            midi_feedback: self.force_midi_feedback_sync(),
-            ..Outcome::default()
-        })
-    }
-
-    /// Load a custom MIDI controller profile through FileHub (Open tab, Import tab, or
-    /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
-    pub(super) fn load_file_hub_midi_profile(&mut self, path: &Path) -> Result<Outcome> {
-        let out = self.load_midi_profile_from_path(path)?;
-        self.overlays_mut().take_file_hub();
-        Ok(out)
     }
 
     /// Load a Filter Groove Bank JSON file through FileHub (Browse tab, Import tab, or
@@ -253,7 +256,8 @@ impl App {
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
                     hub.midi_profile_path = path.display().to_string();
                 }
-                self.save_active_midi_profile(&path)?;
+                // The system's own dialog asks before it hands over a file that is already there.
+                self.save_active_midi_profile(&path, OtherFile::Replace)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveTake { .. } => {
@@ -325,7 +329,7 @@ impl App {
         // fall through to a project replacement prompt.
         match classify_json(path) {
             FileEntryKind::MidiProfile => {
-                return self.load_file_hub_midi_profile(path);
+                return self.request_midi_profile(ProfileChoice::File(path.to_owned()));
             }
             FileEntryKind::FilterGrooveBank => {
                 return self.load_file_hub_groove_bank(path);
@@ -337,7 +341,7 @@ impl App {
             _ => {}
         }
         // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then RackPreset.
-        if let Ok(out) = self.load_file_hub_midi_profile(path) {
+        if let Ok(out) = self.request_midi_profile(ProfileChoice::File(path.to_owned())) {
             return Ok(out);
         }
         if let Ok(out) = self.load_file_hub_groove_bank(path) {
@@ -353,36 +357,31 @@ impl App {
     pub(crate) fn request_file_hub_dialog(&mut self, hub: &mut FileHubState) -> Outcome {
         hub.save_dialog = None;
         let slug = slugify(&self.doc().project().title);
+        let suggested = |row: &str, name: &str| {
+            let path = Path::new(row);
+            match path.file_name() {
+                Some(_) => path.to_owned(),
+                None => path.join(name),
+            }
+        };
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
                 2 => FileDialogRequest::SaveBundleDir,
                 3 => FileDialogRequest::SaveRackPreset {
-                    default_name: Path::new(&hub.preset_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("instrument.preset.json")
-                        .to_string(),
+                    suggested: suggested(&hub.preset_path, "instrument.preset.json"),
                 },
                 4 => FileDialogRequest::SaveMidiProfile {
-                    default_name: Path::new(&hub.midi_profile_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("midi-profile.midi.json")
-                        .to_string(),
+                    suggested: suggested(&hub.midi_profile_path, "midi-profile.midi.json"),
                 },
                 5 => FileDialogRequest::SaveTake {
-                    default_name: Path::new(&hub.take_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("live.take.jsonl")
-                        .to_string(),
+                    suggested: suggested(&hub.take_path, "live.take.jsonl"),
                 },
                 _ => {
                     let request = super::ProjectSaveRequest(Default::default());
                     hub.save_dialog = Some(request.clone());
                     FileDialogRequest::SaveProjectAs {
-                        default_name: format!("{slug}.json"),
+                        suggested: suggested(&hub.save_as_path, &format!("{slug}.json")),
                         request,
                     }
                 }
@@ -390,11 +389,7 @@ impl App {
             FileHubTab::Import => FileDialogRequest::ImportAsset,
             FileHubTab::Export => match hub.export_mode() {
                 ExportMode::MasterWav => FileDialogRequest::ExportWav {
-                    default_name: Path::new(hub.export_dest())
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("mix.wav")
-                        .to_string(),
+                    suggested: suggested(hub.export_dest(), "mix.wav"),
                 },
                 ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
             },
@@ -463,7 +458,7 @@ impl App {
                 }
                 4 => {
                     let path = PathBuf::from(&hub.midi_profile_path);
-                    self.save_active_midi_profile(&path)?;
+                    self.save_active_midi_profile(&path, OtherFile::Leave)?;
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);

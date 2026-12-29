@@ -47,7 +47,7 @@ In Studio, try the following.
 
 - **Unified Modular `Rack` Architecture Across All Roles (7 instruments, 29 MIT repo-relative samples):**
   - **Dual Multi-Zone Kit `Rack`s:** `TR-808` (16 zones, `../../factory-samples/tr-808/`) and `TR-909` (11 zones, `../../factory-samples/tr-909/`) with choke groups, equal-power zone panning, curated `panel_pins` powering per-note `TransformOp::Control` locks (`LC Pan`, `HC Pan`, `CP Cutoff`, `OH Pan`), and continuous `909 OH` cutoff modulation.
-  - **Standalone `Sampler` `Rack`s:** `Electro Stab` (`../../examples/demo/samples/brass-pad.wav`, filtered/chorused Detroit chord stab) plus dedicated `808 Kick` sampler driving sidechain `Duck` off the `808 Kick` lane cleanly without false triggers from percussion.
+  - **Standalone `Sampler` `Rack`s:** `Electro Stab` (`../../examples/afterglow/samples/brass-pad.wav`, filtered/chorused Detroit chord stab) plus dedicated `808 Kick` sampler driving sidechain `Duck` off the `808 Kick` lane cleanly without false triggers from percussion.
   - **Sculpted Synth `Rack`s:** `Acid 303` (saw into 4-pole nonlinear `AcidLowPass` with mono legato glide & velocity accents), `Fold Bass` (West-Coast triangle+sine mono bass), and `Gate Pad` (wide 2-voice unison saw/pulse Am9 pad).
 - **Nested `Group → Group` DAG Routing (12 channels + Master):**
   - `808 Kit` + `909 Kit` → **`Percussion` Group** (`Compressor` + `Drive(Tape)`) → **`Rhythm` Group** (joined by `Fold Bass`, `Eq` + `Compressor`) → `Master`.

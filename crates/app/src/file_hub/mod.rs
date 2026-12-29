@@ -125,26 +125,27 @@ impl ExportScopeKind {
 pub struct ProjectSaveRequest(crate::generation::Generation);
 
 /// Request from `cadence-app` for the GUI host to open a native OS Finder / file dialog.
+/// A save opens on the `suggested` file, in the folder its row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDialogRequest {
     OpenProject,
     SaveProjectAs {
-        default_name: String,
+        suggested: PathBuf,
         request: ProjectSaveRequest,
     },
     SaveBundleDir,
     SaveRackPreset {
-        default_name: String,
+        suggested: PathBuf,
     },
     SaveMidiProfile {
-        default_name: String,
+        suggested: PathBuf,
     },
     SaveTake {
-        default_name: String,
+        suggested: PathBuf,
     },
     ImportAsset,
     ExportWav {
-        default_name: String,
+        suggested: PathBuf,
     },
     ExportStemsDir,
     PickSampleDir,
@@ -203,7 +204,7 @@ impl FileEntryKind {
             Self::ParentDir | Self::Dir => "DIR",
             Self::Bundle => "BUNDLE",
             Self::Project => "PROJ",
-            Self::Example => "DEMO",
+            Self::Example => "EXAMPLE",
             Self::Take => "TAKE",
             Self::ExternalImport(badge) => badge,
             Self::RackPreset => "PRESET",
@@ -406,13 +407,11 @@ impl App {
         let midi_profile_path = self
             .config()
             .midi_profile_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| {
-                dir.join(format!("{}.midi.json", self.active_midi_profile().id))
-                    .display()
-                    .to_string()
-            });
+            .clone()
+            .or_else(|| self.own_midi_profile_file())
+            .unwrap_or_else(|| dir.join("my_controller.midi.json"))
+            .display()
+            .to_string();
         let take_path = dir
             .join("takes")
             .join(format!("{slug}.take.jsonl"))
@@ -585,6 +584,10 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 KeyCode::Enter => {
+                    let home = self.io().home_dir();
+                    let buf = cadence_core::store::expand_home(&buf, home.as_deref())
+                        .display()
+                        .to_string();
                     match (hub.tab, hub.cursor) {
                         (FileHubTab::Save, 1) => hub.save_as_path = buf,
                         (FileHubTab::Save, 2) => hub.bundle_dir = buf,
@@ -846,6 +849,31 @@ mod tests {
         assert_eq!(hub.query, "3");
     }
 
+    /// Where the system's own dialog opens for the row in focus.
+    fn suggested_file(app: &mut App) -> String {
+        use FileDialogRequest::*;
+        let out = app.press_keys(["F"]).unwrap().pop().unwrap();
+        match out.file_dialog.unwrap() {
+            SaveProjectAs { suggested, .. }
+            | SaveRackPreset { suggested }
+            | SaveMidiProfile { suggested }
+            | SaveTake { suggested }
+            | ExportWav { suggested } => suggested.display().to_string(),
+            other => panic!("{other:?} names no file"),
+        }
+    }
+
+    #[test]
+    fn a_save_dialog_opens_on_the_file_its_row_shows() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        for row in [1, 3, 4, 5] {
+            app.open_file_hub(FileHubTab::Save);
+            app.press_keys(vec!["Down"; row]).unwrap();
+            let typed = app.build_file_hub_view().unwrap().rows[row].value.clone();
+            assert_eq!(suggested_file(&mut app), typed);
+        }
+    }
+
     #[test]
     fn active_take_uses_a_separate_wav_destination_and_preserves_the_stem_directory() {
         let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
@@ -866,13 +894,7 @@ mod tests {
         assert!(!take.rows[3].is_dir);
         assert!(take.rows[3].value.ends_with("-take.wav"));
         assert!(take.rows[4].label.contains("Stereo WAV"));
-        let dialog = app
-            .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
-            .unwrap()
-            .file_dialog;
-        assert!(
-            matches!(dialog,Some(FileDialogRequest::ExportWav{default_name}) if default_name.ends_with("-take.wav"))
-        );
+        assert_eq!(suggested_file(&mut app), take.rows[3].value);
         assert!(app
             .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())
             .is_err());
@@ -955,6 +977,21 @@ mod tests {
         .unwrap();
         assert!(io.saved_document(bundle_dir.join("project.json")).is_some());
         assert!(!app.config().recent_projects.is_empty());
+
+        // A typed path may start from home.
+        io.set_home_dir("/virtual/home");
+        app.open_file_hub(FileHubTab::Save);
+        app.press_keys(["Down", "Down", "Down", "Down", "e"])
+            .unwrap();
+        app.press_keys(["Ctrl+u"]).unwrap();
+        for c in "~/gear/keys.midi.json".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.press_keys(["Enter", "Enter"]).unwrap();
+        assert!(io
+            .saved_midi_profile("/virtual/home/gear/keys.midi.json")
+            .is_some());
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
         let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");
@@ -1113,8 +1150,10 @@ mod tests {
         let ambig_midi = PathBuf::from("/virtual/studio/controller.json");
         let corrupt_midi = PathBuf::from("/virtual/studio/corrupt.midi.json");
 
-        let mut profile = cadence_core::midi_map::MidiProfile::by_id("minilab3_daw");
-        profile.name = "Studio Rig".into();
+        let profile = cadence_core::midi_map::MidiProfile {
+            name: "Studio Rig".into(),
+            ..Default::default()
+        };
         io.insert_midi_profile(&valid_midi, profile.clone());
         io.insert_midi_profile(&ambig_midi, profile);
         io.insert_file(&corrupt_midi, b"{ corrupt midi profile");

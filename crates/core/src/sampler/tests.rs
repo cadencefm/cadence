@@ -2,7 +2,7 @@ use super::*;
 
 fn demo_sample(name: &str) -> PathBuf {
     Path::new(env!("CADENCE_WORKSPACE_DIR"))
-        .join("examples/demo/samples")
+        .join("examples/afterglow/samples")
         .join(name)
 }
 

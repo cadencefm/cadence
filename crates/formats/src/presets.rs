@@ -64,10 +64,8 @@ pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
             roots.push(resolved);
         }
     };
-    if let Some(proj) = project_path {
-        if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
-            push_unique(parent.join("presets"));
-        }
+    if let Some(folder) = project_path.map(|song| store::folder_of(song).join("presets")) {
+        push_unique(folder);
     }
     push_builtin_preset_roots(&mut push_unique);
     roots
@@ -80,6 +78,8 @@ pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
 /// 4. `<user_config_dir>/presets`
 /// 5. `./presets`
 /// 6. `presets` from the installed data tree or development workspace
+///
+/// A song beside the presets that ship with Cadence does not raise them above the musician's own.
 pub fn default_preset_roots(
     extra_dirs: &[PathBuf],
     project_path: Option<&Path>,
@@ -92,9 +92,11 @@ pub fn default_preset_roots(
             roots.push(resolved);
         }
     };
-    if let Some(proj) = project_path {
-        if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
-            push_unique(parent.join("presets"));
+    let shipped =
+        crate::resources::bundled_root().and_then(|root| root.join("presets").canonicalize().ok());
+    if let Some(folder) = project_path.map(|song| store::folder_of(song).join("presets")) {
+        if shipped.is_none() || folder.canonicalize().ok() != shipped {
+            push_unique(folder);
         }
     }
     for dir in extra_dirs {

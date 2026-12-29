@@ -1,26 +1,56 @@
 #![allow(dead_code)]
 
-use cadence_app::App;
+use cadence_app::{App, MemoryHostIo};
 use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::sampler::SampleLibrary;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-/// Construct a disk-backed [`App`] wired to [`cadence::host::FormatsHostIo::default_os`].
+/// The real disk, with settings in a private folder instead of the ones on this machine.
+pub fn os_io() -> Arc<dyn cadence_app::HostIo> {
+    let private = format!("cadence-tests-{}", std::process::id());
+    cadence::host::FormatsHostIo::os(std::env::temp_dir().join(private).join("config.json"))
+}
+
+/// The real program, started in `directory` and keeping its settings there too.
+pub fn cadence(directory: &Path) -> Command {
+    cadence_at(Path::new(env!("CARGO_BIN_EXE_cadence")), directory)
+}
+
+/// A copy of the real program, such as one packaged as an app, started the same way.
+pub fn cadence_at(program: &Path, directory: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(directory)
+        .env("HOME", directory)
+        .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("CADENCE_CONFIG_PATH")
+        .env_remove("CADENCE_CTL_SOCK")
+        .stdin(Stdio::null());
+    command
+}
+
+/// Construct a disk-backed [`App`] wired to [`os_io`].
 pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibrary) -> App {
-    App::with_host_io(
-        project,
-        LiveFlags::default(),
-        save_path,
-        library,
-        cadence::host::FormatsHostIo::default_os(),
-    )
-    .expect("init App with FormatsHostIo")
+    App::with_host_io(project, LiveFlags::default(), save_path, library, os_io())
+        .expect("init App with FormatsHostIo")
 }
 
 /// Workspace root directory (`CARGO_MANIFEST_DIR`).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// An app that keeps its files in memory and offers the controllers that ship with Cadence.
+pub fn app_with_controllers(project: Project, path: PathBuf) -> App {
+    let io = MemoryHostIo::default();
+    io.set_controllers(cadence_formats::midi_profile::find_midi_profiles(
+        &repo_root().join("controllers"),
+    ));
+    App::new_with_host_io(project, path, Arc::new(io)).unwrap()
 }
 
 /// Hermetic [`SampleLibrary`] pointing strictly at `factory-samples/` (plus optional project assets),
