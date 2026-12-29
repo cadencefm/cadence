@@ -190,6 +190,30 @@ impl CaptureSession {
         }
     }
 
+    /// The rate the input runs at: what it reports now, or else what it last reported.
+    /// The output can run at another rate, so it never stands in for this one.
+    pub(crate) fn input_sample_rate(&self, input: AudioInputTelemetry) -> u32 {
+        [
+            input.sample_rate,
+            self.recording.input_sample_rate,
+            self.devices.inventory.active_input_sample_rate,
+        ]
+        .into_iter()
+        .find(|&rate| rate > 0)
+        .unwrap_or(0)
+    }
+
+    /// How long the recording under way has run, counted in the input's own frames.
+    pub(crate) fn recorded_seconds(&self, input: AudioInputTelemetry) -> f64 {
+        match self.input_sample_rate(input) {
+            0 => 0.0,
+            rate => {
+                let frames = self.recording.captured_frames.max(input.captured_frames);
+                frames as f64 / f64::from(rate)
+            }
+        }
+    }
+
     pub(crate) fn observe_input(&mut self, input: AudioInputTelemetry) -> Option<String> {
         let rec = &mut self.recording;
         if input.sample_rate > 0 {

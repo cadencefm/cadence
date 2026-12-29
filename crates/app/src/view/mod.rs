@@ -819,17 +819,7 @@ impl App {
                 }
             }
             cadence_core::runtime::CapturePhase::Recording => {
-                let sr = inp
-                    .sample_rate
-                    .max(self.capture().recording().input_sample_rate)
-                    .max(snapshot.sample_rate)
-                    .max(48_000);
-                let frames = self
-                    .capture()
-                    .recording()
-                    .captured_frames
-                    .max(inp.captured_frames);
-                let secs = frames as f32 / sr as f32;
+                let secs = self.capture().recorded_seconds(inp);
                 if let Some(req) = &self.capture().recording().active_request {
                     if let Some(end) = req.punch_out_abs_step {
                         let bar_map = self.project().bar_map();
