@@ -489,7 +489,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
         LiveFlags::default(),
         proj_path.clone(),
         lib,
-        cadence::host::FormatsHostIo::default_os(),
+        cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
     app.save_project(&proj_path).unwrap();
@@ -606,7 +606,7 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
         LiveFlags::default(),
         proj_path,
         live_lib,
-        cadence::host::FormatsHostIo::default_os(),
+        cadence::host::FormatsHostIo::os(dir.path().join("config.json")),
     )
     .unwrap();
 

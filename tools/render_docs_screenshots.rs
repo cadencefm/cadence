@@ -61,20 +61,19 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The real disk, with settings of its own instead of the ones on this machine.
+fn os_io() -> std::sync::Arc<dyn cadence_app::HostIo> {
+    FormatsHostIo::os(repo_root().join("target/docs-screenshots/config.json"))
+}
+
 fn load_mit_project_app(rel_path: &str) -> App {
     let path = repo_root().join(rel_path);
     let project = cadence_formats::project::load_project(&path)
         .unwrap_or_else(|e| panic!("failed to load {rel_path}: {e:#}"));
     // Resolve project-relative samples without scanning user libraries.
     let library = SampleLibrary::from_roots_only(&[], Some(&path));
-    let app = App::with_host_io(
-        project,
-        LiveFlags::default(),
-        path,
-        library,
-        FormatsHostIo::default_os(),
-    )
-    .unwrap_or_else(|e| panic!("failed to initialize App for {rel_path}: {e:#}"));
+    let app = App::with_host_io(project, LiveFlags::default(), path, library, os_io())
+        .unwrap_or_else(|e| panic!("failed to initialize App for {rel_path}: {e:#}"));
     assert!(
         app.ready(),
         "{rel_path} must resolve all MIT repo-relative samples cleanly"
@@ -603,14 +602,8 @@ fn main() {
         }
 
         let library = SampleLibrary::from_roots_only(&[], Some(&demo_path));
-        let mut app = App::with_host_io(
-            project,
-            LiveFlags::default(),
-            demo_path,
-            library,
-            FormatsHostIo::default_os(),
-        )
-        .unwrap();
+        let mut app =
+            App::with_host_io(project, LiveFlags::default(), demo_path, library, os_io()).unwrap();
         let step = 404; // Bar 26.2.1 (404 % 64 = 20 -> strong visible ghost fader & pan offsets!)
         app.observe_transport(step, step + 1, true, false);
         let snap = snapshot_from_telemetry(
@@ -1168,14 +1161,8 @@ fn main() {
         .expect("capture live Patchbay telemetry");
 
         let library = SampleLibrary::from_roots_only(&[], Some(&iron_path));
-        let mut app = App::with_host_io(
-            project,
-            LiveFlags::default(),
-            iron_path,
-            library,
-            FormatsHostIo::default_os(),
-        )
-        .unwrap();
+        let mut app =
+            App::with_host_io(project, LiveFlags::default(), iron_path, library, os_io()).unwrap();
         app.observe_transport(step, step + 1, true, false);
         open_rack_by_name(&mut app, "Acid 303");
         app.set_rack_tab(RackTab::Patchbay);
@@ -1616,14 +1603,8 @@ fn main() {
         project.validate().expect("Afterglow + Brass Pad validates");
 
         let library = SampleLibrary::from_roots_only(&[], Some(&demo_path));
-        let mut app = App::with_host_io(
-            project,
-            LiveFlags::default(),
-            demo_path,
-            library,
-            FormatsHostIo::default_os(),
-        )
-        .unwrap();
+        let mut app =
+            App::with_host_io(project, LiveFlags::default(), demo_path, library, os_io()).unwrap();
         assert!(app.ready(), "Brass Pad MIT sample must load cleanly");
 
         let step = 404;

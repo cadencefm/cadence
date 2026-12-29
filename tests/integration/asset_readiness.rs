@@ -108,6 +108,25 @@ fn a_musicians_own_presets_win_and_a_render_plays_the_grooves_the_editor_does() 
     }
 }
 
+#[test]
+fn saving_a_song_remembers_it_only_in_the_settings_the_host_was_given() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let (song, settings) = (root.join("song.json"), root.join("own/config.json"));
+    let mut app = App::with_host_io(
+        Project::empty(),
+        Default::default(),
+        song.clone(),
+        SampleLibrary::from_roots_only(&[], Some(&song)),
+        cadence::host::FormatsHostIo::os(settings.clone()),
+    )
+    .unwrap();
+    app.apply_config(Default::default()).unwrap();
+    app.apply(Action::Save { path: song.clone() }).unwrap();
+    let saved = cadence_formats::config::load_user_config_from(&settings).unwrap();
+    assert_eq!(saved.recent_projects, [song]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {

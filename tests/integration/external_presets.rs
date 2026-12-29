@@ -52,7 +52,7 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
         cadence_core::mixer::LiveFlags::default(),
         save_path,
         lib,
-        cadence::host::FormatsHostIo::default_os(),
+        crate::common::os_io(),
     )
     .unwrap();
     app.set_preset_catalog(PresetCatalog::empty());
@@ -218,7 +218,7 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
         cadence_core::mixer::LiveFlags::default(),
         save_path,
         lib,
-        cadence::host::FormatsHostIo::default_os(),
+        crate::common::os_io(),
     )
     .unwrap();
 

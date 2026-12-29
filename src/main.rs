@@ -750,7 +750,7 @@ fn run() -> Result<()> {
     let works_on_song =
         args.script.is_some() || args.key_script.is_some() || args.check || args.output.is_some();
     let batch_mode = works_on_song || args.render.is_some() || args.stems.is_some();
-    let io = host::FormatsHostIo::default_os();
+    let io = host::FormatsHostIo::os(cadence_formats::config::default_path());
     let import = args
         .import
         .as_ref()

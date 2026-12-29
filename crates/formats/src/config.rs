@@ -114,10 +114,3 @@ pub fn save_user_config_to(path: &Path, config: &UserConfig) -> Result<()> {
     })?;
     Ok(())
 }
-
-/// Validate and atomically save `config` to `default_path()`.
-pub fn save_user_config_default(config: &UserConfig) -> Result<PathBuf> {
-    let path = default_path();
-    save_user_config_to(&path, config)?;
-    Ok(path)
-}

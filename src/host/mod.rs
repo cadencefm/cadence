@@ -698,7 +698,7 @@ mod tests {
             cadence_core::mixer::LiveFlags::default(),
             project_path,
             library,
-            FormatsHostIo::default_os(),
+            FormatsHostIo::os(dir.path().join("config.json")),
         )
         .unwrap();
         assert!(!app.sample_bank().is_empty());

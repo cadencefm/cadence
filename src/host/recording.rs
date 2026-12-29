@@ -285,7 +285,7 @@ mod tests {
             cadence_core::mixer::LiveFlags::default(),
             project_path,
             lib,
-            crate::host::FormatsHostIo::default_os(),
+            crate::host::FormatsHostIo::os(dir.path().join("config.json")),
         )
         .unwrap();
         let mut engine =

@@ -86,14 +86,7 @@ fn afterglow_fader_drag_updates_playback_and_undo_restores_the_mix() {
     let rack = RackRef::Rack(lead.id);
     let original = lead.out.gain;
     let library = crate::common::factory_sample_library(Some(&path), true);
-    let mut app = App::with_host_io(
-        project,
-        flags,
-        path,
-        library,
-        cadence::host::FormatsHostIo::default_os(),
-    )
-    .unwrap();
+    let mut app = App::with_host_io(project, flags, path, library, crate::common::os_io()).unwrap();
     app.ensure_samples_ready().unwrap();
     playing_live(&mut app);
 
