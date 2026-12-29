@@ -16,6 +16,16 @@ mod controller;
 pub use controller::VirtualController;
 mod held;
 pub use held::HeldKeys;
+#[cfg(feature = "midi")]
+mod identity;
+
+/// Connecting reads the name of every port, which fails if one closes meanwhile.
+#[cfg(all(test, feature = "midi", target_os = "macos"))]
+fn take_turns() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Input in the order the driver delivered it, before any musical meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,7 +354,7 @@ pub fn encode_feedback(protocol: FeedbackProtocol, feedback: &MidiFeedback) -> V
 mod device {
     use super::absence::{self, Absence};
     use super::ring;
-    use super::{encode_feedback, MidiMessage, ReceivedMidi};
+    use super::{encode_feedback, identity, MidiMessage, ReceivedMidi};
     use anyhow::{anyhow, ensure, Context, Result};
     use cadence_core::midi_map::{FeedbackProtocol, MidiFeedback};
     use cadence_core::runtime::MidiPortScan;
@@ -381,8 +391,6 @@ mod device {
     }
 
     impl Startup {
-        /// The universal identity request, which means nothing musical to any device.
-        const REQUEST: [u8; 6] = [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
         const ASK_EVERY: Duration = Duration::from_millis(250);
         /// Many devices never answer. A MiniLab 3 takes about three seconds.
         const PATIENCE: Duration = Duration::from_secs(10);
@@ -401,7 +409,7 @@ mod device {
                     &port,
                     "cadence-startup",
                     move |_, bytes, _| {
-                        if matches!(bytes, [0xF0, 0x7E, _, 0x06, 0x02, .., 0xF7]) {
+                        if identity::is_reply(bytes) {
                             heard.store(true, Ordering::Release);
                         }
                     },
@@ -672,7 +680,7 @@ mod device {
                 move |at_micros, bytes, _| {
                     if let Some(message) = MidiMessage::parse(bytes) {
                         sender.push(at_micros, message);
-                    } else {
+                    } else if !identity::is_reply(bytes) {
                         sender.skip();
                     }
                 },
@@ -762,7 +770,7 @@ mod device {
             if protocol != FeedbackProtocol::None && now >= startup.ask_at {
                 startup.ask_at = now + Startup::ASK_EVERY;
                 // A lost port shows up in the next scan, and the next request may arrive.
-                let _ = self.connection.send(&Startup::REQUEST);
+                let _ = self.connection.send(&identity::REQUEST);
             }
             false
         }
@@ -886,19 +894,13 @@ mod device {
         #[cfg(target_os = "macos")]
         mod virtual_ports {
             use crate::midi::{
-                connect_exact, connect_output_exact, MidiMessage, MidiPortScanner, MidiPortWatch,
-                ReceivedMidi, VirtualController,
+                connect_exact, connect_output_exact, identity, take_turns, MidiMessage,
+                MidiPortScanner, MidiPortWatch, ReceivedMidi, VirtualController,
             };
             use cadence_core::midi_map::FeedbackProtocol;
             use std::sync::atomic::{AtomicUsize, Ordering};
-            use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+            use std::sync::Arc;
             use std::time::{Duration, Instant};
-
-            /// Connecting reads the name of every port, which fails if one closes meanwhile.
-            fn take_turns() -> MutexGuard<'static, ()> {
-                static TURN: Mutex<()> = Mutex::new(());
-                TURN.lock().unwrap_or_else(PoisonError::into_inner)
-            }
 
             /// Other tests and programs share the system's port names.
             fn unique(name: &str) -> String {
@@ -959,6 +961,10 @@ mod device {
                     &[0xd0, 70],
                     &[0xa0, 60, 40],
                     &[0x80, 60, 0],
+                    // Saying what it is, because some program asked. Nobody played this.
+                    &[
+                        0xf0, 0x7e, 0x7f, 0x06, 0x02, 0x7d, 0, 0, 0, 0, 0, 0, 0, 0, 0xf7,
+                    ],
                 ] {
                     pads.received(&coremidi::PacketBuffer::new(0, bytes))
                         .unwrap();
@@ -996,7 +1002,6 @@ mod device {
             /// ignores everything until then.
             #[test]
             fn a_controller_is_greeted_again_once_when_it_starts_listening() {
-                const REQUEST: [u8; 6] = [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
                 const ANSWER: [u8; 17] = [
                     0xF0, 0x7E, 0x7F, 0x06, 0x02, 0x00, 0x20, 0x6B, 2, 0, 4, 1, 1, 1, 0, 1, 0xF7,
                 ];
@@ -1008,7 +1013,10 @@ mod device {
                 let asked = Arc::clone(&requests);
                 let _destination = client
                     .virtual_destination(&name, move |packets| {
-                        let sent = packets.iter().filter(|p| p.data() == REQUEST).count();
+                        let sent = packets
+                            .iter()
+                            .filter(|p| p.data() == identity::REQUEST)
+                            .count();
                         asked.fetch_add(sent, Ordering::Relaxed);
                     })
                     .unwrap();

@@ -95,6 +95,7 @@ mod listener {
 
         #[test]
         fn twins_and_unnamed_ports_are_not_taken_for_each_other() {
+            let _turn = crate::midi::take_turns();
             let client = Client::new("cadence-test hardware").unwrap();
             let port = |make: Option<&str>, socket: Option<i32>| {
                 let port = client.virtual_source("cadence-test hardware").unwrap();
