@@ -109,6 +109,8 @@ Channels run from 1 to 16. Notes, controllers and program numbers run from 0 to 
 
 For automation, keep standard input open, wait for the editor to connect, then send one command per line. `OK` acknowledges each command locally. Independent `FEEDBACK` lines show the bytes received from the editor in hexadecimal. Choose **Arturia MiniLab 3 (DAW)** to see them, since Standard CC sends nothing back. Read both kinds of lines while sending commands. A malformed script exits with an error. Use `quit` or close standard input to release held notes and remove both ports.
 
+To hear what a loose cable does to a held note, press a key with `on 1 60 96`, then type `unplug`. The note stops when Cadence notices. Type `plug 3000` to plug the controller back in. It then ignores everything for three seconds, about as long as a MiniLab 3 takes to start. With the MiniLab 3 profile, the display and lights come back as `FEEDBACK` lines.
+
 ### Save a performance from your controller
 
 Catch an idea while it is still in your hands, then hear that same performance through other sounds. `cadence-midi-log` listens to your controller alongside Cadence and writes down every key, pad, knob and bend with its original timing.
