@@ -104,11 +104,12 @@ impl App {
     }
 
     /// Guard switching listed profiles behind the Confirm overlay whenever a custom `.midi.json`
-    /// profile or user-learned mappings would be discarded.
+    /// profile, user-learned mappings or the only copy of a profile would be discarded.
     pub(crate) fn request_switch_midi_profile(&mut self, target_id: &str) -> Result<Outcome> {
         let prof = self.listed_midi_profile(target_id)?;
-        let would_discard =
-            self.midi().custom_profile().is_some() || !self.config().midi_mappings.is_empty();
+        let would_discard = self.midi().custom_profile().is_some()
+            || !self.config().midi_mappings.is_empty()
+            || (self.midi_profile_is_the_only_copy() && prof.id != self.active_midi_profile().id);
         if would_discard {
             self.open_confirm_overlay(ConfirmAction::SwitchMidiProfile(prof.id));
             self.set_status(format!("Confirm switch to {}", prof.name));

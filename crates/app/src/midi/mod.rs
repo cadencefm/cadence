@@ -197,6 +197,12 @@ impl App {
         })
     }
 
+    /// Whether the active profile's file has gone, so that leaving it would lose it.
+    pub(crate) fn midi_profile_is_the_only_copy(&self) -> bool {
+        let file = self.active_midi_profile_file();
+        file.is_some_and(|file| !self.io().exists(&file))
+    }
+
     /// Where the active profile is saved unless the musician chooses another place. Controls
     /// learned on Generic MIDI make a new controller, which leaves Generic as it was.
     pub(crate) fn own_midi_profile_file(&self) -> Option<PathBuf> {
@@ -217,7 +223,7 @@ impl App {
     pub(crate) fn rescan_controllers(&mut self) {
         let before = self.active_midi_profile();
         let listed = self.midi().custom_profile().is_none();
-        let in_use = listed.then(|| before.id.as_str());
+        let in_use = listed.then_some(before.id.as_str());
         let owners = self.owners();
         owners.assets.rescan_controllers(owners.io, in_use);
         self.reread_custom_midi_profile();

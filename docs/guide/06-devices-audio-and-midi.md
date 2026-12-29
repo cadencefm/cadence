@@ -77,7 +77,7 @@ The quickest start is to learn a few controls on **Generic MIDI**, then choose *
 
 Open the **Profile** picker in **Devices → MIDI** and choose **Studio Keys**. Turn the first knob and watch the control it moves. The picker reads the folder each time you open it. Edit the file while the song plays, open the picker and your change is live. If a slip makes the file unreadable, the status line says what is wrong, your controls keep working as they last did, and saving leaves the file for you to fix.
 
-- Cadence knows a profile by its file name. To change one that came with Cadence, choose it, learn over it and save. Yours takes its place, and deleting your file brings the original back. The profiles that came with it are `standard_cc.midi.json` and `minilab3_daw.midi.json`.
+- Cadence knows a profile by its file name. To change one that came with Cadence, choose it, learn over it and save. Yours takes its place. Delete your file to bring the original back. If yours is in use, its controls stay until you choose another profile or restart Cadence. The profiles that came with it are `standard_cc.midi.json` and `minilab3_daw.midi.json`.
 - To answer only one MIDI channel, add `"channel"` to a source. Files count channels from 0, so channel 1 is `0`.
 - If your controller’s pads light up when they are sent notes, add `"feedback": "standard_cc_note"`. Leave it out for a synth, which would play those notes.
 

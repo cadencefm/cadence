@@ -176,25 +176,20 @@ impl App {
                     .controllers()
                     .find(target_id)
                     .map_or(target_id, |profile| &profile.name);
-                let detail = match (
-                    self.midi().custom_profile(),
-                    self.config().midi_mappings.len(),
-                ) {
-                    (Some(custom), 0) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}'.",
-                        custom.name
-                    ),
-                    (Some(custom), n) => format!(
-                        "Switch profile to {target_name}? Unloads custom profile '{}' \
-                         and clears {n} user mapping{}.",
-                        custom.name,
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    (None, n) => format!(
-                        "Switch profile to {target_name}? Clears {n} user mapping{}.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                };
+                let mut costs = Vec::new();
+                if self.midi_profile_is_the_only_copy() {
+                    let name = self.active_midi_profile().name;
+                    costs.push(format!("loses {name}, whose file is gone"));
+                } else if let Some(custom) = self.midi().custom_profile() {
+                    costs.push(format!("unloads custom profile '{}'", custom.name));
+                }
+                match self.config().midi_mappings.len() {
+                    0 => {}
+                    1 => costs.push("clears 1 user mapping".into()),
+                    n => costs.push(format!("clears {n} user mappings")),
+                }
+                let costs = costs.join(" and ");
+                let detail = format!("Switch profile to {target_name}? That {costs}.");
                 plain("Switch", "SWITCH MIDI PROFILE", detail)
             }
         }

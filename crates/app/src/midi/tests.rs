@@ -1447,7 +1447,7 @@ fn a_custom_profile_that_cannot_be_read_says_so_until_it_can() {
     assert_eq!(app.midi_profile_problem(), None);
 }
 
-/// Type `path` in the File Hub's row for saving the profile and press Enter.
+/// Press Enter on the File Hub's row for saving the profile, with `path` in it.
 fn save_profile(app: &mut App, path: &Path) -> anyhow::Result<()> {
     app.open_file_hub_for_midi_profile_save();
     let hub = app.overlays_mut().file_hub_mut().unwrap();
@@ -1594,6 +1594,14 @@ fn saving_after_the_file_has_gone_keeps_everything_in_use() {
         assert_eq!(app.active_midi_profile().id, "studio");
         let problem = app.midi_profile_problem().unwrap();
         assert!(problem.contains("studio.midi.json"), "{problem}");
+        // Nothing learned is waiting, but leaving would drop the only copy.
+        assert!(app.config().midi_mappings.is_empty());
+        app.request_switch_midi_profile(MidiProfile::GENERIC_ID)
+            .unwrap();
+        let (_, asked) = app.confirm_prompt().unwrap();
+        assert!(asked.contains(&app.active_midi_profile().name), "{asked}");
+        app.press_keys(["Esc"]).unwrap();
+        assert_eq!(app.active_midi_profile().id, "studio");
         app.capture_mut()
             .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
         turn(&mut app, 50, 64);

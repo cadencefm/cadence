@@ -595,11 +595,17 @@ impl MidiProfileCatalog {
 
     /// Where a file or its folder can no longer be read, keep what it last held. A slip while
     /// editing one then costs nothing that was working. The profile `in_use` stays even once its
-    /// file has gone, unless another file offers it.
+    /// file has gone, unless the musician has it in another. One that came with Cadence under the
+    /// same name waits until they choose something else.
     #[must_use]
     pub fn keeping(mut self, last: &Self, in_use: Option<&str>) -> Self {
-        let gone = in_use.filter(|id| self.find(id).is_none() && self.problem(id).is_none());
-        if let Some((id, path)) = gone.and_then(|id| Some((id, last.file(id)?))) {
+        let used = in_use.and_then(|id| Some((id, last.file(id)?)));
+        let gone = used.filter(|(id, path)| {
+            let file = self.file(id);
+            let unread = self.unreadable.iter().any(|u| path.starts_with(&u.path));
+            file != Some(path) && !self.is_own(file) && !unread
+        });
+        if let Some((id, path)) = gone {
             self.unreadable.push(Unreadable {
                 path: path.to_owned(),
                 profile: Some(id.to_owned()),
@@ -793,15 +799,29 @@ mod tests {
         let used = catalog([shipped()]).keeping(&last, Some("solo"));
         assert_eq!(used.find("solo").unwrap().name, "My solo");
         assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
-        // It is still there on the next look, until the musician picks another.
-        let used = catalog([shipped()]).keeping(&used, Some("solo"));
-        assert!(used.find("solo").is_some());
+        // It is still there on the next look, whatever else is wrong, until the musician picks
+        // another.
+        let closed = MidiProfileFind::UnreadableFolder {
+            folder: Path::new(OWN).join("stage"),
+            reason: "Permission denied".into(),
+        };
+        let used = catalog([shipped(), closed]).keeping(&used, Some("solo"));
+        assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
         let left = catalog([shipped()]).keeping(&used, Some("keys"));
         assert!(left.find("solo").is_none());
 
-        // Deleting your own version brings back the one that came with Cadence.
+        // Your own version of one that came with Cadence is no different.
+        let used = catalog([shipped()]).keeping(&last, Some("keys"));
+        assert_eq!(used.find("keys").unwrap().name, "My keys");
+        let left = catalog([shipped()]).keeping(&used, Some("generic"));
         assert_eq!(left.find("keys").unwrap().name, "Shipped keys");
         assert_eq!(left.problem("keys"), None);
+
+        // Moved within your own folder, it carries on from there.
+        let moved = holds(&format!("{OWN}/stage"), "keys", "Moved keys");
+        let used = catalog([moved, shipped()]).keeping(&last, Some("keys"));
+        assert_eq!(used.find("keys").unwrap().name, "Moved keys");
+        assert_eq!(used.problem("keys"), None);
     }
 
     #[test]
