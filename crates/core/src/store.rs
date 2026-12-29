@@ -307,7 +307,7 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         path.display(),
         payload.len()
     );
-    replace_file(&*follow_link(path)?, |file| {
+    replace_file(&follow_link(path)?, |file| {
         let mut buffered = BufWriter::new(file);
         buffered.write_all(payload)?;
         Ok(buffered.flush()?)
