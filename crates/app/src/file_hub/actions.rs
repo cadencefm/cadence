@@ -420,8 +420,7 @@ impl App {
                     let request = super::ProjectSaveRequest(Default::default());
                     hub.save_dialog = Some(request.clone());
                     FileDialogRequest::SaveProjectAs {
-                        suggested: Path::new(&hub.save_as_path)
-                            .with_file_name(format!("{slug}.json")),
+                        suggested: suggested(&hub.save_as_path, &format!("{slug}.json")),
                         request,
                     }
                 }

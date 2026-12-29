@@ -927,12 +927,21 @@ fn save_dialog(title: &str, suggested: &Path, kind: &str, extension: &str) -> Op
     if let Some(name) = suggested.file_name() {
         dialog = dialog.set_file_name(name.to_string_lossy());
     }
-    // A folder that isn't there yet leaves the system's own choice.
-    let folder = suggested.parent().filter(|dir| !dir.as_os_str().is_empty());
-    if let Some(folder) = folder.and_then(|dir| dir.canonicalize().ok()) {
+    if let Some(folder) = nearest_folder(suggested) {
         dialog = dialog.set_directory(folder);
     }
     dialog.save_file()
+}
+
+/// The folder `file` is in, or the closest one above it that is there.
+fn nearest_folder(file: &Path) -> Option<PathBuf> {
+    let above = file.ancestors().skip(1);
+    above
+        .map(|dir| match dir.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => dir,
+        })
+        .find_map(|dir| dir.canonicalize().ok().filter(|dir| dir.is_dir()))
 }
 
 fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
@@ -996,6 +1005,17 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_dialog_starts_in_the_closest_folder_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = dir.path().canonicalize().unwrap();
+        for file in ["mix.wav", "takes/one.take.jsonl", "a/b/c.json"] {
+            assert_eq!(nearest_folder(&song.join(file)), Some(song.clone()));
+        }
+        let here = Path::new(".").canonicalize().unwrap();
+        assert_eq!(nearest_folder(Path::new("song.json")), Some(here));
+    }
 
     #[cfg(feature = "midi")]
     #[test]

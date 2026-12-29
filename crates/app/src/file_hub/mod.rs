@@ -849,6 +849,31 @@ mod tests {
         assert_eq!(hub.query, "3");
     }
 
+    /// Where the system's own dialog opens for the row in focus.
+    fn suggested_file(app: &mut App) -> String {
+        use FileDialogRequest::*;
+        let out = app.press_keys(["F"]).unwrap().pop().unwrap();
+        match out.file_dialog.unwrap() {
+            SaveProjectAs { suggested, .. }
+            | SaveRackPreset { suggested }
+            | SaveMidiProfile { suggested }
+            | SaveTake { suggested }
+            | ExportWav { suggested } => suggested.display().to_string(),
+            other => panic!("{other:?} names no file"),
+        }
+    }
+
+    #[test]
+    fn a_save_dialog_opens_on_the_file_its_row_shows() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        for row in [1, 3, 4, 5] {
+            app.open_file_hub(FileHubTab::Save);
+            app.press_keys(vec!["Down"; row]).unwrap();
+            let typed = app.build_file_hub_view().unwrap().rows[row].value.clone();
+            assert_eq!(suggested_file(&mut app), typed);
+        }
+    }
+
     #[test]
     fn active_take_uses_a_separate_wav_destination_and_preserves_the_stem_directory() {
         let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
@@ -869,13 +894,7 @@ mod tests {
         assert!(!take.rows[3].is_dir);
         assert!(take.rows[3].value.ends_with("-take.wav"));
         assert!(take.rows[4].label.contains("Stereo WAV"));
-        let dialog = app
-            .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
-            .unwrap()
-            .file_dialog;
-        assert!(
-            matches!(dialog,Some(FileDialogRequest::ExportWav{suggested}) if suggested == Path::new(&take.rows[3].value))
-        );
+        assert_eq!(suggested_file(&mut app), take.rows[3].value);
         assert!(app
             .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())
             .is_err());
