@@ -5,12 +5,26 @@ use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::sampler::SampleLibrary;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// The real disk, with settings in a private folder instead of the ones on this machine.
 pub fn os_io() -> Arc<dyn cadence_app::HostIo> {
-    static SETTINGS: LazyLock<tempfile::TempDir> = LazyLock::new(|| tempfile::tempdir().unwrap());
-    cadence::host::FormatsHostIo::os(SETTINGS.path().join("config.json"))
+    let private = format!("cadence-tests-{}", std::process::id());
+    cadence::host::FormatsHostIo::os(std::env::temp_dir().join(private).join("config.json"))
+}
+
+/// The real program, started in `directory` and keeping its settings there too.
+pub fn cadence(directory: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
+    command
+        .current_dir(directory)
+        .env("HOME", directory)
+        .env("XDG_CONFIG_HOME", directory.join(".config"))
+        .env_remove("CADENCE_CONFIG_PATH")
+        .env_remove("CADENCE_CTL_SOCK")
+        .stdin(Stdio::null());
+    command
 }
 
 /// Construct a disk-backed [`App`] wired to [`os_io`].

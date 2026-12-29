@@ -1,4 +1,4 @@
-use crate::common;
+use crate::common::{self, cadence};
 use cadence_app::{Action, App};
 use cadence_core::domain::Velocity;
 use cadence_core::material::{Launchable, NodeBody, Override, PhaseMode, Project, TransformOp};
@@ -29,18 +29,6 @@ fn save(project: &Project, path: &Path) {
     common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
         .save_project(path)
         .unwrap();
-}
-
-fn cadence(directory: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    command
-        .current_dir(directory)
-        .env("HOME", directory)
-        .env("XDG_CONFIG_HOME", directory.join(".config"))
-        .env_remove("CADENCE_CONFIG_PATH")
-        .env_remove("CADENCE_CTL_SOCK")
-        .stdin(Stdio::null());
-    command
 }
 
 /// Run checked-in scripts from a private working directory. Relative take

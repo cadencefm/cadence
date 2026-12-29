@@ -5,6 +5,7 @@
 //! - Live Unix `--ctl` socket (`0o600`), `cadence ctl` CLI client (`state --compact`,
 //!   `meters`, `action`, `keys`, `screenshot`, `expected_revision` conflicts, `u` Undo stack, `listen --bars`
 //!   with non-mutating `--solo` + per-bar telemetry, and non-blocking `listen --live` ring tap).
+use crate::common::cadence;
 use cadence::host::ctl::{send_ctl_request, CtlServer};
 use cadence::host::protocol::{
     execute_host_request, execute_host_request_bytes, HostRequest, HostRequestContext,
@@ -29,24 +30,13 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-
-fn cadence_bin(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cadence"));
-    cmd.current_dir(dir)
-        .env("HOME", dir)
-        .env("CADENCE_CONFIG_PATH", dir.join("config.toml"))
-        .env("XDG_CONFIG_HOME", dir.join(".config"))
-        .env_remove("CADENCE_CTL_SOCK")
-        .stdin(Stdio::null());
-    cmd
-}
 
 /// Build a tiny self-contained synthetic ReBirth 2.0 (4.2) `.rbs` binary fixture.
 fn minimal_rbs_bytes() -> Vec<u8> {
@@ -472,7 +462,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         writeln!(script).unwrap();
     }
 
-    let output = cadence_bin(dir.path())
+    let output = cadence(dir.path())
         .arg("--project")
         .arg(&proj_path)
         .arg("--sample-roots-only")
@@ -605,7 +595,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
         vec!["--empty", "--output", standalone_out.to_str().unwrap()],
         vec!["--bars", "4"],
     ] {
-        let out = cadence_bin(dir.path()).args(&bad_args).output().unwrap();
+        let out = cadence(dir.path()).args(&bad_args).output().unwrap();
         assert!(
             !out.status.success(),
             "expected error for {bad_args:?}, got success"
@@ -622,7 +612,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
         let rbs_path = dir.path().join("batch_acid.rbs");
         let json_path = dir.path().join("batch_acid.json");
         fs::write(&rbs_path, minimal_rbs_bytes()).unwrap();
-        let out = cadence_bin(dir.path())
+        let out = cadence(dir.path())
             .arg("--project")
             .arg(&rbs_path)
             .arg("--sample-roots-only")
@@ -832,7 +822,7 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let mut args = json!({"mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,
         "solo":["lane:2"],"out_path":wav});
     fs::write(&script, format!("{}\n", json!({"listen":args}))).unwrap();
-    let output = cadence_bin(root)
+    let output = cadence(root)
         .arg("--project")
         .arg(&project)
         .arg("--sample-roots-only")
@@ -860,7 +850,7 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     std::thread::scope(|scope| {
         let clients = scope.spawn(|| {
             let ctl = |solo: &str| {
-                cadence_bin(root)
+                cadence(root)
                     .args(["ctl", "--sock"])
                     .arg(&sock)
                     .args([
@@ -884,7 +874,7 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
             assert!(String::from_utf8_lossy(&failure.stdout).contains("Unknown solo target"));
             assert_eq!(fs::read(&wav).unwrap(), reference);
 
-            let mut mcp = cadence_bin(root)
+            let mut mcp = cadence(root)
                 .args(["mcp", "--sock"])
                 .arg(&sock)
                 .stdin(Stdio::piped())
@@ -1028,7 +1018,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     });
 
     let run_ctl = |args: &[&str]| -> (bool, Value) {
-        let out = cadence_bin(dir.path())
+        let out = cadence(dir.path())
             .arg("ctl")
             .arg("--sock")
             .arg(&sock_path)
@@ -1061,7 +1051,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert!(state["effect_meters"].is_array());
 
     // Auto-discovery via CADENCE_CTL_SOCK env var.
-    let env_out = cadence_bin(dir.path())
+    let env_out = cadence(dir.path())
         .env("CADENCE_CTL_SOCK", &sock_path)
         .args(["ctl", "state", "--compact"])
         .output()
@@ -1071,7 +1061,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(env_val["bpm"], 128.0);
 
     // Auto-discovery via `--session-dir`.
-    let sess_out = cadence_bin(dir.path())
+    let sess_out = cadence(dir.path())
         .args(["ctl", "--session-dir"])
         .arg(dir.path())
         .args(["state", "--compact"])
@@ -1240,7 +1230,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let live_finished = Arc::new(AtomicBool::new(false));
     let live_finished_flag = Arc::clone(&live_finished);
     let live_client = std::thread::spawn(move || {
-        let out = cadence_bin(&live_dir)
+        let out = cadence(&live_dir)
             .arg("ctl")
             .arg("--sock")
             .arg(&live_sock)
@@ -1495,8 +1485,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             play_pos[0],
             play_pos[1],
         );
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cadence"))
-            .current_dir(dir.path())
+        let mut child = cadence(dir.path())
             .args(["mcp", "--sock"])
             .arg(&sock_path)
             .stdin(Stdio::piped())

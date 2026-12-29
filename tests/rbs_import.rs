@@ -2710,11 +2710,7 @@ fn launch_import_save_as_leaves_a_neighboring_native_project_intact() {
     )
     .unwrap();
     for flag in ["--import", "--project"] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_cadence"))
-            .current_dir(dir.path())
-            .env("HOME", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path())
-            .env_remove("CADENCE_CONFIG_PATH")
+        let output = common::cadence(dir.path())
             .args(["--sample-roots-only", flag])
             .arg(&source)
             .arg("--script")

@@ -47,8 +47,9 @@ impl FormatsHostIo {
         Arc::new(Self::new(inner))
     }
 
-    /// OS-backed [`HostIo`] with all `cadence-formats` persistence and import codecs. Changed
-    /// settings are saved to `settings`, so only the program itself names the musician's own.
+    /// OS-backed [`HostIo`] with all `cadence-formats` persistence and import codecs. Settings are
+    /// saved to `settings`, and controllers beside it, so only the program itself names the
+    /// musician's own.
     pub fn os(settings: PathBuf) -> Arc<dyn HostIo> {
         Arc::new(Self {
             backend: StorageBackend::Os { settings },
@@ -271,7 +272,9 @@ impl HostIo for FormatsHostIo {
 
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         match &self.backend {
-            StorageBackend::Os { .. } => cadence_formats::midi_profile::discover_midi_profiles(),
+            StorageBackend::Os { settings } => {
+                cadence_formats::midi_profile::discover_midi_profiles(settings)
+            }
             StorageBackend::Virtual(inner) => inner.discover_midi_profiles(),
         }
     }

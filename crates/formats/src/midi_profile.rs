@@ -46,11 +46,11 @@ pub fn load_midi_profile(path: &Path) -> Result<MidiProfile> {
     parse_midi_profile_json(path, &bytes)
 }
 
-/// Look in the musician's `controllers` folder, beside their configuration, and then in the one
+/// Look in the `controllers` folder beside the musician's `settings` file, and then in the one
 /// that ships with Cadence.
-pub fn discover_midi_profiles() -> MidiProfileCatalog {
+pub fn discover_midi_profiles(settings: &Path) -> MidiProfileCatalog {
     let controllers = |root: PathBuf| root.join("controllers");
-    let own = crate::config::default_config_dir().map(controllers);
+    let own = crate::config::folder_with(settings).map(controllers);
     let shipped = crate::resources::bundled_root().map(controllers);
     let finds: Vec<_> = [&own, &shipped]
         .into_iter()

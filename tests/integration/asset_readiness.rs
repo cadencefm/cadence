@@ -13,7 +13,6 @@ use cadence_formats::project::load_project;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn sampled_project(path: &str) -> Project {
@@ -49,8 +48,7 @@ fn tone(path: &Path) {
     common::write_sine_wav(path, 1, 8_000, 800, 220.0, 0.61);
 }
 fn check(path: &Path, cwd: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_cadence"))
-        .current_dir(cwd)
+    common::cadence(cwd)
         .arg("--project")
         .arg(path)
         .arg("--sample-roots-only")
@@ -109,7 +107,7 @@ fn a_musicians_own_presets_win_and_a_render_plays_the_grooves_the_editor_does() 
 }
 
 #[test]
-fn saving_a_song_remembers_it_only_in_the_settings_the_host_was_given() {
+fn songs_and_controllers_are_remembered_only_beside_the_settings_the_host_was_given() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
     let (song, settings) = (root.join("song.json"), root.join("own/config.json"));
@@ -125,6 +123,11 @@ fn saving_a_song_remembers_it_only_in_the_settings_the_host_was_given() {
     app.apply(Action::Save { path: song.clone() }).unwrap();
     let saved = cadence_formats::config::load_user_config_from(&settings).unwrap();
     assert_eq!(saved.recent_projects, [song]);
+
+    app.open_file_hub_for_midi_profile_save();
+    app.press_keys(["Enter"]).unwrap();
+    let controllers = fs::read_dir(settings.with_file_name("controllers")).unwrap();
+    assert_eq!(controllers.count(), 1);
 }
 
 #[cfg(unix)]
@@ -204,7 +207,7 @@ fn missing_required_asset_reports_readiness_and_preserves_export_destination() {
     );
     let output = folder.path().join("take.wav");
     fs::write(&output, b"keep this existing take").unwrap();
-    let rendered = Command::new(env!("CARGO_BIN_EXE_cadence"))
+    let rendered = common::cadence(folder.path())
         .arg("--project")
         .arg(&path)
         .arg("--sample-roots-only")

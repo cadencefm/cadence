@@ -37,10 +37,13 @@ pub fn default_path() -> PathBuf {
 /// Parent directory of [`default_path()`] (e.g. `~/.config/cadence` or
 /// `~/Library/Application Support/cadence`), used for user `presets/` discovery.
 pub fn default_config_dir() -> Option<PathBuf> {
-    let path = default_path();
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
+    folder_with(&default_path())
+}
+
+/// The folder that holds `settings` and everything kept beside it. A bare file name has none.
+pub(crate) fn folder_with(settings: &Path) -> Option<PathBuf> {
+    let folder = settings.parent()?;
+    (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf())
 }
 
 /// Parse and validate a [`UserConfig`] from JSON bytes.

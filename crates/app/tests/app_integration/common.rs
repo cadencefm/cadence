@@ -17,7 +17,7 @@ use cadence_core::store::{self, BundleReport};
 use cadence_core::take::{Take, TakeJournalSink};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 /// OS + `cadence-formats` [`HostIo`] for disk-backed `cadence-app` integration tests. Settings go
 /// to a private folder instead of the ones on this machine.
@@ -84,9 +84,8 @@ impl HostIo for TestOsHostIo {
         Ok(())
     }
     fn config_path(&self) -> PathBuf {
-        static SETTINGS: LazyLock<tempfile::TempDir> =
-            LazyLock::new(|| tempfile::tempdir().unwrap());
-        SETTINGS.path().join("config.json")
+        let private = format!("cadence-app-tests-{}", std::process::id());
+        std::env::temp_dir().join(private).join("config.json")
     }
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf> {
         let path = self.config_path();
