@@ -77,6 +77,7 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
         root.join("examples/glass-cathedral/project.json"),
         root.join("examples/iron-circuit/project.json"),
         root.join("examples/material-lab/project.json"),
+        root.join("examples/material-sketch/project.json"),
         root.join("examples/midnight-pulse/project.json"),
         root.join("examples/shared-ground/project.json"),
     ];

@@ -5,6 +5,8 @@
 
 mod compile;
 pub use compile::{ControlWarning, ControlWarningKind, SoundingNote};
+mod blank;
+#[cfg(any(test, feature = "test-support"))]
 mod demo;
 pub(crate) mod eval;
 mod eval_events;

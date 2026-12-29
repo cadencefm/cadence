@@ -16,7 +16,7 @@ wgpu.workspace = true
 winit.workspace = true
 
 [dev-dependencies]
-cadence-core.workspace = true
+cadence-core = { workspace = true, features = ["test-support"] }
 cadence-formats.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

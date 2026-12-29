@@ -200,6 +200,7 @@ impl Example {
 
 const EXAMPLES: &[Example] = &[
     Example::score("afterglow", TailExpectation::Decays, 832),
+    Example::score("material-sketch", TailExpectation::Looping, 0),
     Example::score("shared-ground", TailExpectation::Looping, 320),
     Example::score("midnight-pulse", TailExpectation::Looping, 320),
     Example::score("glass-cathedral", TailExpectation::Decays, 320),

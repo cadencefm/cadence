@@ -26,7 +26,6 @@ Useful options when starting a session include the following.
 | Option | Effect |
 |---|---|
 | `--empty` | Start a blank project |
-| `--write-demo demo.json` | Export the built-in Material Sketch song |
 | `--silent` | Run the synth and transport without opening an audio device |
 | `--audio-device NAME` and `--buffer-size FRAMES` | Request an output device by name substring and a buffer size of 32–8,192 frames for this session |
 | `--sample-dir DIR` and `--preset-dir DIR` | Add search roots. Repeat for multiple directories. |

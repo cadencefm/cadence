@@ -39,7 +39,7 @@ A **node** produces notes, rhythm or values over a repeating period. It may read
 
 Select a placement to see its start, length and scope in the bar below the Score. Drag its body to move it or drag an edge to resize it. Shift-drag a box to select several placements. Use **Replace…** to choose a different output for a musical placement. Changing the span affects how much music plays. Changing the source period affects when it repeats.
 
-**Try unequal lengths.** In the built-in [Material Sketch](01-quick-tour.md#open-a-song), **Motif** repeats its five steps across four bars. By the start of bar two, sixteen steps have passed. The phrase has cycled three times, so step two lands on the downbeat. To try this yourself, create a named five-step phrase with `Cmd/Ctrl+N` → **Notes**. Right-click an empty stretch of a lane, choose **Place Existing…** and pick the phrase. Drag the right edge across several bars.
+**Try unequal lengths.** In [Material Sketch](01-quick-tour.md#open-a-song), **Motif** repeats its five steps across four bars. By the start of bar two, sixteen steps have passed. The phrase has cycled three times, so step two lands on the downbeat. To try this yourself, create a named five-step phrase with `Cmd/Ctrl+N` → **Notes**. Right-click an empty stretch of a lane, choose **Place Existing…** and pick the phrase. Drag the right edge across several bars.
 
 Click **Phase** on the placement bar to cycle the available clocks. The offset shifts the read position relative to that clock. For an exact start, length, phase and offset when placing a phrase, use `Cmd/Ctrl+N` → **Placement**.
 

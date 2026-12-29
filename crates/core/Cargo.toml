@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Pure musical domain model, composable DSP, evaluation, timeline, and bounded storage primitives for Cadence"
 
+[features]
+# Fixtures for other crates' tests. Enable it only under dev-dependencies.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 symphonia.workspace = true

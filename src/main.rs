@@ -8,7 +8,7 @@ use cadence::host::{
     },
 };
 use cadence_app::{Action, App, KeySequence, KeyStep};
-use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
+use cadence_core::{material::Project, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::{
@@ -31,13 +31,13 @@ struct Args {
     command: Option<Command>,
 
     /// Open a retained-material project (or supported external song); otherwise start with the built-in demo.
-    #[arg(short, long, conflicts_with_all = ["import", "empty", "write_demo", "render_kit", "list_midi"])]
+    #[arg(short, long, conflicts_with_all = ["import", "empty", "render_kit", "list_midi"])]
     project: Option<PathBuf>,
     /// Import a supported external song file directly into Cadence.
-    #[arg(long = "import", conflicts_with_all = ["project", "empty", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long = "import", conflicts_with_all = ["project", "empty", "render_kit", "list_midi"])]
     import: Option<PathBuf>,
     /// Start a genuinely empty authoring workspace.
-    #[arg(long, conflicts_with_all = ["project", "import", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "render_kit", "list_midi"])]
     empty: bool,
     /// Additional sample root directory for Sampler lookup (repeatable).
     #[arg(long = "sample-dir")]
@@ -51,7 +51,7 @@ struct Args {
     /// Export each Audio channel of SOURCE_PROJECT into baked WAVs/kit preset, live synth kit preset, and/or individual voice presets and exit.
     #[arg(
         long = "render-kit",
-        conflicts_with_all = ["project", "import", "empty", "write_demo", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["project", "import", "empty", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     render_kit: Option<PathBuf>,
     /// Output directory for baked kit WAV samples (with --render-kit; pair with --out-preset).
@@ -76,27 +76,27 @@ struct Args {
     #[arg(
         long = "audio-device",
         value_name = "NAME",
-        conflicts_with_all = ["silent", "write_demo", "render_kit", "list_midi", "render", "stems", "check", "script", "key_script"]
+        conflicts_with_all = ["silent", "render_kit", "list_midi", "render", "stems", "check", "script", "key_script"]
     )]
     audio_device: Option<String>,
     /// Preferred live audio callback buffer size in frames (32..=8192; overrides config for this session).
     #[arg(
         long = "buffer-size",
         value_name = "FRAMES",
-        conflicts_with_all = ["silent", "write_demo", "render_kit", "list_midi", "render", "stems", "check", "script", "key_script"]
+        conflicts_with_all = ["silent", "render_kit", "list_midi", "render", "stems", "check", "script", "key_script"]
     )]
     buffer_size: Option<u32>,
     /// Export the current project to a WAV file and exit (no window/device needed).
-    #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     render: Option<PathBuf>,
     /// Export Master + isolated per-channel stereo WAV stems into DIR and exit.
-    #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "take", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl", "take", "midi_in", "midi_out"])]
     stems: Option<PathBuf>,
     /// Save channel overload and PCM/tail measurements for the offline render.
     #[arg(long, requires = "render")]
     render_report: Option<PathBuf>,
     /// Number of bars for offline rendering (defaults to project bar count; requires --render or --stems).
-    #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl"])]
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl"])]
     bars: Option<u32>,
     /// Render a recorded live take instead of the arrangement (with --render).
     #[arg(long, requires = "render", conflicts_with = "stems")]
@@ -107,32 +107,26 @@ struct Args {
     /// Output sample rate for offline rendering.
     #[arg(long, default_value_t = 48_000)]
     sample_rate: u32,
-    /// Write the built-in demo as a reusable JSON project and exit.
-    #[arg(
-        long,
-        conflicts_with_all = ["project", "import", "empty", "render_kit", "script", "key_script", "stdio", "output", "render", "stems", "check", "recover", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
-    )]
-    write_demo: Option<PathBuf>,
     /// Apply JSONL musical operations before rendering/saving; no window is opened.
-    #[arg(long, conflicts_with_all = ["stdio", "key_script", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "key_script", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     script: Option<PathBuf>,
     /// Replay JSONL key-sequence steps through the real controller, then exit.
-    #[arg(long, conflicts_with_all = ["stdio", "script", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "script", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     key_script: Option<PathBuf>,
     /// Run the live engine controlled by JSONL on stdin/stdout, without opening a window.
     #[arg(
         long,
-        conflicts_with_all = ["render", "stems", "write_demo", "render_kit", "check", "output", "script", "key_script", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
+        conflicts_with_all = ["render", "stems", "render_kit", "check", "output", "script", "key_script", "ctl", "list_midi", "bars", "take", "midi_in", "midi_out"]
     )]
     stdio: bool,
     /// Save the resulting score after a batch script, validation, render, or external song import.
-    #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     output: Option<PathBuf>,
     /// Validate score and sample readiness; print a summary and fail if required audio is unavailable.
-    #[arg(long, conflicts_with_all = ["stdio", "write_demo", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     check: bool,
     /// Restore unsaved changes from the newest readable crash-recovery snapshot (never overwrites the saved song).
-    #[arg(long, conflicts_with_all = ["write_demo", "render_kit", "list_midi"])]
+    #[arg(long, conflicts_with_all = ["render_kit", "list_midi"])]
     recover: bool,
     /// Override the per-project session directory (locks, recovery autosave, auto-recorded takes, default ctl.sock).
     #[arg(long)]
@@ -143,17 +137,17 @@ struct Args {
         value_name = "SOCK",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "write_demo", "render_kit", "list_midi", "bars", "take"]
+        conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "render_kit", "list_midi", "bars", "take"]
     )]
     ctl: Option<String>,
     /// Play from a MIDI input port whose name contains PORT (any port if omitted).
-    #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "render_kit", "list_midi"])]
     midi_in: Option<String>,
     /// Send LED/OLED feedback to a MIDI output port whose name contains PORT (any port if omitted).
-    #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "write_demo", "render_kit", "list_midi"])]
+    #[arg(long, num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["stdio", "script", "key_script", "render", "stems", "check", "output", "render_kit", "list_midi"])]
     midi_out: Option<String>,
     /// List MIDI input and output ports and exit.
-    #[arg(long, conflicts_with_all = ["project", "import", "empty", "write_demo", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
+    #[arg(long, conflicts_with_all = ["project", "import", "empty", "render_kit", "render", "stems", "stdio", "script", "key_script", "output", "check", "recover", "ctl", "bars", "take", "midi_in", "midi_out", "silent"])]
     list_midi: bool,
 }
 
@@ -415,7 +409,6 @@ fn has_top_level_session_flags(args: &Args) -> bool {
         || args.take.is_some()
         || args.take_tail_bars != 2
         || args.sample_rate != 48_000
-        || args.write_demo.is_some()
         || args.script.is_some()
         || args.key_script.is_some()
         || args.stdio
@@ -642,7 +635,7 @@ fn run() -> Result<()> {
         || project_is_import;
     if args.output.is_some() && !has_output_producer {
         bail!(
-            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import, or --project <external-song>); use --write-demo to export the built-in demo"
+            "--output requires a batch operation (--script, --key-script, --check, --render, --stems, --import, or --project <external-song>)"
         );
     }
 
@@ -669,19 +662,6 @@ fn run() -> Result<()> {
         }
         #[cfg(not(feature = "midi"))]
         bail!("This build has no MIDI support; build with the midi feature");
-    }
-    if let Some(path) = &args.write_demo {
-        let library = SampleLibrary::from_roots_only(&[], Some(path));
-        App::with_host_io(
-            Project::demo(),
-            LiveFlags::default(),
-            path.clone(),
-            library,
-            host::FormatsHostIo::default_os(),
-        )?
-        .save_project(path)?;
-        println!("Wrote demo project to {}", path.display());
-        return Ok(());
     }
     if let Some(source_project) = &args.render_kit {
         let summary = host::render_kit(&host::KitRenderOptions {
@@ -789,10 +769,16 @@ fn run() -> Result<()> {
             None,
         )
     } else {
+        let blank = || Project::empty_with_config(&user_config);
         let project = if args.empty {
-            Project::empty_with_config(&user_config)
+            blank()
         } else {
-            Project::demo()
+            launch_song().unwrap_or_else(|err| {
+                let warning = format!("Started a blank song: {err:#}");
+                eprintln!("cadence: warning: {warning}");
+                startup_warning.get_or_insert(warning);
+                blank()
+            })
         };
         let suggested = PathBuf::from("cadence-project.json");
         let samples = library(&suggested);
@@ -1095,6 +1081,13 @@ fn run() -> Result<()> {
     }
 }
 
+/// The song that opens when none is named.
+fn launch_song() -> Result<Project> {
+    let data = cadence_formats::resources::bundled_root()
+        .context("Cannot find the folder of songs that comes with Cadence")?;
+    cadence_formats::project::load_project(&data.join("examples/material-sketch/project.json"))
+}
+
 #[cfg(test)]
 mod cli_tests {
     use super::*;
@@ -1170,26 +1163,10 @@ mod cli_tests {
         for bad_args in [
             vec!["cadence", "--stdio", "--check"],
             vec!["cadence", "--stdio", "--output", "ignored.json"],
-            vec!["cadence", "--write-demo", "ignored.json", "--check"],
-            vec![
-                "cadence",
-                "--write-demo",
-                "ignored.json",
-                "--script",
-                "missing.jsonl",
-            ],
-            vec![
-                "cadence",
-                "--write-demo",
-                "ignored.json",
-                "--render",
-                "ignored.wav",
-            ],
             vec!["cadence", "--empty", "--project", "foo.json"],
             vec!["cadence", "--empty", "--import", "foo.rbs"],
             vec!["cadence", "--stdio", "--stems", "stems_dir"],
             vec!["cadence", "--stdio", "--ctl"],
-            vec!["cadence", "--write-demo", "a.json", "--stems", "stems_dir"],
             vec!["cadence", "--list-midi", "--render", "a.wav"],
             vec!["cadence", "--ctl", "--render", "a.wav"],
             vec!["cadence", "--ctl", "--check"],

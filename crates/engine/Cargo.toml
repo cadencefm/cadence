@@ -22,5 +22,6 @@ tempfile.workspace = true
 coremidi = { workspace = true, optional = true }
 
 [dev-dependencies]
+cadence-core = { workspace = true, features = ["test-support"] }
 cadence-app.workspace = true
 cadence-formats.workspace = true
