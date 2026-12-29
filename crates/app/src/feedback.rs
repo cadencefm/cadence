@@ -79,6 +79,14 @@ impl Feedback {
         }
     }
 
+    pub(crate) fn append_note(&mut self, note: String) {
+        if self.text().is_empty() {
+            self.show(note);
+        } else {
+            self.append(&format!(" · {note}"));
+        }
+    }
+
     pub(crate) fn prepend_warning(&mut self, warning: String) {
         if self.text().is_empty() {
             self.show(warning);

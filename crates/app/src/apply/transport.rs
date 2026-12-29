@@ -95,8 +95,8 @@ impl App {
                 self.close_radial();
             }
             match self.rewind_song()? {
-                Some(error) => self.set_status(format!("Stopped · {error:#}")),
-                None => self.report_take("Stopped · song start"),
+                Err(error) => self.set_status(format!("Stopped · {error:#}")),
+                Ok(recording) => self.set_status(recording.after("Stopped · song start")),
             }
             out.changed = true;
             out.transport.push(TransportIntent::Play { playing: false });

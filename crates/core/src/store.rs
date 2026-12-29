@@ -764,11 +764,6 @@ impl SessionDir {
     pub fn next_take_path(&self) -> Result<PathBuf> {
         next_session_take_path(&self.takes_dir())
     }
-
-    /// Retain the newest `max_keep` unkept take journals in `<session>/takes/`.
-    pub fn prune_takes(&self, max_keep: usize) -> Result<usize> {
-        prune_takes_dir(&self.takes_dir(), max_keep)
-    }
 }
 
 /// `mix.wav` as `mix-2.wav`, for keeping a file beside one that has its name. What kind of file it
@@ -814,14 +809,13 @@ pub fn is_session_take(path: &Path) -> bool {
     numbers.is_some_and(|n| n.len() == 3 && n[0].len() >= 16 && n.iter().all(digits))
 }
 
-/// Keep the `max_keep` newest of the session's own recordings in `takes_dir` and delete older ones.
-/// Anything else there, such as a take the musician saved, stays. An error comes only after
-/// everything that can be deleted has been.
-pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
+/// Keep `latest` and the session's own recordings nearest to it in age, `max_keep` in all, and
+/// delete the others in its folder. `latest` stays even when the clock says it is the oldest.
+/// Anything the session didn't name, such as a take the musician saved, stays. An error comes only
+/// after everything that can be deleted has been.
+pub fn clear_old_takes(latest: &Path, max_keep: usize) -> Result<usize> {
     const MAX_PRUNE_SCAN_ENTRIES: usize = 4_096;
-    if !takes_dir.is_dir() {
-        return Ok(0);
-    }
+    let takes_dir = latest.parent().context("A recording needs a folder")?;
     let mut files: Vec<(SystemTime, String, PathBuf)> = Vec::new();
     for entry in fs::read_dir(takes_dir)
         .with_context(|| format!("Reading takes directory {}", takes_dir.display()))?
@@ -830,7 +824,7 @@ pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_file() && is_session_take(&path) {
+        if path != latest && path.is_file() && is_session_take(&path) {
             let modified = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -838,29 +832,25 @@ pub fn prune_takes_dir(takes_dir: &Path, max_keep: usize) -> Result<usize> {
             files.push((modified, name, path));
         }
     }
-    if files.len() <= max_keep {
-        return Ok(0);
-    }
     // Sort newest first (tie-breaking on lexicographical timestamp filename).
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let (mut removed, mut left, mut problem) = (0, 0, None);
-    for (_, _, old) in files.into_iter().skip(max_keep) {
+    let (mut removed, mut left) = (0, Vec::new());
+    for (_, _, old) in files.into_iter().skip(max_keep.saturating_sub(1)) {
         match remove_file(&old) {
             Ok(()) => removed += 1,
-            Err(error) => {
-                left += 1;
-                problem.get_or_insert(error);
-            }
+            Err(error) => left.push((old, error)),
         }
     }
-    match problem {
-        None => Ok(removed),
-        Some(error) => Err(error.context(format!(
-            "Could not clear {left} old recording{} from {}",
-            if left == 1 { "" } else { "s" },
-            takes_dir.display()
-        ))),
-    }
+    let Some((path, error)) = left.first() else {
+        return Ok(removed);
+    };
+    anyhow::bail!(
+        "Could not clear {} old recording{}: {} at {}",
+        left.len(),
+        if left.len() == 1 { "" } else { "s" },
+        error.root_cause(),
+        path.display()
+    )
 }
 
 fn platform_state_dir() -> Result<PathBuf> {
@@ -1055,27 +1045,55 @@ mod tests {
             fs::write(&p, b"{}\n").unwrap();
             paths.push(p);
         }
-        let removed = session.prune_takes(20).unwrap();
-        assert_eq!(removed, 5);
-        let remaining = fs::read_dir(session.takes_dir()).unwrap().count();
-        assert_eq!(remaining, 20);
-        // The newest path must still exist.
-        assert!(paths.last().unwrap().is_file());
+        let latest = paths.last().unwrap();
+        assert_eq!(clear_old_takes(latest, 20).unwrap(), 5);
+        assert!(paths[..5].iter().all(|path| !path.exists()));
+        assert!(paths[5..].iter().all(|path| path.is_file()));
+    }
+
+    #[test]
+    fn a_clock_that_ran_ahead_never_costs_the_recording_just_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SessionDir::at(dir.path().to_owned());
+        let paths: Vec<_> = (0..4).map(|_| session.next_take_path().unwrap()).collect();
+        for path in &paths {
+            fs::write(path, b"{}\n").unwrap();
+        }
+        let ahead = SystemTime::now() + std::time::Duration::from_secs(3_600);
+        for path in &paths[..3] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(ahead)
+                .unwrap();
+        }
+        assert_eq!(clear_old_takes(&paths[3], 2).unwrap(), 2);
+        assert!(paths[3].exists());
     }
 
     #[test]
     fn clearing_old_recordings_never_takes_one_the_musician_saved_beside_them() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().to_owned());
-        let recorded = session.next_take_path().unwrap();
-        let saved = ["night-drive-001", "take-001", "take-2026-12-29"]
-            .map(|name| session.takes_dir().join(format!("{name}.take.jsonl")));
-        for path in saved.iter().chain([&recorded]) {
+        let older = session.next_take_path().unwrap();
+        let latest = session.next_take_path().unwrap();
+        let saved = [
+            "night-drive-001",
+            "take-001",
+            "take-2026-12-29",
+            "take-20261229193000-1-1",
+            "take-0001767052800000",
+            "take-0001767052800000-81-0002-2",
+            "take-0001767052800000-81-0002-chorus",
+        ]
+        .map(|name| session.takes_dir().join(format!("{name}.take.jsonl")));
+        for path in saved.iter().chain([&older, &latest]) {
             fs::write(path, b"{}\n").unwrap();
         }
-        assert_eq!(session.prune_takes(0).unwrap(), 1);
-        assert!(!recorded.exists());
-        assert!(saved.iter().all(|path| path.exists()));
+        assert_eq!(clear_old_takes(&latest, 1).unwrap(), 1);
+        assert!(!older.exists());
+        assert!(latest.exists() && saved.iter().all(|path| path.exists()));
     }
 
     #[cfg(unix)]

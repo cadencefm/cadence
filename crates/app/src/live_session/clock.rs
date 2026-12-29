@@ -1,5 +1,6 @@
 //! Authoritative performance transitions shared by transport, launches and capture.
 use super::{LiveSession, Transport};
+use crate::state::TakeEnd;
 use crate::Document;
 use crate::HostIo;
 use anyhow::Result;
@@ -62,12 +63,13 @@ impl LiveSession {
     }
 
     /// Stop discards future performance gestures, but any already authored
-    /// song edits must play on the next pass even if their boundary was ahead.
+    /// song edits must play on the next pass even if their boundary was ahead. The inner result is
+    /// the recording's: playback has stopped whether or not it could be written.
     pub(crate) fn rewind_song(
         &mut self,
         doc: &mut Document,
         io: &dyn HostIo,
-    ) -> Result<Option<anyhow::Error>> {
+    ) -> Result<Result<TakeEnd>> {
         let mut performance = self.perf.clone();
         performance.land_due();
         let mut flags = performance.heard_flags().clone();
@@ -82,14 +84,14 @@ impl LiveSession {
 
         // The journal closes at the old clock. Its recoverable I/O failure
         // must still allow the host to receive the stop and seek commands.
-        let warning = self.finish_take(io).err();
+        let recording = self.finish_take(io);
         self.publish_mix(doc, mix);
         self.follow.clear_anchors();
         self.end_growth();
         self.clear_staging();
         self.transport.restart(0);
         self.transport.parked = None;
-        Ok(warning)
+        Ok(recording)
     }
 
     pub(crate) fn start_score_audition(

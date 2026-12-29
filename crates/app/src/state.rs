@@ -644,6 +644,51 @@ enum TakeRetention {
     NeedsRecovery,
 }
 
+/// The file a session wrote for a take while it was played.
+enum TakeFile {
+    Whole(PathBuf),
+    /// Writing stopped partway, so only the take in memory has everything.
+    Partial(PathBuf),
+}
+
+/// How a recording ended, to be said along with whatever ended it.
+#[must_use = "say what became of the recording, or a file that would not go is never mentioned"]
+#[derive(Default)]
+pub(crate) struct TakeEnd {
+    pub(crate) has_take: bool,
+    leftover: Option<String>,
+}
+
+impl TakeEnd {
+    /// Try to delete a file nobody needs, and remember it if it won't go.
+    fn deleting(io: &dyn crate::HostIo, what: &str, path: Option<PathBuf>) -> Self {
+        let leftover = path.and_then(|path| {
+            let error = io.remove_file(&path).err()?;
+            let (cause, path) = (error.root_cause(), path.display());
+            Some(format!("{what} is still there: {cause} at {path}"))
+        });
+        Self {
+            has_take: false,
+            leftover,
+        }
+    }
+
+    /// `message`, and then any file that would not go.
+    pub(crate) fn after(self, message: impl Into<String>) -> String {
+        match self.leftover {
+            Some(leftover) => format!("{} · {leftover}", message.into()),
+            None => message.into(),
+        }
+    }
+
+    /// Say it after whatever the status line already says.
+    pub(crate) fn add_to(self, feedback: &mut crate::feedback::Feedback) {
+        if let Some(leftover) = self.leftover {
+            feedback.append_note(leftover);
+        }
+    }
+}
+
 /// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
 pub struct TakeSession {
     pub cursor_bar: usize,
@@ -659,10 +704,8 @@ pub struct TakeSession {
     last_retention: TakeRetention,
     pub(crate) active: Option<cadence_core::take::TakeJournal>,
     pub(crate) last: Option<cadence_core::take::Take>,
-    pub(crate) last_sealed_path: Option<PathBuf>,
+    last_file: Option<TakeFile>,
     pub(crate) session_dir: Option<PathBuf>,
-    /// Why a file that should have gone is still there. The take itself is not affected.
-    uncleared: Option<String>,
     pub(crate) growing_keeps: overrides::GrowingKeeps,
     pub(crate) generation: u64,
     /// Which performance is in hand. Sealing it changes `generation` but not this.
@@ -683,9 +726,8 @@ impl TakeSession {
             last_retention: TakeRetention::Unkept,
             active: None,
             last: None,
-            last_sealed_path: None,
+            last_file: None,
             session_dir: None,
-            uncleared: None,
             growing_keeps: Default::default(),
             generation: 0,
             performance: 0,
@@ -848,96 +890,93 @@ impl TakeSession {
         self.take_up_another();
     }
 
-    /// The musician hears about a file that would not go once.
-    pub(crate) fn take_uncleared(&mut self) -> Option<String> {
-        self.uncleared.take()
+    /// The file that holds all of the last take, if there is one.
+    pub(crate) fn last_sealed_path(&self) -> Option<&std::path::Path> {
+        match &self.last_file {
+            Some(TakeFile::Whole(path)) => Some(path),
+            Some(TakeFile::Partial(_)) | None => None,
+        }
     }
 
     /// Seal the rolling recording, then clear old ones to make room. A failed sink still hands its
     /// complete performance to the Take deck, without publishing the partial file as sealed. A
-    /// failure to clear leaves this recording safe, so it is only noted.
+    /// failure to clear leaves this recording safe, so it isn't an error.
     pub(crate) fn finish_recording(
         &mut self,
         io: &dyn crate::HostIo,
         end_step: u64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<TakeEnd> {
         use cadence_core::store::DEFAULT_UNKEPT_TAKES;
         use cadence_core::take::TakeSealError;
         let Some(journal) = self.active.take() else {
-            return Ok(());
+            return Ok(TakeEnd::default());
         };
         self.bump_generation();
-        self.uncleared = None;
         let path = journal.path.clone();
         match journal.seal(end_step) {
             Ok(None) => {
                 self.take_up_another();
-                Ok(())
+                Ok(TakeEnd::default())
             }
             Ok(Some(take)) => {
+                let leftover = path
+                    .as_deref()
+                    .and_then(|latest| io.clear_old_takes(latest, DEFAULT_UNKEPT_TAKES).err())
+                    .map(|error| format!("{error:#}"));
                 self.last = Some(take);
-                self.last_sealed_path = path;
+                self.last_file = path.map(TakeFile::Whole);
                 self.last_retention = self.active_retention;
-                if let Some(dir) = &self.session_dir {
-                    let cleared = io.prune_takes_dir(dir, DEFAULT_UNKEPT_TAKES);
-                    self.uncleared = cleared.err().map(|error| format!("{error:#}"));
-                }
-                Ok(())
+                Ok(TakeEnd {
+                    has_take: true,
+                    leftover,
+                })
             }
             Err(TakeSealError::Write { source, take }) => {
                 self.last = Some(*take);
-                self.last_sealed_path = None;
+                self.last_file = path.map(TakeFile::Partial);
                 self.last_retention = TakeRetention::NeedsRecovery;
                 Err(source.context("Take retained in memory · use Save Take to retry"))
             }
-            Err(TakeSealError::Discard(error)) => {
+            Err(TakeSealError::Discard(_)) => {
                 self.take_up_another();
-                self.uncleared = Some(format!("Could not clear an empty recording: {error:#}"));
-                Ok(())
+                Ok(TakeEnd::deleting(io, "An empty recording", path))
             }
         }
     }
 
     pub(crate) fn load(&mut self, take: cadence_core::take::Take, path: Option<PathBuf>) {
         self.last = Some(take);
-        self.last_sealed_path = path;
+        self.last_file = path.map(TakeFile::Whole);
         self.last_retention = TakeRetention::Saved;
         self.cursor_bar = 0;
         self.clear_marks();
         self.take_up_another();
     }
 
-    pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> bool {
-        let had_active = self.active.is_some();
-        let had_last = self.last.is_some();
-        let active = self.active.take().and_then(|journal| journal.path);
-        let sealed = self
-            .last_sealed_path
-            .take()
-            .filter(|_| self.last_retention != TakeRetention::Saved);
-        self.uncleared = None;
-        if let Some(dir) = &self.session_dir {
-            for path in active.iter().chain(sealed.iter()) {
-                if let Err(error) = path
-                    .starts_with(dir)
-                    .then(|| io.remove_file(path))
-                    .transpose()
-                {
-                    let cause = error.root_cause();
-                    let left = format!("Its recording is still at {}: {cause}", path.display());
-                    self.uncleared.get_or_insert(left);
-                }
-            }
-        }
-        self.last = None;
-        self.last_retention = TakeRetention::Unkept;
+    /// Drop the take on show and the file its session wrote. That is the rolling one while it
+    /// rolls, and the take before it is then on show again.
+    pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> Option<TakeEnd> {
+        let written = if let Some(rolling) = self.active.take() {
+            self.armed &= !playing;
+            rolling.path
+        } else {
+            self.last.take()?;
+            let retention = std::mem::replace(&mut self.last_retention, TakeRetention::Unkept);
+            let file = self.last_file.take().map(|file| match file {
+                TakeFile::Whole(path) | TakeFile::Partial(path) => path,
+            });
+            file.filter(|_| retention != TakeRetention::Saved)
+        };
         self.cursor_bar = 0;
         self.clear_marks();
-        if had_active && playing {
-            self.armed = false;
-        }
         self.take_up_another();
-        had_active || had_last
+        let own = |path: &PathBuf| {
+            let dir = self.session_dir.as_ref();
+            dir.is_some_and(|dir| path.starts_with(dir))
+        };
+        let mut end = TakeEnd::deleting(io, "Its recording", written.filter(own));
+        end.has_take = self.last.is_some();
+        Some(end)
     }
 }
 

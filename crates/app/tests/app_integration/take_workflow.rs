@@ -618,25 +618,33 @@ impl Drop for Locked<'_> {
     }
 }
 
+/// A song ready to record into a session folder that already holds as many recordings as it keeps.
+#[cfg(unix)]
+fn full_session(dir: &std::path::Path) -> (App, std::path::PathBuf) {
+    let session = store::SessionDir::at(dir.join("session"));
+    for _ in 0..store::DEFAULT_UNKEPT_TAKES {
+        std::fs::write(session.next_take_path().unwrap(), b"{}\n").unwrap();
+    }
+    let mut app = hermetic_app(Project::demo(), dir.join("project.json"));
+    app.set_session_takes_dir(session.takes_dir());
+    (app, session.takes_dir())
+}
+
+fn record(app: &mut App, bpm: f64) {
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::SetTempo { bpm }).unwrap();
+    app.advance(16);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_recording_is_safe_when_old_ones_cannot_be_cleared() {
     let dir = tempfile::tempdir().unwrap();
-    let session = store::SessionDir::at(dir.path().join("session"));
-    let old: Vec<_> = (0..store::DEFAULT_UNKEPT_TAKES)
-        .map(|_| session.next_take_path().unwrap())
-        .collect();
-    for path in &old {
-        std::fs::write(path, b"{}\n").unwrap();
-    }
-    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
-    app.set_session_takes_dir(session.takes_dir());
-    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
-    app.apply(Action::Play { playing: true }).unwrap();
-    app.apply(Action::SetTempo { bpm: 153.0 }).unwrap();
-    app.advance(16);
+    let (mut app, takes) = full_session(dir.path());
+    let files = || std::fs::read_dir(&takes).unwrap().count();
+    record(&mut app, 153.0);
 
-    let takes = session.takes_dir();
     let locked = Locked::new(&takes);
     app.apply(Action::Stop).unwrap();
     assert!(app.status().starts_with("Stopped"), "{}", app.status());
@@ -648,14 +656,116 @@ fn a_recording_is_safe_when_old_ones_cannot_be_cleared() {
     app.apply(Action::DiscardTake).unwrap();
     assert!(app.current_take().is_none());
     let left = recorded.display().to_string();
-    assert!(app.status().contains(&left), "{}", app.status());
+    assert!(app.status().ends_with(&left), "{}", app.status());
     drop(locked);
-    assert!(old.iter().chain([&recorded]).all(|path| path.exists()));
+    assert_eq!(files(), store::DEFAULT_UNKEPT_TAKES + 1);
 
     app.apply(Action::Play { playing: true }).unwrap();
     app.advance(16);
     app.apply(Action::Stop).unwrap();
     assert_eq!(app.status(), "Stopped · song start");
-    let kept = std::fs::read_dir(&takes).unwrap().count();
-    assert_eq!(kept, store::DEFAULT_UNKEPT_TAKES);
+    assert_eq!(files(), store::DEFAULT_UNKEPT_TAKES);
+}
+
+/// However a recording ends, the musician hears about an old one that would not go there and then,
+/// and whatever ended the recording still happens.
+#[cfg(unix)]
+#[test]
+fn every_way_to_end_a_recording_says_what_was_left_behind() {
+    let other = tempfile::tempdir().unwrap();
+    let saved = other.path().join("other.take.jsonl");
+    {
+        let mut app = hermetic_app(Project::demo(), other.path().join("song.json"));
+        record(&mut app, 140.0);
+        app.apply(Action::SaveTake {
+            to: Some(Destination::unused(saved.clone())),
+        })
+        .unwrap();
+    }
+    type End = fn(&mut App, &std::path::Path);
+    let ends: [(&str, End); 5] = [
+        ("Stopped", |app, _| {
+            app.apply(Action::Stop).unwrap();
+        }),
+        ("Take disarmed & sealed", |app, _| {
+            app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+        }),
+        ("Loaded take", |app, saved| {
+            let path = saved.to_owned();
+            app.apply(Action::LoadTake { path }).unwrap();
+            app.press_keys(["y"]).unwrap();
+        }),
+        ("Settings reset", |app, _| {
+            app.press_keys(["Ctrl+,", "r", "y"]).unwrap();
+        }),
+        ("", |app, _| {
+            let rule = cadence_core::music::EndRule::Stop;
+            app.apply(Action::SetEndRule { rule }).unwrap();
+            // The new rule takes hold at the next boundary.
+            app.advance(64);
+            app.advance(app.project().arrangement_steps() as u64);
+            assert!(!app.playing());
+        }),
+    ];
+    for (said, end) in ends {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, takes) = full_session(dir.path());
+        record(&mut app, 153.0);
+        let locked = Locked::new(&takes);
+        end(&mut app, &saved);
+        assert!(app.take_recording().is_none(), "{said}: still recording");
+        let status = app.status().to_owned();
+        assert!(status.starts_with(said), "{said}: {status}");
+        assert!(status.contains("1 old recording"), "{said}: {status}");
+        drop(locked);
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        assert!(!app.status().contains("old recording"), "{}", app.status());
+    }
+}
+
+#[test]
+fn discarding_what_is_rolling_leaves_the_take_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let first = app.last_sealed_take_path().unwrap().to_owned();
+    let kept = app.current_take().unwrap().end_step;
+
+    record(&mut app, 91.0);
+    app.advance(16);
+    let rolling = app.active_take_path().unwrap().to_owned();
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(!rolling.exists());
+    assert!(first.exists());
+    assert_eq!(app.last_sealed_take_path(), Some(first.as_path()));
+    assert_eq!(app.current_take().unwrap().end_step, kept);
+
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(!first.exists());
+    assert!(app.current_take().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn disarming_before_anything_plays_promises_no_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    let takes = dir.path().join("takes");
+    app.set_session_takes_dir(takes.clone());
+    for locked in [false, true] {
+        app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+        app.apply(Action::Play { playing: true }).unwrap();
+        let empty = app.active_take_path().unwrap().display().to_string();
+        let guard = locked.then(|| Locked::new(&takes));
+        app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+        drop(guard);
+        assert!(app.current_take().is_none());
+        let status = app.status();
+        assert!(status.starts_with("Take disarmed"), "{status}");
+        assert!(!status.contains("review"), "{status}");
+        assert_eq!(status.ends_with(&empty), locked, "{status}");
+        app.apply(Action::Stop).unwrap();
+    }
 }

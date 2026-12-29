@@ -717,7 +717,7 @@ impl App {
     }
     /// Disk path of the most recently sealed session take journal, if disk-backed.
     pub fn last_sealed_take_path(&self) -> Option<&Path> {
-        self.session().takes().last_sealed_path.as_deref()
+        self.session().takes().last_sealed_path()
     }
     /// Read-only access to the injected [`HostIo`] implementation.
     pub fn host_io(&self) -> &dyn HostIo {

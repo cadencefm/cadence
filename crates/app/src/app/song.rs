@@ -164,6 +164,7 @@ impl App {
         flags: LiveFlags,
         base: PathBuf,
         path: DocumentPath,
+        opened: Option<String>,
     ) -> Result<Outcome> {
         let next = self.doc.replacement(project, flags, base, path)?;
         let live = self.session.prepare_new_document(&next)?;
@@ -174,23 +175,24 @@ impl App {
         } else {
             None
         };
-        let cancel = self.finish_document_capture()?;
+        let recording = self.finish_active_take()?;
+        let cancel = self.cancel_document_recording()?;
         if let Some(paths) = take_paths {
             self.session.relocate_retained_take(paths);
         }
         self.doc = next;
         let mut out = self.reset_session_for_document(live);
         out.merge(cancel);
-        self.set_status(if self.doc.is_untitled() {
-            "New material workspace"
-        } else {
-            "Opened retained definitions and relationships"
+        let untitled = self.doc.is_untitled();
+        let opened = opened.unwrap_or_else(|| match untitled {
+            true => "New material workspace".into(),
+            false => "Opened retained definitions and relationships".into(),
         });
+        self.set_status(recording.after(opened));
         Ok(out)
     }
 
-    fn finish_document_capture(&mut self) -> Result<Outcome> {
-        self.finish_active_take()?;
+    fn cancel_document_recording(&mut self) -> Result<Outcome> {
         if self.capture.recording().is_active() {
             self.cancel_audio_recording()
         } else {
@@ -240,7 +242,7 @@ impl App {
     }
 
     /// Return to the song as written, at its start.
-    pub(crate) fn rewind_song(&mut self) -> Result<Option<anyhow::Error>> {
+    pub(crate) fn rewind_song(&mut self) -> Result<Result<state::TakeEnd>> {
         self.session.rewind_song(&mut self.doc, &self.io)
     }
 

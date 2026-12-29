@@ -1,6 +1,6 @@
 //! Take journals, selection and the lifetime of a rolling performance.
 use super::{LiveSession, TakeSession};
-use crate::{overrides::GrowingKeeps, Approved, Document, HostIo};
+use crate::{overrides::GrowingKeeps, state::TakeEnd, Approved, Document, HostIo};
 use anyhow::{Context, Result};
 use cadence_core::assets::SampleRelocation;
 use cadence_core::live::{Change, Landed, Performance};
@@ -87,16 +87,17 @@ impl LiveSession {
         &self.takes
     }
     /// Publish the new arm setting only once its recording transition succeeds.
-    pub(crate) fn arm_take(&mut self, armed: bool, io: &dyn HostIo) -> Result<()> {
+    pub(crate) fn arm_take(&mut self, armed: bool, io: &dyn HostIo) -> Result<TakeEnd> {
+        let mut end = TakeEnd::default();
         if !armed {
-            self.finish_take(io)?;
+            end = self.finish_take(io)?;
         } else if self.perf.playing && !self.perf.audition.is_some_and(|a| a.solo) {
             self.start_take(io)?;
         } else if !self.takes.armed {
             self.takes.require_saved_recovery()?;
         }
         self.takes.armed = armed;
-        Ok(())
+        Ok(end)
     }
     pub(crate) fn set_takes_dir(&mut self, dir: PathBuf) {
         self.takes.session_dir = Some(dir);
@@ -119,19 +120,15 @@ impl LiveSession {
         }
     }
 
-    pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<()> {
-        if self.takes.active.is_some() {
-            self.land_due();
-            self.takes.finish_recording(io, self.perf.next_step)?;
+    pub(crate) fn finish_take(&mut self, io: &dyn HostIo) -> Result<TakeEnd> {
+        if self.takes.active.is_none() {
+            return Ok(TakeEnd::default());
         }
-        Ok(())
+        self.land_due();
+        self.takes.finish_recording(io, self.perf.next_step)
     }
 
-    pub(crate) fn take_uncleared(&mut self) -> Option<String> {
-        self.takes.take_uncleared()
-    }
-
-    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> bool {
+    pub(crate) fn discard_take(&mut self, io: &dyn HostIo) -> Option<TakeEnd> {
         self.takes.discard(io, self.perf.playing)
     }
 
@@ -367,6 +364,22 @@ mod tests {
         app.press_keys(["y"]).unwrap();
         assert!(app.current_take().is_none());
         assert!(app.request_quit().quit);
+    }
+
+    #[test]
+    fn discarding_a_take_that_could_not_be_written_removes_the_half_that_was() {
+        let mut app = recording_on_full_disk();
+        app.set_session_takes_dir("session".into());
+        let partial = Path::new("session/rolling.take.jsonl");
+        let written = app.current_take().unwrap();
+        app.host_io()
+            .save_take(&crate::Approved::unused(partial), &written)
+            .unwrap();
+        app.apply(Action::Stop).unwrap();
+        assert!(app.last_sealed_take_path().is_none());
+        app.apply(Action::DiscardTake).unwrap();
+        assert!(!app.host_io().is_file(partial));
+        assert_eq!(app.status(), "Discarded take");
     }
 
     #[test]

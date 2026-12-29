@@ -1449,7 +1449,7 @@ impl App {
     }
 
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
-    pub(crate) fn finish_active_take(&mut self) -> Result<()> {
+    pub(crate) fn finish_active_take(&mut self) -> Result<state::TakeEnd> {
         let owners = self.owners();
         owners.session.finish_take(owners.io)
     }

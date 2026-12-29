@@ -229,6 +229,7 @@ impl App {
                 "Take changed. Choose the take action again."
             );
         }
+        let mut recording = state::TakeEnd::default();
         let mut out = match choice {
             Choice::Confirm => return self.execute_confirmed_action(action),
             Choice::SaveAs => {
@@ -243,11 +244,12 @@ impl App {
                 return self.keep_both_files(pending);
             }
             Choice::SaveTake => {
-                self.finish_active_take()?;
+                recording = self.finish_active_take()?;
                 self.save_take_action()?
             }
         };
         out.merge(self.execute_confirmed_action(action)?);
+        recording.add_to(self.feedback_mut());
         Ok(out)
     }
 

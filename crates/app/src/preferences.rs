@@ -79,14 +79,16 @@ impl App {
     }
     /// Apply persisted global user preferences (called on startup and after Settings edits).
     pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) -> Result<()> {
-        self.activate_config(Preferences::try_from(cfg)?)
+        let recording = self.activate_config(Preferences::try_from(cfg)?)?;
+        recording.add_to(self.feedback_mut());
+        Ok(())
     }
 
-    fn activate_config(&mut self, preferences: Preferences) -> Result<()> {
+    fn activate_config(&mut self, preferences: Preferences) -> Result<state::TakeEnd> {
         let cfg = preferences.get();
         let layout = self.prepare_config_layout(cfg.default_preset, cfg.show_output_monitor)?;
         let owners = self.owners();
-        owners
+        let recording = owners
             .session
             .arm_take(cfg.auto_record_takes, owners.io.as_ref())?;
         let prev_status = self.feedback_mut().suspend();
@@ -97,7 +99,7 @@ impl App {
         let follow = self.config().default_follow == FollowMode::Active;
         self.session_mut().enable_follow(follow);
         self.feedback_mut().restore(prev_status);
-        Ok(())
+        Ok(recording)
     }
 
     /// Control whether routine Settings/window updates auto-save `config.json`.
@@ -243,7 +245,7 @@ impl App {
     }
 
     fn reset_config(&mut self) -> Result<()> {
-        self.activate_config(self.preferences().defaults_for_reset())?;
+        let recording = self.activate_config(self.preferences().defaults_for_reset())?;
         self.reload_sample_library_from_config();
         let owners = self.owners();
         owners.overlays.repair_settings(owners.preferences.get());
@@ -252,6 +254,7 @@ impl App {
             self.feedback_mut()
                 .append(&format!(" · {key} saves config.json"));
         }
+        recording.add_to(self.feedback_mut());
         Ok(())
     }
 

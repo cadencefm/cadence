@@ -397,8 +397,11 @@ impl App {
                 .is_some_and(|stop| next_step >= stop)
             {
                 self.session_mut().end_growth();
-                if let Err(error) = self.finish_active_take() {
-                    self.set_status(format!("Take could not be finalized · {error:#}"));
+                match self.finish_active_take() {
+                    Ok(recording) => recording.add_to(self.feedback_mut()),
+                    Err(error) => {
+                        self.set_status(format!("Take could not be finalized · {error:#}"));
+                    }
                 }
             }
         }
