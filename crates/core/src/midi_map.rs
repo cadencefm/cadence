@@ -1,6 +1,7 @@
 //! Data-driven MIDI controller mapping, MIDI Learn targets, device profiles,
 //! and semantic bi-directional hardware feedback (RGB pad LEDs, OLED display,
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
+use crate::material::{MAX_LANES, MAX_LANE_LAUNCHABLES, MAX_SECTIONS};
 use crate::params::ParamRef;
 use anyhow::{ensure, Result};
 use std::collections::HashSet;
@@ -203,23 +204,31 @@ pub enum MidiTarget {
 
 impl MidiTarget {
     fn validate(self) -> Result<()> {
-        let (what, index, count) = match self {
+        let within = |what: &str, index: usize, count: usize| {
+            ensure!(
+                index < count,
+                "MIDI mapping {what} {index} must be within 0..={}, since counting starts at 0",
+                count - 1
+            );
+            Ok(())
+        };
+        match self {
             Self::FocusedMacro { slot } | Self::ProjectMacro { slot } => {
-                ("macro slot", slot, crate::macros::MAX_PROJECT_MACROS)
+                within("macro slot", slot, crate::macros::MAX_PROJECT_MACROS)
             }
             Self::LaneGain { lane_index }
-            | Self::LaunchLaneSlot { lane_index, .. }
             | Self::MuteLane { lane_index }
-            | Self::SoloLane { lane_index } => ("lane", lane_index, crate::material::MAX_LANES),
-            Self::LaunchSection { index } => ("section", index, crate::material::MAX_SECTIONS),
-            Self::Param { .. } | Self::Transport { .. } => return Ok(()),
-        };
-        ensure!(
-            index < count,
-            "MIDI mapping {what} {index} must be within 0..={}, since counting starts at 0",
-            count - 1
-        );
-        Ok(())
+            | Self::SoloLane { lane_index } => within("lane", lane_index, MAX_LANES),
+            Self::LaunchLaneSlot {
+                lane_index,
+                slot_index,
+            } => {
+                within("lane", lane_index, MAX_LANES)?;
+                within("lane slot", slot_index, MAX_LANE_LAUNCHABLES)
+            }
+            Self::LaunchSection { index } => within("section", index, MAX_SECTIONS),
+            Self::Param { .. } | Self::Transport { .. } => Ok(()),
+        }
     }
 
     pub fn default_label(self) -> String {
@@ -954,10 +963,13 @@ mod tests {
             let mistake = check(target).unwrap_err().to_string();
             assert!(mistake.contains("0..=7"), "{mistake}");
         }
-        assert!(check(MidiTarget::MuteLane {
-            lane_index: crate::material::MAX_LANES
-        })
-        .is_err());
+        for (lane_index, slot_index) in [(MAX_LANES, 0), (0, MAX_LANE_LAUNCHABLES)] {
+            let target = MidiTarget::LaunchLaneSlot {
+                lane_index,
+                slot_index,
+            };
+            assert!(check(target).is_err(), "{target:?}");
+        }
     }
 
     #[test]
