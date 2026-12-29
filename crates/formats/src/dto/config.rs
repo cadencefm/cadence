@@ -10,7 +10,6 @@ use cadence_core::midi_map::{
 };
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn default_one() -> f32 {
@@ -215,9 +214,9 @@ impl From<MidiTargetDto> for MidiTarget {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiMappingDto {
-    /// A profile numbers any mapping that leaves this out.
-    #[serde(default)]
-    pub id: u64,
+    /// Settings number their learned mappings. A profile counts its own instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     /// Named after its target when left out.
     #[serde(default)]
     pub label: Option<String>,
@@ -238,7 +237,7 @@ pub struct MidiMappingDto {
 impl From<&MidiMapping> for MidiMappingDto {
     fn from(m: &MidiMapping) -> Self {
         Self {
-            id: m.id,
+            id: Some(m.id),
             label: Some(m.label.clone()),
             source: m.source.into(),
             mode: m.mode.into(),
@@ -255,7 +254,7 @@ impl From<MidiMappingDto> for MidiMapping {
     fn from(dto: MidiMappingDto) -> Self {
         let target = MidiTarget::from(dto.target);
         Self {
-            id: dto.id,
+            id: dto.id.unwrap_or_default(),
             label: dto.label.unwrap_or_else(|| target.default_label()),
             source: dto.source.into(),
             mode: dto.mode.into_inner(),
@@ -318,27 +317,31 @@ impl From<&MidiProfile> for MidiProfileDto {
             feedback: p.feedback.into(),
             pad_channel: p.pad_channel,
             pad_notes: p.pad_notes,
-            mappings: p.mappings.iter().map(Into::into).collect(),
+            mappings: p
+                .mappings
+                .iter()
+                .map(|m| MidiMappingDto {
+                    id: None,
+                    ..m.into()
+                })
+                .collect(),
         }
     }
 }
 
 impl MidiProfileDto {
     /// The file's name supplies the profile's `id`.
-    pub fn into_profile(mut self, id: String) -> MidiProfile {
-        let taken: HashSet<u64> = self.mappings.iter().map(|m| m.id).collect();
-        let unnumbered = self.mappings.iter_mut().filter(|m| m.id == 0);
-        for (mapping, id) in unnumbered.zip((1..).filter(|id| !taken.contains(id))) {
-            mapping.id = id;
-        }
-        MidiProfile {
+    pub fn into_profile(self, id: String) -> MidiProfile {
+        let mut profile = MidiProfile {
             id,
             name: self.name,
             feedback: self.feedback.into(),
             pad_channel: self.pad_channel,
             pad_notes: self.pad_notes,
-            mappings: self.mappings.into_iter().map(Into::into).collect(),
-        }
+            mappings: Vec::new(),
+        };
+        profile.set_mappings(self.mappings.into_iter().map(Into::into));
+        profile
     }
 }
 

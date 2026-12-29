@@ -510,14 +510,12 @@ impl App {
         } else {
             profile.name.clone()
         };
-        let profile_detail = match &custom_profile_path {
-            Some(path) => format!("{} · {path}", profile.feedback.label()),
-            None if profile.id != self.config().midi_profile => format!(
-                "no profile '{}' in controllers · feedback: {}",
-                self.config().midi_profile,
-                profile.feedback.label()
-            ),
-            None => format!(
+        let profile_problem = self.midi_profile_problem();
+        let profile_alert = profile_problem.is_some();
+        let profile_detail = match (profile_problem, &custom_profile_path) {
+            (Some(problem), _) => problem,
+            (None, Some(path)) => format!("{} · {path}", profile.feedback.label()),
+            (None, None) => format!(
                 "{} bindings · feedback: {}",
                 profile.mappings.len(),
                 profile.feedback.label()
@@ -557,7 +555,7 @@ impl App {
                 detail: profile_detail,
                 active: true,
                 selected: cursor == MidiDeckRow::Profile.index(),
-                alert: false,
+                alert: profile_alert,
             },
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Pads,

@@ -2,13 +2,15 @@
 
 use crate::dto::config::MidiProfileDto;
 use anyhow::{Context, Result};
-use cadence_core::midi_map::{MidiProfile, MidiProfileCatalog, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::midi_map::{
+    MidiProfile, MidiProfileCatalog, MidiProfileWarning, MAX_MIDI_PROFILE_BYTES,
+};
 use cadence_core::store::{read_bounded, write_atomic, BoundedFileWalker};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-/// Files and folders looked at in all, so that a stray link cannot stall the editor.
+/// Files and folders looked at under each folder, so that a stray link cannot stall the editor.
 const MAX_SCAN_ITEMS: usize = 1024;
 
 /// Validate and serialize a [`MidiProfile`] to pretty JSON bytes with a trailing newline.
@@ -64,35 +66,67 @@ pub fn discover_midi_profiles() -> MidiProfileCatalog {
 pub fn discover_midi_profiles_in(folders: &[PathBuf]) -> MidiProfileCatalog {
     let mut found = Vec::new();
     let mut warnings = Vec::new();
-    let mut walker = BoundedFileWalker::new(MAX_SCAN_ITEMS);
     for folder in folders {
-        let mut here: HashMap<String, PathBuf> = HashMap::new();
-        let _ = walker.walk_root(folder, |path, _| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if !name.to_ascii_lowercase().ends_with(".midi.json") {
-                return ControlFlow::Continue(());
-            }
-            match load_midi_profile(&path) {
-                Err(err) => warnings.push(format!("Skipped controller {name}: {err:#}")),
-                Ok(profile) => match here.get(&profile.id) {
-                    Some(first) => warnings.push(format!(
-                        "Skipped controller {}: {} has the same name",
-                        path.display(),
-                        first.display()
-                    )),
-                    None => {
-                        here.insert(profile.id.clone(), path.clone());
-                        found.push(profile);
-                    }
-                },
-            }
-            ControlFlow::Continue(())
-        });
-    }
-    if walker.hit_item_limit {
-        warnings.push(format!(
-            "Stopped looking for controllers after {MAX_SCAN_ITEMS} files"
-        ));
+        read_folder(folder, &mut found, &mut warnings);
     }
     MidiProfileCatalog::new(found, warnings)
+}
+
+fn read_folder(
+    folder: &Path,
+    found: &mut Vec<MidiProfile>,
+    warnings: &mut Vec<MidiProfileWarning>,
+) {
+    let other = |text| MidiProfileWarning {
+        unreadable: None,
+        text,
+    };
+    match std::fs::read_dir(folder) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            let folder = folder.display();
+            return warnings.push(other(format!("Cannot read controllers in {folder}: {err}")));
+        }
+    }
+    let mut here: HashMap<String, PathBuf> = HashMap::new();
+    let mut walker = BoundedFileWalker::new(MAX_SCAN_ITEMS);
+    let _ = walker.walk_root(folder, |path, _| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let lower = name.to_ascii_lowercase();
+        // Finder and editors leave hidden files beside the real ones.
+        if name.starts_with('.') || !lower.ends_with(".json") {
+            return ControlFlow::Continue(());
+        }
+        let id = MidiProfile::id_for_file(&path);
+        if !lower.ends_with(".midi.json") {
+            warnings.push(other(format!(
+                "Skipped controller {name}: rename it {id}.midi.json to use it"
+            )));
+            return ControlFlow::Continue(());
+        }
+        if let Some(first) = here.get(&id) {
+            let first = first.display();
+            warnings.push(other(format!(
+                "Skipped controller {}: {first} has the same name",
+                path.display()
+            )));
+            return ControlFlow::Continue(());
+        }
+        match load_midi_profile(&path) {
+            Ok(profile) => found.push(profile),
+            Err(err) => warnings.push(MidiProfileWarning {
+                unreadable: Some(id.clone()),
+                text: format!("Cannot read controller {name}: {}", err.root_cause()),
+            }),
+        }
+        here.insert(id, path);
+        ControlFlow::Continue(())
+    });
+    if walker.hit_item_limit {
+        warnings.push(other(format!(
+            "Stopped looking for controllers in {} after {MAX_SCAN_ITEMS} files",
+            folder.display()
+        )));
+    }
 }

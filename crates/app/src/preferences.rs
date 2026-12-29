@@ -92,12 +92,9 @@ impl App {
         let prev_status = self.feedback_mut().suspend();
         self.apply_config_layout(layout);
         *self.preferences_mut() = preferences;
-        let profile = self
-            .config()
-            .midi_profile_path
-            .as_deref()
-            .and_then(|path| self.io().load_midi_profile(path).ok());
-        self.activate_midi_profile(profile);
+        self.activate_midi_profile(None);
+        self.reread_custom_midi_profile();
+        self.constrain_midi_rows();
         self.refresh_catalogs(state::CatalogRefresh::Settings);
         let follow = self.config().default_follow == FollowMode::Active;
         self.session_mut().enable_follow(follow);

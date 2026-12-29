@@ -524,12 +524,14 @@ impl App {
         }
     }
 
-    /// Reset LED diff cache and emit full DAW handshake + welcome OLED + every pad & transport LED.
+    /// Everything a controller needs to show where things stand, or to take its lights and
+    /// display back when the profile in use sends it nothing.
     pub fn force_midi_feedback_sync(&mut self) -> Vec<MidiFeedback> {
         self.capture_mut().reset_midi_feedback();
         let mut out = Outcome::default();
-        if self.active_midi_feedback_protocol() != FeedbackProtocol::None {
-            out.midi_feedback.push(MidiFeedback::InitDawMode(true));
+        let sends = self.active_midi_feedback_protocol() != FeedbackProtocol::None;
+        out.midi_feedback.push(MidiFeedback::InitDawMode(sends));
+        if sends {
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
                 line2: self.doc().project().title.to_string(),

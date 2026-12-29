@@ -542,7 +542,7 @@ impl MemoryHostIo {
         fs.presets = presets;
     }
 
-    /// What the `controllers` folders hold.
+    /// What the `controllers` folders hold besides the profiles saved in one here.
     pub fn set_controllers(&self, controllers: MidiProfileCatalog) {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         fs.controllers = controllers;
@@ -894,7 +894,18 @@ impl HostIo for MemoryHostIo {
 
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         let fs = self.state.read().expect("MemoryHostIo lock");
-        fs.controllers.clone()
+        let folder = |path: &Path| {
+            path.parent()
+                .is_some_and(|dir| dir.ends_with("controllers"))
+        };
+        let saved = fs.midi_profiles.iter().filter(|(path, _)| folder(path));
+        MidiProfileCatalog::new(
+            saved
+                .map(|(_, profile)| profile)
+                .chain(fs.controllers.profiles())
+                .cloned(),
+            fs.controllers.warnings().to_vec(),
+        )
     }
 
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {

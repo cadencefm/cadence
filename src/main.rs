@@ -30,7 +30,7 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Open a retained-material project (or supported external song); otherwise start with the built-in demo.
+    /// Open a retained-material project (or supported external song); otherwise start with Material Sketch.
     #[arg(short, long, conflicts_with_all = ["import", "empty", "render_kit", "list_midi"])]
     project: Option<PathBuf>,
     /// Import a supported external song file directly into Cadence.
@@ -832,6 +832,10 @@ fn run() -> Result<()> {
     let interactive = !batch_mode && !args.stdio;
     if !batch_mode {
         app.apply_config(user_config)?;
+        if let Some(problem) = app.midi_profile_problem() {
+            eprintln!("cadence: warning: {problem}");
+            startup_warning.get_or_insert(problem);
+        }
         app.set_config_persist_on_change(!config_corrupt_on_disk);
     }
     if interactive {

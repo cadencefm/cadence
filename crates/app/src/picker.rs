@@ -1810,7 +1810,7 @@ impl App {
     }
 
     pub(crate) fn open_midi_profile_picker(&mut self) -> Result<Outcome> {
-        self.rescan_controllers();
+        let out = self.rescan_controllers();
         let profiles = self.controllers().profiles();
         let ids: Vec<String> = profiles.iter().map(|prof| prof.id.clone()).collect();
         let mut items: Vec<(Id, String, String)> = (0..)
@@ -1842,16 +1842,20 @@ impl App {
                 .map(|i| i as Id)
         };
         let cursor = current.unwrap_or(0) as usize;
-        if let Some(warning) = self.controllers().warnings().first().cloned() {
-            self.set_status(warning);
-        }
+        let problem = self.midi_profile_problem().or_else(|| {
+            let warnings = self.controllers().warnings();
+            warnings.first().map(|warning| warning.text.clone())
+        });
         self.open_picker(Picker {
             purpose: Purpose::MidiProfile { ids },
             title: "MIDI CONTROLLER PROFILE".into(),
             list: FilterPicker::new(items, cursor),
             current,
         });
-        Ok(Outcome::default())
+        if let Some(problem) = problem {
+            self.set_status(problem);
+        }
+        Ok(out)
     }
 
     pub(crate) fn open_slice_to_kit_picker(

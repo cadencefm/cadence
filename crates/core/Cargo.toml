@@ -15,6 +15,8 @@ symphonia.workspace = true
 wavicle.workspace = true
 
 [dev-dependencies]
+# This crate's own integration tests use the same fixtures.
+cadence-core = { path = ".", features = ["test-support"] }
 hound.workspace = true
 tempfile.workspace = true
 wavicle = { workspace = true, features = ["encode"] }

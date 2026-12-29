@@ -106,20 +106,23 @@ pub fn home_dir() -> Option<PathBuf> {
 
 /// Expand a leading `~` or `~/` using `HOME` (or `USERPROFILE`), leaving other paths unchanged.
 pub fn expand_tilde(raw: &str) -> PathBuf {
+    expand_home(raw, home_dir().as_deref())
+}
+
+/// The path that `raw` names, where a leading `~` or `~/` means `home`.
+pub fn expand_home(raw: &str, home: Option<&Path>) -> PathBuf {
     let trimmed = raw.trim();
-    if trimmed == "~" {
-        if let Some(dir) = home_dir() {
-            return dir;
-        }
-    } else if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        if let Some(dir) = home_dir() {
-            return dir.join(rest);
-        }
+    let below_home = match trimmed {
+        "~" => Some(""),
+        _ => trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\")),
+    };
+    match (home, below_home) {
+        (Some(home), Some("")) => home.to_owned(),
+        (Some(home), Some(rest)) => home.join(rest),
+        _ => PathBuf::from(trimmed),
     }
-    PathBuf::from(trimmed)
 }
 
 pub fn path_exists(path: &Path) -> bool {

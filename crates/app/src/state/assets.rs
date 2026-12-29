@@ -127,7 +127,7 @@ impl AssetCatalogs {
     }
 
     pub(crate) fn rescan_controllers(&mut self, io: &dyn HostIo) {
-        self.controllers = io.discover_midi_profiles();
+        self.controllers = io.discover_midi_profiles().keeping(&self.controllers);
     }
 
     fn install_presets(&mut self, presets: Presets) {

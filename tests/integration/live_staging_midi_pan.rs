@@ -1262,6 +1262,10 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         Some(custom_path.as_path()),
         "Saving custom profile must persist midi_profile_path in UserConfig"
     );
+    assert!(
+        app.config().midi_mappings.is_empty(),
+        "the file holds the learned mapping now"
+    );
     let persisted_cfg = io.saved_config().expect("persisted UserConfig");
     assert_eq!(
         persisted_cfg.midi_profile_path.as_deref(),
@@ -1295,14 +1299,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "apply_config must reload custom .midi.json mappings automatically"
     );
 
-    // 7. `X` opens Confirm overlay to clear all user mappings; confirming clears them; `x` deletes individual user mapping.
-    keys(&mut app, ["X"]);
-    assert_eq!(app.mode_name(), "CONFIRM");
-    keys(&mut app, ["y"]);
-    assert_eq!(app.mode_name(), "STUDIO");
-    assert!(app.config().midi_mappings.is_empty());
-
-    // Add a user mapping and delete it with `x`.
+    // 7. `x` deletes one user mapping. `X` opens the Confirm overlay to clear them all.
     let mut fixture = app.config().clone();
     fixture.show_output_monitor = app.monitor_visible();
     fixture.midi_mappings.push(MidiMapping::new(
@@ -1319,7 +1316,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
             },
         },
     ));
-    app.apply_config(fixture).unwrap();
+    app.apply_config(fixture.clone()).unwrap();
     app.set_config_persist_on_change(false);
     app.apply_pointer_op(cadence_app::pointer::PerformanceOp::SelectDevicesRow {
         row: 5,
@@ -1331,6 +1328,12 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         app.config().midi_mappings.is_empty(),
         "`x` must delete the focused user mapping"
     );
+    app.apply_config(fixture).unwrap();
+    keys(&mut app, ["X"]);
+    assert_eq!(app.mode_name(), "CONFIRM");
+    keys(&mut app, ["y"]);
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(app.config().midi_mappings.is_empty());
 
     // 8. `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
     let std_profile = controllers.find("standard_cc").unwrap();

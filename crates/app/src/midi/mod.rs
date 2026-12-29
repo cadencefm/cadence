@@ -173,12 +173,48 @@ impl App {
         self.constrain_midi_rows();
     }
 
-    /// Look for controller profiles added or edited since the last look.
-    pub(crate) fn rescan_controllers(&mut self) {
+    /// Why the chosen controller profile isn't in use, or is running from an older copy.
+    pub fn midi_profile_problem(&self) -> Option<String> {
+        if self.config().midi_profile_path.is_some() {
+            return self.midi().custom_profile_error().map(str::to_owned);
+        }
+        let chosen = &self.config().midi_profile;
+        let controllers = self.controllers();
+        match controllers.unreadable(chosen) {
+            Some(warning) => Some(warning.text.clone()),
+            None if controllers.find(chosen).is_some() => None,
+            None => Some(format!("No profile '{chosen}' in controllers")),
+        }
+    }
+
+    /// Take up controller profiles added or edited since the last look. Knobs and lights are
+    /// disturbed only if the profile in use has changed.
+    #[must_use = "a changed profile has lights and a display to set"]
+    pub(crate) fn rescan_controllers(&mut self) -> Outcome {
+        let before = self.active_midi_profile();
         let owners = self.owners();
         owners.assets.rescan_controllers(owners.io);
-        self.capture_mut().reset_midi_pickup();
+        self.reread_custom_midi_profile();
+        if self.active_midi_profile() == before {
+            return Outcome::default();
+        }
+        self.capture_mut().midi_profile_changed();
         self.constrain_midi_rows();
+        Outcome {
+            midi_feedback: self.force_midi_feedback_sync(),
+            ..Outcome::default()
+        }
+    }
+
+    pub(crate) fn reread_custom_midi_profile(&mut self) {
+        let Some(path) = &self.config().midi_profile_path else {
+            return;
+        };
+        let read = self
+            .io()
+            .load_midi_profile(path)
+            .map_err(|err| format!("Cannot read {}: {}", path.display(), err.root_cause()));
+        self.capture_mut().reread_custom_midi_profile(read);
     }
 
     /// Keep the MIDI deck's cursor on a row that exists.

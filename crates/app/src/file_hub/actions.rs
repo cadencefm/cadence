@@ -93,7 +93,7 @@ impl App {
         })
     }
 
-    /// Save the active MIDI profile (including user-learned bindings) to `path` and persist its path in `UserConfig`.
+    /// Save the active MIDI profile, learned controls included, and go on using it from its file.
     pub(crate) fn save_active_midi_profile(&mut self, path: &Path) -> Result<()> {
         let mut prof = self.active_midi_profile();
         let id = MidiProfile::id_for_file(path);
@@ -102,14 +102,21 @@ impl App {
             prof.name.clone_from(&id);
             prof.id = id;
         }
-        prof.mappings = self
-            .effective_midi_mappings()
-            .into_iter()
-            .map(|(m, _)| m)
-            .collect();
+        let mappings = self.effective_midi_mappings();
+        prof.set_mappings(mappings.into_iter().map(|(mapping, _)| mapping));
         self.io().save_midi_profile(path, &prof)?;
-        self.activate_midi_profile(Some(prof));
-        self.preferences_mut().profile_path(path);
+        // The file holds the learned controls now. A second copy in the settings would hide any
+        // later change to the file.
+        self.preferences_mut().clear_mappings();
+        let owners = self.owners();
+        owners.assets.rescan_controllers(owners.io);
+        if self.controllers().find(&prof.id) == Some(&prof) {
+            self.preferences_mut().listed_profile(prof.id);
+            self.activate_midi_profile(None);
+        } else {
+            self.preferences_mut().profile_path(path);
+            self.activate_midi_profile(Some(prof));
+        }
         self.maybe_persist_config();
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())

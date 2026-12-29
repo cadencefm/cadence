@@ -305,7 +305,7 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
 
     // 2. MidiProfile roundtrip + oversized cap
     let shipped = discover_midi_profiles_in(&[repo_root().join("controllers")]);
-    assert_eq!(shipped.warnings(), <[String; 0]>::default());
+    assert!(shipped.warnings().is_empty(), "{:?}", shipped.warnings());
     assert!(shipped.profiles().len() > 1);
     for prof in shipped.profiles() {
         let bytes = write_midi_profile_json(prof).unwrap();
@@ -321,6 +321,30 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     )
     .unwrap();
     assert!(load_midi_profile(&huge_midi).is_err());
+
+    let mine = dir.path().join("controllers");
+    fs::create_dir(&mine).unwrap();
+    for (file, text) in [
+        ("keys.midi.json", r#"{"name":"My keys"}"#),
+        ("typo.midi.json", r#"{"name":"Typo""#),
+        ("standard_cc.MIDI.JSON", r#"{"name":"My CCs"}"#),
+        ("plain.json", r#"{"name":"Plain"}"#),
+        ("._keys.midi.json", "left by the Finder"),
+        ("notes.txt", "not a controller"),
+    ] {
+        fs::write(mine.join(file), text).unwrap();
+    }
+    let missing = dir.path().join("nowhere");
+    let found = discover_midi_profiles_in(&[missing, mine, repo_root().join("controllers")]);
+    assert_eq!(found.find("keys").unwrap().name, "My keys");
+    assert_eq!(found.find("standard_cc").unwrap().name, "My CCs");
+    assert!(found.find("minilab3_daw").is_some());
+    let [plain, typo] = found.warnings() else {
+        panic!("{:?}", found.warnings());
+    };
+    assert!(plain.text.contains("plain.midi.json") && plain.unreadable.is_none());
+    assert!(typo.text.contains("typo.midi.json"));
+    assert_eq!(typo.unreadable.as_deref(), Some("typo"));
 
     // 3. FilterGrooveCatalog save/load/root fallback
     let groove = FilterEnvPreset {

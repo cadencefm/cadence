@@ -203,7 +203,7 @@ impl FileEntryKind {
             Self::ParentDir | Self::Dir => "DIR",
             Self::Bundle => "BUNDLE",
             Self::Project => "PROJ",
-            Self::Example => "DEMO",
+            Self::Example => "EXAMPLE",
             Self::Take => "TAKE",
             Self::ExternalImport(badge) => badge,
             Self::RackPreset => "PRESET",
@@ -585,6 +585,10 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 KeyCode::Enter => {
+                    let home = self.io().home_dir();
+                    let buf = cadence_core::store::expand_home(&buf, home.as_deref())
+                        .display()
+                        .to_string();
                     match (hub.tab, hub.cursor) {
                         (FileHubTab::Save, 1) => hub.save_as_path = buf,
                         (FileHubTab::Save, 2) => hub.bundle_dir = buf,
@@ -955,6 +959,21 @@ mod tests {
         .unwrap();
         assert!(io.saved_document(bundle_dir.join("project.json")).is_some());
         assert!(!app.config().recent_projects.is_empty());
+
+        // A typed path may start from home.
+        io.set_home_dir("/virtual/home");
+        app.open_file_hub(FileHubTab::Save);
+        app.press_keys(["Down", "Down", "Down", "Down", "e"])
+            .unwrap();
+        app.press_keys(["Ctrl+u"]).unwrap();
+        for c in "~/gear/keys.midi.json".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.press_keys(["Enter", "Enter"]).unwrap();
+        assert!(io
+            .saved_midi_profile("/virtual/home/gear/keys.midi.json")
+            .is_some());
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
         let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");

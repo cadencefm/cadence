@@ -275,6 +275,9 @@ pub struct MidiMapping {
 }
 
 impl MidiMapping {
+    /// Learned mappings count up from here, clear of the numbers a profile gives its own.
+    pub const FIRST_LEARNED_ID: u64 = 1001;
+
     pub fn new(id: u64, source: MidiSource, mode: MidiValueMode, target: MidiTarget) -> Self {
         Self {
             id,
@@ -438,12 +441,25 @@ impl Default for MidiProfile {
 
 impl MidiProfile {
     pub const GENERIC_ID: &'static str = "generic";
+    pub const MAX_MAPPINGS: usize = 256;
 
     /// A profile is known by its file: `studio.midi.json` holds the profile `studio`.
     pub fn id_for_file(path: &Path) -> String {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let stem = name.strip_suffix(".json").unwrap_or(&name);
-        stem.strip_suffix(".midi").unwrap_or(stem).into()
+        let without = |name: &str, end: &str| -> Option<String> {
+            let (stem, tail) = name.split_at_checked(name.len().checked_sub(end.len())?)?;
+            tail.eq_ignore_ascii_case(end).then(|| stem.to_owned())
+        };
+        let stem = without(&name, ".json").unwrap_or_else(|| name.into_owned());
+        without(&stem, ".midi").unwrap_or(stem)
+    }
+
+    /// Hold these mappings instead, numbered in order from 1.
+    pub fn set_mappings(&mut self, mappings: impl IntoIterator<Item = MidiMapping>) {
+        self.mappings = (1..)
+            .zip(mappings)
+            .map(|(id, mapping)| MidiMapping { id, ..mapping })
+            .collect();
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -458,8 +474,9 @@ impl MidiProfile {
             "MIDI profile pad_notes must be 0..=127"
         );
         ensure!(
-            self.mappings.len() <= 256,
-            "MIDI profile supports at most 256 mappings"
+            self.mappings.len() <= Self::MAX_MAPPINGS,
+            "MIDI profile supports at most {} mappings",
+            Self::MAX_MAPPINGS
         );
         let mut ids = HashSet::with_capacity(self.mappings.len());
         for mapping in &self.mappings {
@@ -480,7 +497,15 @@ impl MidiProfile {
 #[derive(Clone, Debug)]
 pub struct MidiProfileCatalog {
     profiles: Vec<MidiProfile>,
-    warnings: Vec<String>,
+    warnings: Vec<MidiProfileWarning>,
+}
+
+/// Something in the `controllers` folders that the list leaves out, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiProfileWarning {
+    /// The profile that an unreadable file would hold.
+    pub unreadable: Option<String>,
+    pub text: String,
 }
 
 impl Default for MidiProfileCatalog {
@@ -492,12 +517,18 @@ impl Default for MidiProfileCatalog {
 impl MidiProfileCatalog {
     /// The first profile with an ID wins, so list a musician's own before those that ship with
     /// Cadence.
-    pub fn new(found: impl IntoIterator<Item = MidiProfile>, mut warnings: Vec<String>) -> Self {
+    pub fn new(
+        found: impl IntoIterator<Item = MidiProfile>,
+        mut warnings: Vec<MidiProfileWarning>,
+    ) -> Self {
         let mut profiles = vec![MidiProfile::default()];
         let mut ids = HashSet::new();
         for profile in found {
             if let Err(err) = profile.validate() {
-                warnings.push(format!("Skipped controller {}: {err:#}", profile.name));
+                warnings.push(MidiProfileWarning {
+                    text: format!("Skipped controller {}: {err:#}", profile.name),
+                    unreadable: Some(profile.id),
+                });
             } else if ids.insert(profile.id.clone()) {
                 if profile.id == MidiProfile::GENERIC_ID {
                     profiles[0] = profile;
@@ -507,6 +538,20 @@ impl MidiProfileCatalog {
             }
         }
         Self { profiles, warnings }
+    }
+
+    /// Where a file can no longer be read, keep what it last held. A slip while editing one
+    /// then costs nothing that was working.
+    #[must_use]
+    pub fn keeping(mut self, last: &Self) -> Self {
+        let unreadable = self.warnings.iter().filter_map(|w| w.unreadable.as_deref());
+        for kept in unreadable.filter_map(|id| last.find(id)) {
+            match self.profiles.iter_mut().find(|p| p.id == kept.id) {
+                Some(shipped) => shipped.clone_from(kept),
+                None => self.profiles.push(kept.clone()),
+            }
+        }
+        self
     }
 
     pub fn profiles(&self) -> &[MidiProfile] {
@@ -521,9 +566,15 @@ impl MidiProfileCatalog {
         &self.profiles[0]
     }
 
-    /// Why any file that looked like a profile is missing from the list.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[MidiProfileWarning] {
         &self.warnings
+    }
+
+    /// Why the file of the profile `id` can't be read, if it can't.
+    pub fn unreadable(&self, id: &str) -> Option<&MidiProfileWarning> {
+        self.warnings
+            .iter()
+            .find(|warning| warning.unreadable.as_deref() == Some(id))
     }
 }
 
@@ -557,6 +608,50 @@ mod tests {
         assert_eq!(catalog.find("keys").unwrap().name, "My keys");
         assert!(catalog.find("pads").is_none());
         assert_eq!(catalog.warnings().len(), 1);
+        assert_eq!(catalog.warnings()[0].unreadable.as_deref(), Some("pads"));
+    }
+
+    #[test]
+    fn a_file_that_stops_reading_keeps_what_it_last_held() {
+        let named = |id: &str, name: &str| MidiProfile {
+            id: id.into(),
+            name: name.into(),
+            ..MidiProfile::default()
+        };
+        let unreadable = |id: &str| MidiProfileWarning {
+            unreadable: Some(id.into()),
+            text: format!("Skipped {id}"),
+        };
+        let last = MidiProfileCatalog::new(
+            [
+                named("keys", "My keys"),
+                named("pads", "My pads"),
+                named("old", "Old"),
+            ],
+            Vec::new(),
+        );
+        let next = MidiProfileCatalog::new(
+            [named("keys", "Shipped keys")],
+            vec![unreadable("keys"), unreadable("pads"), unreadable("new")],
+        )
+        .keeping(&last);
+        assert_eq!(next.find("keys").unwrap().name, "My keys");
+        assert_eq!(next.find("pads").unwrap().name, "My pads");
+        // Taken away on purpose, or never readable.
+        assert!(next.find("old").is_none() && next.find("new").is_none());
+    }
+
+    #[test]
+    fn a_profile_is_known_by_its_file_name_in_any_letter_case() {
+        for (file, id) in [
+            ("controllers/studio.midi.json", "studio"),
+            ("Caps.MIDI.JSON", "Caps"),
+            ("plain.json", "plain"),
+            ("clavinet-é.midi.json", "clavinet-é"),
+            ("é", "é"),
+        ] {
+            assert_eq!(MidiProfile::id_for_file(Path::new(file)), id);
+        }
     }
 
     #[test]

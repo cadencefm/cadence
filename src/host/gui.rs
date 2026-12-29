@@ -801,6 +801,7 @@ pub fn run_gui(
             app.set_midi_out_port(MidiPort::Missing(saved));
         }
         if !midi_startup_warnings.is_empty() {
+            midi_startup_warnings.extend(app.midi_profile_problem());
             app.set_status(midi_startup_warnings.join(" · "));
         }
         (in_conn, out_conn)
@@ -811,7 +812,7 @@ pub fn run_gui(
     }
 
     let audio_status = EngineBridge::format_audio_status(engine, ctl.is_some());
-    let mut hooks = GuiOutcomeHooks {
+    let hooks = GuiOutcomeHooks {
         #[cfg(feature = "midi")]
         last_midi_change: Instant::now(),
         #[cfg(feature = "midi")]
@@ -823,8 +824,6 @@ pub fn run_gui(
         recovery,
         recorder: HostRecorder::default(),
     };
-    #[cfg(feature = "midi")]
-    hooks.greet_controller(app);
     let mut bridge = EngineBridge {
         engine,
         hooks,
@@ -843,6 +842,8 @@ pub fn run_gui(
         device_poll_interval: DEVICE_POLL_INTERVAL,
         last_device_change_notice: None,
     };
+    #[cfg(feature = "midi")]
+    bridge.hooks.greet_controller(app);
     let options = GuiOptions {
         title: format!("Cadence — {}", app.project().title),
     };
