@@ -85,7 +85,8 @@ pub fn load_filter_grooves_from_roots(roots: &[PathBuf]) -> FilterGrooveCatalog 
 /// The bank a song plays with: the one in its own `presets` folder, where the editor saves it,
 /// or else the first in `roots`.
 pub fn load_filter_grooves_for(song: &Path, roots: &[PathBuf]) -> FilterGrooveCatalog {
-    let mut ranked = vec![store::folder_of(song).join("presets")];
+    let own = store::folder_of(song).join("presets");
+    let mut ranked = vec![own.canonicalize().unwrap_or(own)];
     ranked.extend_from_slice(roots);
     load_filter_grooves_from_roots(&ranked)
 }

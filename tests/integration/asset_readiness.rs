@@ -97,8 +97,13 @@ fn a_musicians_own_presets_win_and_a_render_plays_the_grooves_the_editor_does() 
         let mut editor = common::app_with_os_io(Project::empty(), song.clone(), library);
         editor.apply_config(config.clone()).unwrap();
         for bank in [&render, editor.filter_grooves()] {
-            let found = bank.source_path().unwrap().canonicalize().unwrap();
-            assert_eq!(&found, grooves, "{}", song.display());
+            // The File Hub names this folder, so it is the full one.
+            assert_eq!(
+                bank.source_path(),
+                Some(grooves.as_path()),
+                "{}",
+                song.display()
+            );
         }
     }
 }
