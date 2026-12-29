@@ -683,7 +683,7 @@ fn every_way_to_end_a_recording_says_what_was_left_behind() {
         .unwrap();
     }
     type End = fn(&mut App, &std::path::Path);
-    let ends: [(&str, End); 5] = [
+    let ends: [(&str, End); 7] = [
         ("Stopped", |app, _| {
             app.apply(Action::Stop).unwrap();
         }),
@@ -698,13 +698,32 @@ fn every_way_to_end_a_recording_says_what_was_left_behind() {
         ("Settings reset", |app, _| {
             app.press_keys(["Ctrl+,", "r", "y"]).unwrap();
         }),
-        ("", |app, _| {
+        ("Auto-record takes: off", |app, _| {
+            app.press_keys(["Ctrl+,"]).unwrap();
+            let Some(OverlayView::Settings(settings)) = snap_view(app).overlay else {
+                panic!("Settings did not open");
+            };
+            let mut labels = settings.rows.iter().map(|row| &*row.label);
+            let row = labels
+                .position(|label| label == "Auto-Record Takes")
+                .unwrap();
+            app.press_keys(vec!["Down"; row]).unwrap();
+            // On, since the setting starts off, and off again.
+            app.press_keys(["Right", "Right"]).unwrap();
+        }),
+        ("New material workspace", |app, _| {
+            app.apply(Action::New { title: None }).unwrap();
+        }),
+        ("Landed", |app, _| {
+            app.press_keys(["t"]).unwrap();
             let rule = cadence_core::music::EndRule::Stop;
             app.apply(Action::SetEndRule { rule }).unwrap();
             // The new rule takes hold at the next boundary.
             app.advance(64);
             app.advance(app.project().arrangement_steps() as u64);
             assert!(!app.playing());
+            // The menu that was open closes without taking the message with it.
+            app.press_keys(["Esc"]).unwrap();
         }),
     ];
     for (said, end) in ends {
@@ -745,6 +764,40 @@ fn discarding_what_is_rolling_leaves_the_take_before_it() {
     app.apply(Action::DiscardTake).unwrap();
     assert!(!first.exists());
     assert!(app.current_take().is_none());
+}
+
+#[test]
+fn a_question_about_the_rolling_take_never_costs_the_one_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    app.open_deck(DeckKind::Take).unwrap();
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let first = app.last_sealed_take_path().unwrap().to_owned();
+    record(&mut app, 91.0);
+    app.press_keys(["X"]).unwrap();
+    assert!(app.in_confirm_mode());
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.press_keys(["y"]).is_err());
+    assert_eq!(app.last_sealed_take_path(), Some(first.as_path()));
+    assert!(first.exists());
+}
+
+#[test]
+fn discarding_a_take_you_saved_leaves_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = hermetic_app(Project::demo(), dir.path().join("project.json"));
+    app.set_session_takes_dir(dir.path().join("takes"));
+    record(&mut app, 153.0);
+    app.apply(Action::Stop).unwrap();
+    let recorded = app.last_sealed_take_path().unwrap().to_owned();
+    let saved = dir.path().join("takes/night-drive.take.jsonl");
+    let to = Some(Destination::unused(saved.clone()));
+    app.apply(Action::SaveTake { to }).unwrap();
+    app.apply(Action::DiscardTake).unwrap();
+    assert!(app.current_take().is_none());
+    assert!(saved.exists() && recorded.exists());
 }
 
 #[cfg(unix)]

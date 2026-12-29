@@ -968,6 +968,7 @@ impl TakeSession {
             file.filter(|_| retention != TakeRetention::Saved)
         };
         self.cursor_bar = 0;
+        self.bar_scroll_offset = None;
         self.clear_marks();
         self.take_up_another();
         let own = |path: &PathBuf| {

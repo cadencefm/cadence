@@ -82,8 +82,7 @@ impl HostIo for TestOsHostIo {
         Ok(())
     }
     fn remove_file(&self, path: &Path) -> Result<()> {
-        std::fs::remove_file(path)?;
-        Ok(())
+        store::remove_file(path)
     }
     fn config_path(&self) -> PathBuf {
         let private = format!("cadence-app-tests-{}", std::process::id());

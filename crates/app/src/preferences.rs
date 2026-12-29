@@ -179,17 +179,13 @@ impl App {
                 self.set_status(format!("Default follow: {}", mode.label()));
             }
             Effect::RecordTakes(armed) => {
-                out = self.set_take_armed(armed)?;
+                let owners = self.owners();
+                let recording = owners.session.arm_take(armed, owners.io)?;
                 self.preferences_mut().record_takes(armed);
-                self.set_status(format!(
-                    "Auto-record takes: {} (live take {})",
-                    if armed { "on" } else { "off" },
-                    if self.session().takes().armed {
-                        "armed"
-                    } else {
-                        "disarmed"
-                    }
-                ));
+                self.set_status(recording.after(match armed {
+                    true => "Auto-record takes: on (live take armed)",
+                    false => "Auto-record takes: off (live take disarmed)",
+                }));
             }
         }
         Ok(out)

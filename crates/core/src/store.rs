@@ -809,14 +809,15 @@ pub fn is_session_take(path: &Path) -> bool {
     numbers.is_some_and(|n| n.len() == 3 && n[0].len() >= 16 && n.iter().all(digits))
 }
 
-/// Keep `latest` and the session's own recordings nearest to it in age, `max_keep` in all, and
-/// delete the others in its folder. `latest` stays even when the clock says it is the oldest.
-/// Anything the session didn't name, such as a take the musician saved, stays. An error comes only
-/// after everything that can be deleted has been.
+/// Keep `latest` and the newest of the session's other recordings, `max_keep` in all, and delete
+/// the rest in its folder. Nothing is newer than `latest`, so a file dated after it was made while
+/// the clock was wrong and goes first. Anything the session didn't name, such as a take the
+/// musician saved, stays. An error comes only after everything that can be deleted has been.
 pub fn clear_old_takes(latest: &Path, max_keep: usize) -> Result<usize> {
     const MAX_PRUNE_SCAN_ENTRIES: usize = 4_096;
     let takes_dir = latest.parent().context("A recording needs a folder")?;
-    let mut files: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    let sealed = fs::metadata(latest).and_then(|m| m.modified()).ok();
+    let mut files: Vec<(bool, SystemTime, String, PathBuf)> = Vec::new();
     for entry in fs::read_dir(takes_dir)
         .with_context(|| format!("Reading takes directory {}", takes_dir.display()))?
         .take(MAX_PRUNE_SCAN_ENTRIES)
@@ -829,13 +830,14 @@ pub fn clear_old_takes(latest: &Path, max_keep: usize) -> Result<usize> {
                 .metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(UNIX_EPOCH);
-            files.push((modified, name, path));
+            let possible = sealed.is_none_or(|sealed| modified <= sealed);
+            files.push((possible, modified, name, path));
         }
     }
-    // Sort newest first (tie-breaking on lexicographical timestamp filename).
-    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    // Newest first. The name breaks a tie, since it starts with the time.
+    files.sort_by(|a, b| b.cmp(a));
     let (mut removed, mut left) = (0, Vec::new());
-    for (_, _, old) in files.into_iter().skip(max_keep.saturating_sub(1)) {
+    for (.., old) in files.into_iter().skip(max_keep.saturating_sub(1)) {
         match remove_file(&old) {
             Ok(()) => removed += 1,
             Err(error) => left.push((old, error)),
@@ -1052,24 +1054,25 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_ran_ahead_never_costs_the_recording_just_made() {
+    fn a_clock_that_ran_ahead_never_costs_a_recording_made_since() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().to_owned());
-        let paths: Vec<_> = (0..4).map(|_| session.next_take_path().unwrap()).collect();
-        for path in &paths {
-            fs::write(path, b"{}\n").unwrap();
-        }
-        let ahead = SystemTime::now() + std::time::Duration::from_secs(3_600);
-        for path in &paths[..3] {
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(ahead)
-                .unwrap();
-        }
-        assert_eq!(clear_old_takes(&paths[3], 2).unwrap(), 2);
-        assert!(paths[3].exists());
+        let now = SystemTime::now();
+        let record = |ahead| {
+            let path = session.next_take_path().unwrap();
+            let file = fs::File::create_new(&path).unwrap();
+            let ahead = std::time::Duration::from_secs(ahead);
+            file.set_modified(now + ahead).unwrap();
+            path
+        };
+        let wrong = [3_600, 3_601, 3_602].map(record);
+        let since = [1, 2, 3].map(|second| {
+            let path = record(second);
+            clear_old_takes(&path, 3).unwrap();
+            path
+        });
+        assert!(since.iter().all(|path| path.exists()));
+        assert!(wrong.iter().all(|path| !path.exists()));
     }
 
     #[test]
