@@ -12,7 +12,7 @@ Each pull request to `main` runs formatting, Clippy, Rustdoc, the book, the full
 
 A change to the workspace version in `Cargo.toml` also requires the macOS workspace and release audio checks. Pushes to `rc/**` and manual CI runs cover both platforms. Tests that record and play through the system’s own MIDI ports run on macOS only. To request a native check on a branch, run `gh workflow run ci.yml --ref <branch>`. Pages deploys separately from `main`.
 
-Before tagging, verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
+Before tagging, [clear the open follow-ups](https://github.com/cadencefm/cadence/blob/main/CONTRIBUTING.md#follow-ups). Then verify that both platform jobs passed and compare `git rev-parse 'HEAD^{tree}'` on the merged release commit with the tested Git tree in the Linux job summary. When they match, use that run and its factory auditions. If the tree differs, either job was skipped, the summary is missing or an administrator bypassed the checks, dispatch CI on the intended revision and verify its SHA and results before publishing.
 
 ## Project capacity
 
