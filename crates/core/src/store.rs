@@ -333,12 +333,10 @@ fn replace_file(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Resu
     if !parent.exists() {
         fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
     }
-    let name = path
-        .file_name()
-        .context("Destination needs a filename")?
-        .to_string_lossy();
+    ensure!(path.file_name().is_some(), "Destination needs a filename");
+    // The name stands alone, since adding to a long one could make it too long for the disk.
     let temp = parent.join(format!(
-        ".{name}.{}.{}.tmp",
+        ".cadence.{}.{}.tmp",
         std::process::id(),
         ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
