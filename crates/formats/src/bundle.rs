@@ -8,7 +8,7 @@ use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::rack::{module_sample_key, ModuleSampleKey};
 use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
-use cadence_core::store::{write_atomic, BundleReport, MAX_PROJECT_BYTES};
+use cadence_core::store::{copy_atomic, write_atomic, BundleReport, MAX_PROJECT_BYTES};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -184,12 +184,9 @@ pub fn save_portable_bundle(
             })?;
             let dest_name = unique_dest_name(&canonical, &mut used_names_lower)?;
             let dest_path = samples_dir.join(&dest_name);
-            if dest_path.is_symlink() {
-                std::fs::remove_file(&dest_path)
-                    .with_context(|| format!("Replacing the link {}", dest_path.display()))?;
-            }
-            if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
-                std::fs::copy(&canonical, &dest_path).with_context(|| {
+            let there = dest_path.canonicalize().ok();
+            if dest_path.is_symlink() || there.as_ref() != Some(&canonical) {
+                copy_atomic(&canonical, &dest_path).with_context(|| {
                     format!(
                         "Copying sample {} to {}",
                         canonical.display(),

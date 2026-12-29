@@ -105,6 +105,10 @@ fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
     fs::create_dir(pack.join("samples")).unwrap();
     let linked = pack.join("samples/tone.wav");
     std::os::unix::fs::symlink(kept.join("samples/tone.wav"), &linked).unwrap();
+    // A copy that fails partway, as reading a folder does, leaves only what was there.
+    assert!(cadence_core::store::copy_atomic(&kept, &linked).is_err());
+    assert!(linked.is_symlink());
+    assert_eq!(fs::read_dir(pack.join("samples")).unwrap().count(), 1);
     app.save_portable_bundle_to(&pack).unwrap();
     assert!(linked.is_file() && !linked.is_symlink());
     assert_eq!((read("project.json"), read("samples/tone.wav")), before);

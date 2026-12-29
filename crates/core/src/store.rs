@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{
     borrow::Cow,
     fs::{self, File, OpenOptions},
-    io::{BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -307,7 +307,25 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         path.display(),
         payload.len()
     );
-    let path = &*follow_link(path)?;
+    replace_file(&*follow_link(path)?, |file| {
+        let mut buffered = BufWriter::new(file);
+        buffered.write_all(payload)?;
+        Ok(buffered.flush()?)
+    })
+}
+
+/// Copy the file `from` to `to`, which stays as it was unless the whole copy succeeds. A link at
+/// `to` gives way to a file of its own, and what it links to is left alone.
+pub fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
+    let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
+    replace_file(to, |file| {
+        io::copy(&mut source, file)?;
+        Ok(())
+    })
+}
+
+/// Put a new file at `path` in one step, once `fill` has written all of it beside it.
+fn replace_file(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -330,11 +348,7 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         .open(&temp)
         .with_context(|| format!("Creating temporary file for {}", path.display()))?;
     let result = (|| -> Result<()> {
-        {
-            let mut buffered = BufWriter::new(&mut file);
-            buffered.write_all(payload)?;
-            buffered.flush()?;
-        }
+        fill(&mut file)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, path)?;
