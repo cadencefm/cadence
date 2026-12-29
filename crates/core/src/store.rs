@@ -297,66 +297,104 @@ pub fn follow_link(path: &Path) -> Result<Cow<'_, Path>> {
         .into())
 }
 
+/// The folder of the files that belong with `path`, such as a song's samples. For a linked file,
+/// that is where the file it points to is.
+pub fn folder_of(path: &Path) -> PathBuf {
+    let file = follow_link(path);
+    let folder = file.as_deref().unwrap_or(path).parent();
+    let named = folder.filter(|folder| !folder.as_os_str().is_empty());
+    named.unwrap_or_else(|| Path::new(".")).to_path_buf()
+}
+
+/// A finished file that waits beside `path` to take its place. Until it is published, `path` stays
+/// as it was, and dropping this instead leaves nothing behind.
+#[must_use = "publish the file to put it in place"]
+pub struct StagedFile {
+    temp: PathBuf,
+    path: PathBuf,
+}
+
+impl StagedFile {
+    /// `payload`, refused over `max_bytes`. A linked file stays linked, and what it links to is
+    /// replaced.
+    pub fn holding(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<Self> {
+        ensure!(
+            payload.len() as u64 <= max_bytes,
+            "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
+            path.display(),
+            payload.len()
+        );
+        Self::filled(&follow_link(path)?, |file| {
+            let mut buffered = BufWriter::new(file);
+            buffered.write_all(payload)?;
+            Ok(buffered.flush()?)
+        })
+    }
+
+    /// A copy of the file `from`. A link at `path` gives way to a file of its own, and what it
+    /// links to is left alone.
+    pub fn copy_of(from: &Path, path: &Path) -> Result<Self> {
+        let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
+        Self::filled(path, |file| {
+            io::copy(&mut source, file)?;
+            Ok(())
+        })
+    }
+
+    fn filled(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<Self> {
+        ensure!(path.file_name().is_some(), "Destination needs a filename");
+        let parent = Self::parent(path);
+        if !parent.exists() {
+            fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
+        }
+        // The name stands alone, since adding to a long one could make it too long for the disk.
+        let temp = parent.join(format!(
+            ".cadence.{}.{}.tmp",
+            std::process::id(),
+            ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .with_context(|| format!("Creating temporary file for {}", path.display()))?;
+        let staged = Self {
+            temp,
+            path: path.to_path_buf(),
+        };
+        let written = fill(&mut file).and_then(|()| Ok(file.sync_all()?));
+        // Windows removes only a closed file.
+        drop(file);
+        written.with_context(|| format!("Writing {}", path.display()))?;
+        Ok(staged)
+    }
+
+    fn parent(path: &Path) -> &Path {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        parent.unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Put the file in place in one step.
+    pub fn publish(self) -> Result<()> {
+        fs::rename(&self.temp, &self.path)
+            .with_context(|| format!("Writing {}", self.path.display()))?;
+        sync_directory(Self::parent(&self.path));
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        // Once published, there is nothing here to remove.
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing
 /// writes over `max_bytes` before touching disk. A linked file stays linked, and
 /// what it links to is written.
 pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
-    ensure!(
-        payload.len() as u64 <= max_bytes,
-        "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
-        path.display(),
-        payload.len()
-    );
-    replace_file(&follow_link(path)?, |file| {
-        let mut buffered = BufWriter::new(file);
-        buffered.write_all(payload)?;
-        Ok(buffered.flush()?)
-    })
-}
-
-/// Copy the file `from` to `to`, which stays as it was unless the whole copy succeeds. A link at
-/// `to` gives way to a file of its own, and what it links to is left alone.
-pub fn copy_atomic(from: &Path, to: &Path) -> Result<()> {
-    let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
-    replace_file(to, |file| {
-        io::copy(&mut source, file)?;
-        Ok(())
-    })
-}
-
-/// Put a new file at `path` in one step, once `fill` has written all of it beside it.
-fn replace_file(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !parent.exists() {
-        fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
-    }
-    ensure!(path.file_name().is_some(), "Destination needs a filename");
-    // The name stands alone, since adding to a long one could make it too long for the disk.
-    let temp = parent.join(format!(
-        ".cadence.{}.{}.tmp",
-        std::process::id(),
-        ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("Creating temporary file for {}", path.display()))?;
-    let result = (|| -> Result<()> {
-        fill(&mut file)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)?;
-        sync_directory(parent);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result.with_context(|| format!("Writing {}", path.display()))
+    StagedFile::holding(path, max_bytes, payload)?.publish()
 }
 
 /// Write `path` atomically through a sibling temp file, refusing writes over

@@ -64,17 +64,11 @@ pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
             roots.push(resolved);
         }
     };
-    if let Some(folder) = project_path.and_then(project_preset_root) {
+    if let Some(folder) = project_path.map(|song| store::folder_of(song).join("presets")) {
         push_unique(folder);
     }
     push_builtin_preset_roots(&mut push_unique);
     roots
-}
-
-fn project_preset_root(project: &Path) -> Option<PathBuf> {
-    let song = store::follow_link(project);
-    let parent = song.as_deref().unwrap_or(project).parent()?;
-    (!parent.as_os_str().is_empty()).then(|| parent.join("presets"))
 }
 
 /// Resolve prioritized existing preset root directories:
@@ -96,7 +90,7 @@ pub fn default_preset_roots(
             roots.push(resolved);
         }
     };
-    if let Some(folder) = project_path.and_then(project_preset_root) {
+    if let Some(folder) = project_path.map(|song| store::folder_of(song).join("presets")) {
         push_unique(folder);
     }
     for dir in extra_dirs {

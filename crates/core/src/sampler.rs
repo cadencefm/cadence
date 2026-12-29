@@ -1198,18 +1198,8 @@ impl SampleLibrary {
     /// Rebase project-relative assets when opening another score in this session.
     /// The project's samples directory precedes configured library aliases.
     pub fn set_project_path(&mut self, path: &Path) {
-        let song = crate::store::follow_link(path);
-        let parent = song
-            .as_deref()
-            .unwrap_or(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let absolute = if parent.is_absolute() {
-            parent.to_path_buf()
-        } else {
-            std::env::current_dir().unwrap_or_default().join(parent)
-        };
+        let folder = crate::store::folder_of(path);
+        let absolute = std::path::absolute(&folder).unwrap_or(folder);
         let project_dir = absolute.canonicalize().unwrap_or(absolute);
         if self.change_directory(project_dir, |candidate| {
             candidate

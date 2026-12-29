@@ -8,7 +8,7 @@ use cadence_core::material::Project;
 use cadence_core::mixer::LiveFlags;
 use cadence_core::rack::{module_sample_key, ModuleSampleKey};
 use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
-use cadence_core::store::{copy_atomic, write_atomic, BundleReport, MAX_PROJECT_BYTES};
+use cadence_core::store::{BundleReport, StagedFile, MAX_PROJECT_BYTES};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -160,7 +160,9 @@ pub fn save_portable_bundle(
         }
     }
 
-    // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths.
+    // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths. Nothing already in
+    // the folder is replaced until every file is ready, so a failure leaves an older bundle whole.
+    let mut ready = Vec::new();
     let mut plan_iter = resolved_plan.into_iter();
     for rack in &mut bundled.racks {
         let Some(voice) = rack.voice_patch_mut() else {
@@ -186,13 +188,14 @@ pub fn save_portable_bundle(
             let dest_path = samples_dir.join(&dest_name);
             let there = dest_path.canonicalize().ok();
             if dest_path.is_symlink() || there.as_ref() != Some(&canonical) {
-                copy_atomic(&canonical, &dest_path).with_context(|| {
+                let copy = StagedFile::copy_of(&canonical, &dest_path).with_context(|| {
                     format!(
                         "Copying sample {} to {}",
                         canonical.display(),
                         dest_path.display()
                     )
                 })?;
+                ready.push(copy);
             }
             let rel = format!("./samples/{dest_name}");
             copied_by_canonical.insert(canonical, rel.clone());
@@ -202,9 +205,16 @@ pub fn save_portable_bundle(
     }
 
     bundled.validate()?;
-    write_atomic(&project_path, MAX_PROJECT_BYTES, |buf| {
-        write_document_json(&mut *buf, &bundled, flags)
-    })?;
+    let mut document = Vec::new();
+    write_document_json(&mut document, &bundled, flags)?;
+    ready.push(StagedFile::holding(
+        &project_path,
+        MAX_PROJECT_BYTES,
+        &document,
+    )?);
+    for file in ready {
+        file.publish()?;
+    }
 
     Ok(BundleReport {
         project_path,

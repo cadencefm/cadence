@@ -4,7 +4,7 @@
 use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
-use cadence_core::domain::{NoteGate, Velocity};
+use cadence_core::domain::{BarCount, NoteGate, Velocity};
 use cadence_core::filter_patterns::{FilterEnvPreset, MAX_FILTER_GROOVES_BYTES};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::{Change, Landed};
@@ -22,7 +22,7 @@ use cadence_core::params::{NodeParam, ParamRef, VoiceSlotParam};
 use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{module_sample_key, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
-use cadence_core::sampler::SampleLibrary;
+use cadence_core::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
 use cadence_core::store::{FileMetadataSummary, SessionDir};
 use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
@@ -503,6 +503,32 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
             Some("./samples/snare_hint.wav")
         ]
     );
+
+    // An export that fails leaves the earlier bundle whole, not half of each.
+    fs::write(&sample_file, b"RIFF1111WAVE").unwrap();
+    let hint_file = &hints[&module_sample_key(rack_id, 2, snare_mod_id)];
+    let too_big = fs::OpenOptions::new().write(true).open(hint_file).unwrap();
+    too_big.set_len(MAX_SAMPLE_FILE_BYTES + 1).unwrap();
+    let files = || {
+        let samples = fs::read_dir(bundle_dir.join("samples")).unwrap();
+        let mut files: Vec<_> = samples.map(|file| file.unwrap().path()).collect();
+        files.push(report.project_path.clone());
+        files.sort();
+        let read = |path: PathBuf| (fs::read(&path).unwrap(), path);
+        files.into_iter().map(read).collect::<Vec<_>>()
+    };
+    let before = files();
+    project.bars = BarCount::new(3).unwrap();
+    save_portable_bundle(
+        &project,
+        &LiveFlags::default(),
+        src_dir.path(),
+        &library,
+        &hints,
+        &bundle_dir,
+    )
+    .unwrap_err();
+    assert_eq!(files(), before);
 }
 
 #[test]

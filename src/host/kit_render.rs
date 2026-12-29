@@ -11,6 +11,7 @@ use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -225,6 +226,17 @@ fn normalize_lexical(path: &Path) -> NormalizedPath {
     }
 }
 
+/// The full path of `path` with every link in it followed, whether or not all of it exists yet.
+fn real_location(path: &Path) -> Result<PathBuf> {
+    let full = std::path::absolute(path)?;
+    for folder in full.ancestors() {
+        if let Ok(real) = folder.canonicalize() {
+            return Ok(real.join(full.strip_prefix(folder)?));
+        }
+    }
+    Ok(full)
+}
+
 /// Build a portable forward-slashed locator for `wav_path`, anchoring at
 /// `factory-samples/...` whenever that directory appears in the normalized path,
 /// otherwise returning a clean relative path (either directly or relative to
@@ -347,12 +359,8 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             resolved_voices.push((rack, resolve_rack_voice(rack)?, midi, choke_group));
         }
     }
-    let song = cadence_core::store::follow_link(opts.source_project)?;
-    let groove_roots = song
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| vec![p.to_path_buf(), p.join("presets")])
-        .unwrap_or_default();
+    let song_folder = cadence_core::store::folder_of(opts.source_project);
+    let groove_roots = [song_folder.clone(), song_folder.join("presets")];
     let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
         .compiled_bank();
     let mut voices = Vec::new();
@@ -370,6 +378,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         );
         let preset = cadence_core::store::follow_link(out_preset)?;
         let preset_dir = preset.parent().filter(|p| !p.as_os_str().is_empty());
+        // A linked preset is really elsewhere, under a full path. The samples can only be named
+        // from there if theirs is written the same way.
+        let out_samples = match &preset {
+            Cow::Owned(_) => Cow::Owned(real_location(out_samples)?),
+            Cow::Borrowed(_) => Cow::Borrowed(out_samples),
+        };
+        let out_samples = out_samples.as_ref();
         // Fail fast before rendering audio or creating output directories if sample locators would be non-portable.
         portable_kit_locator(&out_samples.join("01-voice.wav"), preset_dir)?;
 
@@ -754,7 +769,8 @@ mod tests {
     }
 
     /// A song that links elsewhere sounds like the real one, grooves of its own included, and a
-    /// kit saved through a link names its samples from where it really is.
+    /// kit saved through a link names its samples from where it really is, even if they are saved
+    /// through another.
     #[cfg(unix)]
     #[test]
     fn a_kit_from_a_linked_song_uses_the_grooves_beside_the_real_one() {
@@ -819,9 +835,10 @@ mod tests {
         let kit = root.join("kits/kit.json");
         fs::write(&kit, "{}").unwrap();
         symlink(&kit, root.join("desk/kit.json")).unwrap();
+        symlink(root.join("kits"), root.join("shelf")).unwrap();
 
         let sound = |folder: &str| {
-            let samples = root.join("kits").join(folder);
+            let samples = root.join("shelf").join(folder);
             let summary = render_kit(&KitRenderOptions {
                 source_project: &song(folder),
                 out_samples: Some(&samples),
