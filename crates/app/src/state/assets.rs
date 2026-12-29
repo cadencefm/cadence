@@ -43,11 +43,11 @@ impl Presets {
     }
 
     fn groove_roots(&self, asset_base: &Path) -> Vec<PathBuf> {
-        let song = asset_base.join("presets");
-        let mut roots = self.catalog().roots().to_vec();
-        // Where the search already ranked the song's own folder, that order stands.
-        if !roots.contains(&song) {
-            roots.insert(0, song);
+        let mut roots = vec![asset_base.join("presets")];
+        for root in self.catalog().roots() {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
         }
         roots
     }
@@ -334,16 +334,17 @@ mod tests {
         let mut app =
             App::new_with_host_io(Project::empty(), "/studio/a/demo.json".into(), io.clone())
                 .unwrap();
-        let external = PathBuf::from("/external");
+        // The other song's folder is among the chosen ones, below this song's.
+        let chosen = ["/external", "/studio/a/presets", "/studio/b/presets"].map(PathBuf::from);
         app.set_preset_catalog(PresetCatalog::from_entries(
-            vec![external.clone()],
+            chosen.to_vec(),
             Vec::new(),
             Vec::new(),
         ));
         app.apply_config(UserConfig::default()).unwrap();
 
         let check = |app: &App, slot| {
-            assert_eq!(app.presets().roots(), std::slice::from_ref(&external));
+            assert_eq!(app.presets().roots(), chosen);
             assert!(app.filter_grooves().contains(slot));
             let bank = app.filter_grooves().compiled_bank();
             assert!(Arc::ptr_eq(

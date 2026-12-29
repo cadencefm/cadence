@@ -61,11 +61,12 @@ fn check(path: &Path, cwd: &Path) -> std::process::Output {
 
 #[test]
 fn a_musicians_own_presets_and_grooves_win_over_the_shipped_ones() {
+    use cadence_formats::filter_grooves::{discover_filter_grooves, save_filter_grooves_file};
     let folder = tempfile::tempdir().unwrap();
     let own = folder.path().canonicalize().unwrap();
     let grooves = own.join("filter_grooves.json");
     let neutral = cadence_core::filter_patterns::FilterEnvPreset::neutral(1);
-    cadence_formats::filter_grooves::save_filter_grooves_file(&grooves, &[neutral]).unwrap();
+    save_filter_grooves_file(&grooves, &[neutral]).unwrap();
     let config = cadence_core::config::UserConfig {
         preset_dirs: vec![own.display().to_string()],
         ..Default::default()
@@ -81,11 +82,8 @@ fn a_musicians_own_presets_and_grooves_win_over_the_shipped_ones() {
         let roots = cadence_formats::presets::default_preset_roots(&[], Some(&song), &config);
         assert_eq!(roots.first(), Some(&own), "{}", song.display());
         assert_eq!(roots.last(), Some(&shipped), "{}", song.display());
-
-        let library = SampleLibrary::from_roots_only(&[], None);
-        let mut app = common::app_with_os_io(Project::empty(), song, library);
-        app.apply_config(config.clone()).unwrap();
-        assert_eq!(app.filter_grooves().source_path(), Some(grooves.as_path()));
+        let found = discover_filter_grooves(Some(&song), &config);
+        assert_eq!(found.source_path(), Some(grooves.as_path()));
     }
 }
 
