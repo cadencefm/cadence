@@ -31,6 +31,12 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+struct Place {
+    name: String,
+    /// Where to put a copy, unless the folder already holds this sound.
+    copy: Option<Destination>,
+}
+
 /// The names of a bundle's samples. Two that differ only in letter case count as one, since many
 /// disks can't hold both.
 struct SampleNames<'a> {
@@ -62,23 +68,31 @@ impl<'a> SampleNames<'a> {
         self.used.insert(name.to_ascii_lowercase())
     }
 
-    /// A name for a copy of `source` that no other sample has. A file that already holds the same
-    /// sound keeps its name, and one that can't be read counts as another sound.
-    fn claim(&mut self, source: &Path) -> Result<String> {
+    /// Where the bundle keeps `source`, under a name no other sample has. A file that already holds
+    /// the same sound stays, and one that can't be read counts as another sound.
+    fn claim(&mut self, source: &Path) -> Result<Place> {
         let name = source.file_name().and_then(|name| name.to_str());
         let clean = sanitize_filename(name.unwrap_or("sample"));
         let numbered = |n| store::numbered(Path::new(&clean), n);
         let names = std::iter::once(PathBuf::from(&clean)).chain((2..10_000).map(numbered));
         for name in names.map(|name| name.to_string_lossy().into_owned()) {
-            let name = match self.there.get(&name.to_ascii_lowercase()) {
-                None => name,
-                Some(found) if same_contents(source, &self.folder.join(found)).unwrap_or(false) => {
-                    found.clone()
+            let (name, copy) = match self.there.get(&name.to_ascii_lowercase()) {
+                None => {
+                    let path = self.folder.join(&name);
+                    (name, Some(Destination::unused(path)))
                 }
-                Some(_) => continue,
+                Some(found) => {
+                    let path = self.folder.join(found);
+                    if !same_contents(source, &path).unwrap_or(false) {
+                        continue;
+                    }
+                    // A link would tie the bundle to a file kept elsewhere, so a copy takes its place.
+                    let linked = path.is_symlink();
+                    (found.clone(), linked.then(|| Destination::replacing(path)))
+                }
             };
             if self.reserve(&name) {
-                return Ok(name);
+                return Ok(Place { name, copy });
             }
         }
         bail!(
@@ -208,8 +222,9 @@ pub fn save_portable_bundle(
             if let (Some(canonical), Some(existing_dir)) = (&resolved, &existing_samples_dir) {
                 if canonical.parent() == Some(existing_dir.as_path()) {
                     if let Some(fname) = canonical.file_name().and_then(|s| s.to_str()) {
-                        names.reserve(fname);
-                        if sanitize_filename(fname) == fname {
+                        // A second spelling of a name another sample has gets a name of its own.
+                        let known = copied_by_canonical.contains_key(canonical);
+                        if known || (names.reserve(fname) && sanitize_filename(fname) == fname) {
                             verify_bundle_sample_file(canonical)?;
                             let rel = format!("./samples/{fname}");
                             if copied_by_canonical.insert(canonical.clone(), rel).is_none() {
@@ -248,25 +263,18 @@ pub fn save_portable_bundle(
             std::fs::create_dir_all(&samples_dir).with_context(|| {
                 format!("Creating bundle samples dir {}", samples_dir.display())
             })?;
-            let dest_name = names.claim(&canonical)?;
-            let dest_path = samples_dir.join(&dest_name);
-            // A link would tie the bundle to a file kept elsewhere, so a copy takes its place.
-            let linked = dest_path.is_symlink();
-            if linked || !dest_path.exists() {
-                let copy = StagedFile::copy_of(&canonical, &dest_path).with_context(|| {
+            let Place { name, copy } = names.claim(&canonical)?;
+            if let Some(to) = copy {
+                let copy = StagedFile::copy_of(&canonical, to.path()).with_context(|| {
                     format!(
                         "Copying sample {} to {}",
                         canonical.display(),
-                        dest_path.display()
+                        to.path().display()
                     )
                 })?;
-                let terms = match linked {
-                    true => Destination::replacing(dest_path),
-                    false => Destination::unused(dest_path),
-                };
-                ready.push((terms, copy));
+                ready.push((to, copy));
             }
-            let rel = format!("./samples/{dest_name}");
+            let rel = format!("./samples/{name}");
             copied_by_canonical.insert(canonical, rel.clone());
             samples_copied += 1;
             smp.path = Some(rel);
@@ -288,4 +296,50 @@ pub fn save_portable_bundle(
         samples_copied,
         missing_samples,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two folders beside each other, one of recordings and one a bundle keeps its samples in.
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let [recordings, samples] = ["recordings/b", "samples"].map(|name| dir.path().join(name));
+        for folder in [&recordings, &samples] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        (dir, recordings, samples)
+    }
+
+    #[test]
+    fn a_sample_that_turns_up_during_the_copy_is_never_taken_for_ours() {
+        let (_dir, recordings, samples) = folders();
+        let ours = recordings.join("kick.wav");
+        std::fs::write(&ours, b"ours").unwrap();
+        let mut names = SampleNames::of(&samples).unwrap();
+        // Another program saves one while a longer sample is copied.
+        let theirs = samples.join("kick.wav");
+        std::fs::write(&theirs, b"theirs").unwrap();
+
+        let to = names.claim(&ours).unwrap().copy.unwrap();
+        let copy = StagedFile::copy_of(&ours, to.path()).unwrap();
+        assert!(to.publish(copy).is_err());
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn samples_stay_apart_on_a_disk_that_ignores_letter_case() {
+        let (dir, recordings, samples) = folders();
+        // Nothing can be read from a folder, so it can't be shown to hold the same sound.
+        std::fs::create_dir(samples.join("Snare.wav")).unwrap();
+        let mut names = SampleNames::of(&samples).unwrap();
+        let mut claim = |path: PathBuf| {
+            std::fs::write(&path, path.as_os_str().as_encoded_bytes()).unwrap();
+            names.claim(&path).unwrap().name
+        };
+        assert_eq!(claim(recordings.join("kick.wav")), "kick.wav");
+        assert_eq!(claim(dir.path().join("KICK.wav")), "KICK-2.wav");
+        assert_eq!(claim(recordings.join("snare.wav")), "snare-2.wav");
+    }
 }
