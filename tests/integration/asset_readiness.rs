@@ -85,10 +85,29 @@ fn a_linked_song_plays_and_saves_with_the_samples_beside_the_real_one() {
         assert!(check(path, &root).status.success(), "{}", path.display());
     }
 
-    // A bundle has to hold its own song.
-    let before = fs::read(&song).unwrap();
-    assert!(app.save_portable_bundle_to(&desk).is_err());
-    assert_eq!(fs::read(&song).unwrap(), before);
+    // The song's own presets come along too.
+    let presets = kept.join("presets");
+    fs::create_dir(&presets).unwrap();
+    let config = cadence_core::config::UserConfig::default();
+    let roots = cadence_formats::presets::default_preset_roots(&[], Some(&link), &config);
+    assert_eq!(roots[0], presets);
+
+    // A bundle holds its own song and samples, and never writes into another one's.
+    let read = |name| fs::read(kept.join(name)).unwrap();
+    let before = (read("project.json"), read("samples/tone.wav"));
+    let pack = root.join("pack");
+    fs::create_dir(&pack).unwrap();
+    std::os::unix::fs::symlink(kept.join("samples"), pack.join("samples")).unwrap();
+    for folder in [&desk, &pack] {
+        assert!(app.save_portable_bundle_to(folder).is_err());
+    }
+    fs::remove_file(pack.join("samples")).unwrap();
+    fs::create_dir(pack.join("samples")).unwrap();
+    let linked = pack.join("samples/tone.wav");
+    std::os::unix::fs::symlink(kept.join("samples/tone.wav"), &linked).unwrap();
+    app.save_portable_bundle_to(&pack).unwrap();
+    assert!(linked.is_file() && !linked.is_symlink());
+    assert_eq!((read("project.json"), read("samples/tone.wav")), before);
 }
 
 #[test]

@@ -109,14 +109,16 @@ pub fn save_portable_bundle(
     target_dir: &Path,
 ) -> Result<BundleReport> {
     let project_path = target_dir.join("project.json");
-    ensure!(
-        !project_path.is_symlink(),
-        "{} links to a song kept somewhere else. Choose another folder for the bundle.",
-        project_path.display()
-    );
+    let samples_dir = target_dir.join("samples");
+    for own in [&project_path, &samples_dir] {
+        ensure!(
+            !own.is_symlink(),
+            "{} links to something kept elsewhere. Choose another folder for the bundle.",
+            own.display()
+        );
+    }
     std::fs::create_dir_all(target_dir)
         .with_context(|| format!("Creating bundle directory {}", target_dir.display()))?;
-    let samples_dir = target_dir.join("samples");
     let existing_samples_dir = samples_dir.canonicalize().ok();
 
     let mut bundled = project.clone();
@@ -182,6 +184,10 @@ pub fn save_portable_bundle(
             })?;
             let dest_name = unique_dest_name(&canonical, &mut used_names_lower)?;
             let dest_path = samples_dir.join(&dest_name);
+            if dest_path.is_symlink() {
+                std::fs::remove_file(&dest_path)
+                    .with_context(|| format!("Replacing the link {}", dest_path.display()))?;
+            }
             if dest_path.canonicalize().ok().as_ref() != Some(&canonical) {
                 std::fs::copy(&canonical, &dest_path).with_context(|| {
                     format!(
