@@ -739,7 +739,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let midi_out = dir.path().join("custom.midi.json");
     app.apply_file_dialog_result(
         FileDialogRequest::SaveMidiProfile {
-            default_name: "custom.midi.json".into(),
+            suggested: midi_out.clone(),
         },
         midi_out.clone(),
     )

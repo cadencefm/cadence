@@ -400,36 +400,32 @@ impl App {
     pub(crate) fn request_file_hub_dialog(&mut self, hub: &mut FileHubState) -> Outcome {
         hub.save_dialog = None;
         let slug = slugify(&self.doc().project().title);
+        let suggested = |row: &str, name: &str| {
+            let path = Path::new(row);
+            match path.file_name() {
+                Some(_) => path.to_owned(),
+                None => path.join(name),
+            }
+        };
         let req = match hub.tab {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
                 2 => FileDialogRequest::SaveBundleDir,
                 3 => FileDialogRequest::SaveRackPreset {
-                    default_name: Path::new(&hub.preset_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("instrument.preset.json")
-                        .to_string(),
+                    suggested: suggested(&hub.preset_path, "instrument.preset.json"),
                 },
                 4 => FileDialogRequest::SaveMidiProfile {
-                    default_name: Path::new(&hub.midi_profile_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("midi-profile.midi.json")
-                        .to_string(),
+                    suggested: suggested(&hub.midi_profile_path, "midi-profile.midi.json"),
                 },
                 5 => FileDialogRequest::SaveTake {
-                    default_name: Path::new(&hub.take_path)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("live.take.jsonl")
-                        .to_string(),
+                    suggested: suggested(&hub.take_path, "live.take.jsonl"),
                 },
                 _ => {
                     let request = super::ProjectSaveRequest(Default::default());
                     hub.save_dialog = Some(request.clone());
                     FileDialogRequest::SaveProjectAs {
-                        default_name: format!("{slug}.json"),
+                        suggested: Path::new(&hub.save_as_path)
+                            .with_file_name(format!("{slug}.json")),
                         request,
                     }
                 }
@@ -437,11 +433,7 @@ impl App {
             FileHubTab::Import => FileDialogRequest::ImportAsset,
             FileHubTab::Export => match hub.export_mode() {
                 ExportMode::MasterWav => FileDialogRequest::ExportWav {
-                    default_name: Path::new(hub.export_dest())
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("mix.wav")
-                        .to_string(),
+                    suggested: suggested(hub.export_dest(), "mix.wav"),
                 },
                 ExportMode::MasterAndStems => FileDialogRequest::ExportStemsDir,
             },

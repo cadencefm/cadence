@@ -178,7 +178,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
     app.apply_file_dialog_result(
         FileDialogRequest::SaveMidiProfile {
-            default_name: "controller.midi.json".into(),
+            suggested: midi_path.to_owned(),
         },
         midi_path.to_path_buf(),
     )

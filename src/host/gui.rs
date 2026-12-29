@@ -920,6 +920,21 @@ fn import_asset_dialog_spec() -> (String, String, Vec<&'static str>) {
     (title, filter_label, exts)
 }
 
+fn save_dialog(title: &str, suggested: &Path, kind: &str, extension: &str) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter(kind, &[extension]);
+    if let Some(name) = suggested.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    // A folder that isn't there yet leaves the system's own choice.
+    let folder = suggested.parent().filter(|dir| !dir.as_os_str().is_empty());
+    if let Some(folder) = folder.and_then(|dir| dir.canonicalize().ok()) {
+        dialog = dialog.set_directory(folder);
+    }
+    dialog.save_file()
+}
+
 fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
     match req {
         FileDialogRequest::OpenProject => {
@@ -929,29 +944,30 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::SaveProjectAs { default_name, .. } => rfd::FileDialog::new()
-            .set_title("Save Cadence Project As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Project", &["json"])
-            .save_file(),
+        FileDialogRequest::SaveProjectAs { suggested, .. } => save_dialog(
+            "Save Cadence Project As",
+            suggested,
+            "Cadence Project",
+            "json",
+        ),
         FileDialogRequest::SaveBundleDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Portable Project Bundle")
             .pick_folder(),
-        FileDialogRequest::SaveRackPreset { default_name } => rfd::FileDialog::new()
-            .set_title("Save Instrument Preset As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Instrument Preset", &["json"])
-            .save_file(),
-        FileDialogRequest::SaveMidiProfile { default_name } => rfd::FileDialog::new()
-            .set_title("Save MIDI Profile As")
-            .set_file_name(default_name)
-            .add_filter("Cadence MIDI Profile", &["json"])
-            .save_file(),
-        FileDialogRequest::SaveTake { default_name } => rfd::FileDialog::new()
-            .set_title("Save Live Take As")
-            .set_file_name(default_name)
-            .add_filter("Cadence Live Take", &["jsonl"])
-            .save_file(),
+        FileDialogRequest::SaveRackPreset { suggested } => save_dialog(
+            "Save Instrument Preset As",
+            suggested,
+            "Cadence Instrument Preset",
+            "json",
+        ),
+        FileDialogRequest::SaveMidiProfile { suggested } => save_dialog(
+            "Save MIDI Profile As",
+            suggested,
+            "Cadence MIDI Profile",
+            "json",
+        ),
+        FileDialogRequest::SaveTake { suggested } => {
+            save_dialog("Save Live Take As", suggested, "Cadence Live Take", "jsonl")
+        }
         FileDialogRequest::ImportAsset => {
             let (title, filter_label, exts) = import_asset_dialog_spec();
             rfd::FileDialog::new()
@@ -959,11 +975,9 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
                 .add_filter(&filter_label, &exts)
                 .pick_file()
         }
-        FileDialogRequest::ExportWav { default_name } => rfd::FileDialog::new()
-            .set_title("Export Stereo WAV")
-            .set_file_name(default_name)
-            .add_filter("WAV Audio", &["wav"])
-            .save_file(),
+        FileDialogRequest::ExportWav { suggested } => {
+            save_dialog("Export Stereo WAV", suggested, "WAV Audio", "wav")
+        }
         FileDialogRequest::ExportStemsDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Master + Voice Rack Stems")
             .pick_folder(),

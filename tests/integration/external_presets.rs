@@ -1398,7 +1398,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let saved_out = dir.path().join("saved-synth.preset.json");
     app.apply_file_dialog_result(
         FileDialogRequest::SaveRackPreset {
-            default_name: "saved-synth.preset.json".into(),
+            suggested: saved_out.clone(),
         },
         saved_out.clone(),
     )

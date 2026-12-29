@@ -1250,7 +1250,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     let custom_path = dir.path().join("my-rig.midi.json");
     app.apply_file_dialog_result(
         cadence_app::FileDialogRequest::SaveMidiProfile {
-            default_name: "my-rig.midi.json".into(),
+            suggested: custom_path.clone(),
         },
         custom_path.clone(),
     )

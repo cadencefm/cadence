@@ -125,26 +125,27 @@ impl ExportScopeKind {
 pub struct ProjectSaveRequest(crate::generation::Generation);
 
 /// Request from `cadence-app` for the GUI host to open a native OS Finder / file dialog.
+/// A save opens on the `suggested` file, in the folder its row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDialogRequest {
     OpenProject,
     SaveProjectAs {
-        default_name: String,
+        suggested: PathBuf,
         request: ProjectSaveRequest,
     },
     SaveBundleDir,
     SaveRackPreset {
-        default_name: String,
+        suggested: PathBuf,
     },
     SaveMidiProfile {
-        default_name: String,
+        suggested: PathBuf,
     },
     SaveTake {
-        default_name: String,
+        suggested: PathBuf,
     },
     ImportAsset,
     ExportWav {
-        default_name: String,
+        suggested: PathBuf,
     },
     ExportStemsDir,
     PickSampleDir,
@@ -873,7 +874,7 @@ mod tests {
             .unwrap()
             .file_dialog;
         assert!(
-            matches!(dialog,Some(FileDialogRequest::ExportWav{default_name}) if default_name.ends_with("-take.wav"))
+            matches!(dialog,Some(FileDialogRequest::ExportWav{suggested}) if suggested == Path::new(&take.rows[3].value))
         );
         assert!(app
             .apply_file_dialog_result(FileDialogRequest::ExportStemsDir, "/virtual/export".into())

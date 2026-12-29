@@ -1638,7 +1638,7 @@ fn saving_leaves_another_controller_alone_unless_told_to_replace_it() {
     assert_eq!(app.config().midi_mappings.len(), 1);
 
     let request = FileDialogRequest::SaveMidiProfile {
-        default_name: "studio.midi.json".into(),
+        suggested: file.to_owned(),
     };
     app.apply_file_dialog_result(request, file.to_owned())
         .unwrap();
