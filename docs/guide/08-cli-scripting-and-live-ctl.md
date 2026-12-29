@@ -91,7 +91,7 @@ The first example prints two responses followed by the check report. The second 
 
 Check each response’s `ok` and the process exit status. A failed request does not roll back earlier successes. Later requests can still run. If any request fails, the batch exits with an error before the final `--check` and `--output` steps. A script is limited to 16 MiB and each request to 64 KiB.
 
-A script never replaces another file by accident. `save`, `save_bundle`, `save_preset`, `save_take` and `export` stop with an error if the name is taken. Add `"replace": true` to the action when you mean to write over it, such as in a script you run again and again. The files you name with `--output`, `--render` and `--stems` are always written.
+A script never replaces another file by accident. `save`, `save_bundle`, `save_preset`, `save_take` and `export` stop with an error if the name is taken. Add `"replace": true` to the action when you mean to write over it, such as in a script you run again and again. The files you name with `--output`, `--render`, `--render-report` and `--stems` are always written, and so is the file you give `listen` or `screenshot`. A script that stops at a question ends with an error, so you know the save didn’t happen.
 
 For a continuing JSON Lines session, use `cadence --empty --sample-roots-only --stdio`. This starts its own engine without a window. Add `--silent` to avoid opening a device. To control an existing window, use [the control socket](#connect-to-the-running-editor).
 
