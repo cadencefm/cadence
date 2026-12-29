@@ -307,10 +307,11 @@ impl App {
             true => (self.io().is_file(path), "a file", "folder"),
             false => (self.io().is_dir(path), "a folder", "file"),
         };
-        ensure!(
-            !path.as_os_str().is_empty(),
-            "Type a name for the {needed} first."
-        );
+        let blank = match path.file_name() {
+            Some(name) => name.to_string_lossy().trim().is_empty(),
+            None => path.as_os_str().is_empty(),
+        };
+        ensure!(!blank, "Type a name for the {needed} first.");
         ensure!(!taken, "{} is {kind}. Choose another name.", path.display());
         match save {
             Save::MidiProfile(path) => self.check_midi_profile_readable(path),
@@ -633,14 +634,25 @@ mod tests {
             source: ExportSource::ActiveTake,
             sample_rate: 48_000,
         };
+        let load: fn(&mut App) = |app| {
+            let path = "/set/other.take.jsonl".into();
+            app.apply(Action::LoadTake { path }).unwrap();
+        };
+        let discard: fn(&mut App) = |app| {
+            app.apply(Action::DiscardTake).unwrap();
+        };
         for save in [Save::Take(path.clone()), mix] {
-            let (io, mut app) = studio();
-            io.insert_file(&path, THEIRS.to_vec());
-            app.save(save, Consent::Ask).unwrap();
-            assert!(app.in_confirm_mode());
-            record_take(&mut app);
-            assert!(app.press_keys(["y"]).is_err());
-            assert_eq!(io.read_file(&path).unwrap(), THEIRS);
+            for change in [record_take, load, discard] {
+                let (io, mut app) = studio();
+                let other = Save::Take("/set/other.take.jsonl".into());
+                app.save(other, Consent::Withheld).unwrap();
+                io.insert_file(&path, THEIRS.to_vec());
+                app.save(save.clone(), Consent::Ask).unwrap();
+                assert!(app.in_confirm_mode());
+                change(&mut app);
+                assert!(app.press_keys(["y"]).is_err());
+                assert_eq!(io.read_file(&path).unwrap(), THEIRS);
+            }
         }
     }
 
@@ -753,8 +765,10 @@ mod tests {
         };
         let folder = Save::Bundle("/set/e.take.jsonl".into());
         let unnamed = Save::Bundle(PathBuf::new());
+        let blank = Save::MidiProfile("/set/  ".into());
         for (save, problem) in [
             (unnamed, "Type a name for the folder"),
+            (blank, "Type a name for the file"),
             (take, "No take has been recorded"),
             (song, "is a folder"),
             (folder, "is a file"),

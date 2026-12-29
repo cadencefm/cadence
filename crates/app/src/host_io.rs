@@ -1117,6 +1117,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_recording_never_starts_over_a_file_that_is_there() {
+        let io = MemoryHostIo::new("/virtual/session");
+        let path = "/virtual/session/set.take.jsonl";
+        io.insert_file(path, b"theirs");
+        assert!(io.open_take_sink(&Approved::unused(path)).is_err());
+        assert_eq!(io.read_file(path).unwrap(), b"theirs");
+    }
+
+    #[test]
     fn project_switch_replaces_local_samples_and_keeps_explicit_roots() {
         let io = MemoryHostIo::new("/virtual/session");
         io.insert_file("/virtual/first/samples/kick.wav", b"RIFF");
