@@ -285,7 +285,8 @@ impl BoundedFileWalker {
 }
 
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing
-/// writes over `max_bytes` before touching disk.
+/// writes over `max_bytes` before touching disk. A linked file stays linked, and
+/// what it links to is written.
 pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result<()> {
     ensure!(
         payload.len() as u64 <= max_bytes,
@@ -293,6 +294,14 @@ pub fn write_atomic_bytes(path: &Path, max_bytes: u64, payload: &[u8]) -> Result
         path.display(),
         payload.len()
     );
+    let linked = match path.is_symlink() {
+        true => Some(
+            path.canonicalize()
+                .with_context(|| format!("Finding what {} links to", path.display()))?,
+        ),
+        false => None,
+    };
+    let path = linked.as_deref().unwrap_or(path);
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -719,6 +728,26 @@ mod tests {
         });
         assert!(err.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{\"ok\":true}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_a_linked_file_updates_what_it_links_to() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("song.json"), b"old").unwrap();
+        let link = dir.path().join("song.json");
+        symlink("kept/song.json", &link).unwrap();
+        write_atomic_bytes(&link, 64, b"new").unwrap();
+        assert_eq!(fs::read(kept.join("song.json")).unwrap(), b"new");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("kept/song.json"));
+
+        // The drive or folder it points to may only be away for now.
+        fs::remove_dir_all(&kept).unwrap();
+        assert!(write_atomic_bytes(&link, 64, b"newer").is_err());
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("kept/song.json"));
     }
 
     #[test]
