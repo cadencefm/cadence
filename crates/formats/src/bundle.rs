@@ -161,7 +161,8 @@ pub fn save_portable_bundle(
     }
 
     // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths. Nothing already in
-    // the folder is replaced until every file is ready, so a failure leaves an older bundle whole.
+    // the folder is replaced until every file is ready, so a source that can't be read or a full
+    // disk leaves an older bundle whole.
     let mut ready = Vec::new();
     let mut plan_iter = resolved_plan.into_iter();
     for rack in &mut bundled.racks {
