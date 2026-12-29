@@ -713,6 +713,7 @@ fn every_way_to_end_a_recording_says_what_was_left_behind() {
         }),
         ("New material workspace", |app, _| {
             app.apply(Action::New { title: None }).unwrap();
+            app.press_keys(["y"]).unwrap();
         }),
         ("Landed", |app, _| {
             app.press_keys(["t"]).unwrap();
