@@ -26,7 +26,8 @@ All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, 
 | `saturate` | `Drive` (`Tape`/`HardClip`/`Fold`, 4× oversampling on the driven component, direct dry input) | Waveshaper transfer curves, `soft_knee_guard`, `voice_guard` (`C¹` transparent inside `[-4, 4]`, bounded inside `(-8, 8)`) |
 | `lofi` | `LoFiProcessor` (continuous mid-tread bit quantizer + phase-accumulating ZOH decimator with `quiet()` tail state) | Quantizer transfer curve (`2..24` bits, `500..48k Hz`) |
 | `resonator` | `ModalResonator` (sample-rate-invariant stereo 32-mode complex damped phasor bank: `String`/`Bar`/`Membrane`/`Plate`) | Analytical mode descriptors & RT60 decay bounds (`15..8_000 ms`) |
-| `sampler_voice` | `SamplerCursor`, `SamplerRegion` (4-point Catmull-Rom cubic Hermite stereo playback with crossfaded `Forward`/`PingPong` loops). A one-shot fades over its last `1.5 ms`, or over its second half when it lasts less than `3 ms` at the speed it plays, so a short hit keeps its attack | Cubic Hermite stereo interpolation |
+| `sample_reader` | `SampleReader` (64-frame Kaiser-windowed sinc with a cutoff that follows the playback speed) | Reads the original recording at any speed, with no pitched copies. A note costs the same at every pitch, and treble that would fold back as false tones is removed. A recording at its own speed is heard exactly. The weights are one table shared by every voice, built when voices are made, so reading allocates nothing |
+| `sampler_voice` | `SamplerCursor`, `SamplerRegion` (stereo playback with crossfaded `Forward`/`PingPong` loops). A one-shot fades over its last `1.5 ms`, or over its second half when it lasts less than `3 ms` at the speed it plays, so a short hit keeps its attack | Cubic Hermite stereo interpolation |
 | `dynamics` | `Compressor`, lookahead `Limiter` | Soft-knee gain-reduction computer (`6 dB` comp / `2 dB` limiter), `limiter_lookahead_frames` (`1.5 ms`) |
 | `chorus` | `Chorus`, `QuadratureLfo` | Quadrature LFO phase evaluation (`0°..90°` spread) |
 | `delay` | `Delay`, `DelayLine` (integer/linear/cubic Hermite, O(1) validity reset) | Raised-cosine delay-time crossfade, `PingPong`/`Stereo` blend |
@@ -49,7 +50,7 @@ Every module supports per-module `bypassed: bool` (click-free bypass crossfade),
 
 | Module Family | Modules | Core Capabilities |
 | :--- | :--- | :--- |
-| **Voice Sources** | `Vco`, `Sampler`, `Noise` | PolyBLEP/PolyBLAMP 7-voice unison + 2× through-zero FM; 4-point Catmull-Rom stereo sampler with RIFF `smpl`/`inst`/`cue` metadata and `TrigIn`; White/Pink filtered noise. |
+| **Voice Sources** | `Vco`, `Sampler`, `Noise` | PolyBLEP/PolyBLAMP 7-voice unison + 2× through-zero FM; band-limited stereo sampler with RIFF `smpl`/`inst`/`cue` metadata and `TrigIn`; White/Pink filtered noise. |
 | **Modulators** | `Env`, `Lfo` | `Adsr`/`HoldDecay` with pre-delay and 1..=8 multi-bursts (native clap/flam contours) + Acid accent decay; free-Hz or tempo-synced 5-shape LFO. |
 | **Modular Processors & Utility** | `Filter`, `Drive`, `LoFi`, `Resonator`, `Vca`, `Out` | 5-mode ZDF/Acid filter; 4× oversampled 3-mode Drive; bit/rate LoFi; 32-mode physical ModalResonator; 4-quadrant VCA / RingMod; mandatory terminal `Out` with DC blocker and `voice_guard`. |
 | **Studio Stereo Processors (`StereoEffect`)** | `Eq`, `Filter` (rhythmic), `Compressor`, `Limiter`, `Drive`, `Chorus`, `Delay`, `Reverb` | Zero-alloc stereo rack-chain processors implementing one cohesive `StereoEffect` trait (`process_block`, `process_block_with_gr`, `reset`, `is_quiet`, `advance_silent_frames`) with click-free `BypassFader` and smooth parameter transitions. |

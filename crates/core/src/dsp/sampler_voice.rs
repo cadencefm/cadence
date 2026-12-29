@@ -1,9 +1,11 @@
-//! Pure, zero-allocation sample playback DSP: 4-point Catmull-Rom cubic Hermite
-//! stereo sample lookup and [`SamplerCursor`] supporting One-Shot (`Off`),
-//! crossfaded `Forward` looping, and crossfaded `PingPong` looping.
+//! Pure, zero-allocation sample playback DSP: [`SamplerCursor`] moves a play head through a
+//! recording and reads it with [`SampleReader`], supporting One-Shot (`Off`), crossfaded
+//! `Forward` looping, and crossfaded `PingPong` looping.
 
-use crate::dsp::math::{hermite4_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate};
+use crate::dsp::math::{sanitize_sample, sanitize_sample_rate};
+use crate::dsp::sample_reader::{SampleReader, Taps, TAPS};
 use crate::sampler::{SampleData, SampleLoopMode};
+use std::ops::Range;
 
 /// Pure playback window and loop configuration for [`SamplerCursor`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,48 +31,6 @@ impl Default for SamplerRegion {
     }
 }
 
-/// 4-point Catmull-Rom cubic Hermite stereo lookup into `sample` at fractional
-/// frame `pos`, clamped strictly inside `[min_idx, max_excl)`.
-#[inline]
-pub fn sample_hermite_stereo_f64(
-    sample: &SampleData,
-    pos: f64,
-    min_idx: usize,
-    max_excl: usize,
-) -> [f64; 2] {
-    let bound_end = max_excl.min(sample.frames);
-    if !pos.is_finite() || bound_end == 0 || min_idx >= bound_end {
-        return [0.0, 0.0];
-    }
-    let last = bound_end - 1;
-    let base = (pos.floor() as isize).clamp(min_idx as isize, last as isize) as usize;
-    let frac = (pos - base as f64).clamp(0.0, 1.0);
-    let i_m1 = base.saturating_sub(1).max(min_idx);
-    let i_0 = base;
-    let i_1 = (base + 1).min(last);
-    let i_2 = (base + 2).min(last);
-    let fm1 = sample.frame_stereo(i_m1);
-    let f0 = sample.frame_stereo(i_0);
-    let f1 = sample.frame_stereo(i_1);
-    let f2 = sample.frame_stereo(i_2);
-    [
-        sanitize_sample_f64(hermite4_f64(
-            f64::from(fm1[0]),
-            f64::from(f0[0]),
-            f64::from(f1[0]),
-            f64::from(f2[0]),
-            frac,
-        )),
-        sanitize_sample_f64(hermite4_f64(
-            f64::from(fm1[1]),
-            f64::from(f0[1]),
-            f64::from(f1[1]),
-            f64::from(f2[1]),
-            frac,
-        )),
-    ]
-}
-
 #[inline]
 fn resolve_loop_bounds(
     start: usize,
@@ -85,6 +45,226 @@ fn resolve_loop_bounds(
         loop_end.clamp(l_start + 1, end)
     };
     (l_start, l_end)
+}
+
+/// Length of the loop crossfade in recorded frames, at most half the loop.
+#[inline]
+fn fade_frames(region: SamplerRegion, sample: &SampleData, start: usize, end: usize) -> usize {
+    let ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
+    ((ms * 0.001 * f64::from(sample.sample_rate)) as usize).min((end - start) / 2)
+}
+
+/// The order in which a play head meets the recorded frames.
+#[derive(Clone, Copy, Debug)]
+enum Track {
+    /// As recorded. The first and last frames are held beyond the ends of the file.
+    Straight,
+    /// `body..end` repeats. Its last `fade` frames blend into the `fade` frames before `body`,
+    /// so the end arrives where the body begins.
+    Forward {
+        body: usize,
+        end: usize,
+        fade: usize,
+        looped: bool,
+    },
+    /// Turns around on `low` and `high`, blending toward the mirrored frames near each.
+    PingPong {
+        low: usize,
+        high: usize,
+        fade: usize,
+        looped: bool,
+    },
+}
+
+impl Track {
+    /// Frames heard exactly as recorded, with nothing but recorded neighbors in between.
+    #[inline]
+    fn plain(self, frames: usize) -> Range<usize> {
+        let from = |looped: bool, start: usize| if looped { start } else { 0 };
+        match self {
+            Self::Straight => 0..frames,
+            Self::Forward {
+                body,
+                end,
+                fade,
+                looped,
+            } => from(looped, body)..end - fade,
+            Self::PingPong {
+                low,
+                high,
+                fade,
+                looped,
+            } => from(looped, low + fade)..(high + 1).saturating_sub(fade),
+        }
+    }
+
+    /// Write what is heard from `first` on. It counts recorded frames past either end of a loop
+    /// as if the loop were written out in full.
+    #[inline(never)]
+    fn lay_out(self, channel: &[f32], first: isize, heard: &mut Taps) {
+        match self {
+            Self::Straight => {
+                for (tap, out) in heard.iter_mut().enumerate() {
+                    *out = held(channel, first + tap as isize);
+                }
+            }
+            Self::Forward {
+                body,
+                end,
+                fade,
+                looped,
+            } => {
+                let (start, end, fade) = (body as isize, end as isize, fade as isize);
+                let period = end - start;
+                let fade_from = end - fade;
+                let mut at = if looped && first < start {
+                    end - 1 - (start - 1 - first) % period
+                } else {
+                    first
+                };
+                let (mut tap, mut pass) = (0, None);
+                while tap < TAPS {
+                    let until = if at < fade_from { fade_from } else { end };
+                    let run = ((until - at) as usize).min(TAPS - tap);
+                    let out = &mut heard[tap..tap + run];
+                    copy_run(channel, at, out);
+                    if at >= fade_from {
+                        let before = from_frame(channel, at - period, run);
+                        let step = 1.0 / fade as f32;
+                        fade_run(out, before.iter(), (at - fade_from) as f32 * step, step);
+                    }
+                    tap += run;
+                    at = until;
+                    if at == end {
+                        at = start;
+                        if let Some(from) = pass.replace(tap) {
+                            repeat(heard, from, tap);
+                            return;
+                        }
+                    }
+                }
+            }
+            Self::PingPong {
+                low,
+                high,
+                fade,
+                mut looped,
+            } => {
+                let (low, high, fade) = (low as isize, high as isize, fade as isize);
+                let span = high - low;
+                if span == 0 {
+                    heard.fill(held(channel, low));
+                    return;
+                }
+                let along = if looped || first > high {
+                    (first - low).rem_euclid(2 * span)
+                } else {
+                    first - low
+                };
+                let mut rising = along <= span;
+                let mut at = low + if rising { along } else { 2 * span - along };
+                let (mut tap, mut pass) = (0, None);
+                while tap < TAPS {
+                    // Frames `from..until` are all plain, or all blend toward one turning point.
+                    let (from, until, turn) = if at > high - fade {
+                        (high - fade + 1, high + 1, Some(high))
+                    } else if looped && at < low + fade {
+                        (low, low + fade, Some(low))
+                    } else if looped {
+                        (low + fade, high - fade + 1, None)
+                    } else {
+                        (at, high - fade + 1, None)
+                    };
+                    let left = (TAPS - tap) as isize;
+                    let (from, until) = if rising {
+                        (at, until.min(at + left))
+                    } else {
+                        (from.max(low + 1).max(at + 1 - left), at + 1)
+                    };
+                    let run = (until - from) as usize;
+                    let out = &mut heard[tap..tap + run];
+                    copy_run(channel, from, out);
+                    if let Some(turn) = turn {
+                        // Frames are as far below `mirror` as their partners are above it.
+                        let (mirror, step) = if turn == high {
+                            (2 * high - fade, 0.5 / fade as f32)
+                        } else {
+                            (2 * low + fade, -0.5 / fade as f32)
+                        };
+                        let share = 0.5 + (from - turn) as f32 * step;
+                        let partners = from_frame(channel, mirror - until + 1, run);
+                        fade_run(out, partners.iter().rev(), share, step);
+                    }
+                    if !rising {
+                        out.reverse();
+                    }
+                    tap += run;
+                    at = if rising { until } else { from - 1 };
+                    if rising && at > high {
+                        looped = true;
+                        rising = span == 1;
+                        at = if rising { low } else { high - 1 };
+                    } else if !rising && at == low {
+                        rising = true;
+                    }
+                    if rising && at == low {
+                        if let Some(from) = pass.replace(tap) {
+                            repeat(heard, from, tap);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A recorded frame, or the nearest one when `index` lies outside the file.
+#[inline]
+fn held(channel: &[f32], index: isize) -> f32 {
+    let last = channel.len().saturating_sub(1);
+    channel
+        .get((index.max(0) as usize).min(last))
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// The `count` recorded frames from `at` on, or none if the recording doesn't hold them all.
+#[inline]
+fn from_frame(channel: &[f32], at: isize, count: usize) -> &[f32] {
+    let at = at.max(0) as usize;
+    channel.get(at..at + count).unwrap_or_default()
+}
+
+/// Copy the frames from `at` on, holding the first one before the file starts.
+#[inline]
+fn copy_run(channel: &[f32], at: isize, out: &mut [f32]) {
+    let early = (at.min(0).unsigned_abs()).min(out.len());
+    let (before, recorded) = out.split_at_mut(early);
+    before.fill(held(channel, 0));
+    let frames = from_frame(channel, at, recorded.len());
+    for (out, frame) in recorded.iter_mut().zip(frames) {
+        *out = *frame;
+    }
+}
+
+/// Blend each frame of a run toward its partner, by `share` at first and `step` more each time.
+#[inline]
+fn fade_run<'a>(run: &mut [f32], partners: impl Iterator<Item = &'a f32>, share: f32, step: f32) {
+    for (i, (out, partner)) in run.iter_mut().zip(partners).enumerate() {
+        *out += (share + f32::from(i as u16) * step) * (partner - *out);
+    }
+}
+
+/// Fill the rest of `heard` with the pass it holds at `from..until`.
+#[inline]
+fn repeat(heard: &mut Taps, from: usize, until: usize) {
+    let mut written = until;
+    while written < TAPS {
+        let run = (written - from).min(TAPS - written);
+        heard.copy_within(from..from + run, written);
+        written += run;
+    }
 }
 
 /// Gain that brings the last 1.5 ms of a one-shot down to silence, so a cut through a loud sound
@@ -105,7 +285,8 @@ fn end_fade(pos: f64, start: usize, end: usize, step_ratio: f64, sample_rate: f6
 pub struct SamplerCursor {
     pos: f64,
     pingpong_dir: f64,
-    pingpong_entered: bool,
+    /// The play head has reached the end of the loop at least once.
+    looped: bool,
     playing: bool,
 }
 
@@ -121,7 +302,7 @@ impl SamplerCursor {
         Self {
             pos: sample_start as f64,
             pingpong_dir: 1.0,
-            pingpong_entered: false,
+            looped: false,
             playing,
         }
     }
@@ -130,7 +311,7 @@ impl SamplerCursor {
     pub fn retrigger(&mut self, sample_start: usize) {
         self.pos = sample_start as f64;
         self.pingpong_dir = 1.0;
-        self.pingpong_entered = false;
+        self.looped = false;
         self.playing = true;
     }
 
@@ -150,11 +331,11 @@ impl SamplerCursor {
         self.playing = false;
     }
 
-    /// Advance the playback head by one output frame at `step_ratio` source frames
-    /// per output frame and return the interpolated stereo `[f64; 2]` sample.
+    /// Read the stereo frame at the playback head, then advance it by `step_ratio` source frames.
     #[inline]
     pub fn step(
         &mut self,
+        reader: &SampleReader,
         sample: &SampleData,
         region: SamplerRegion,
         step_ratio: f64,
@@ -177,13 +358,20 @@ impl SamplerCursor {
             region.sample_end.min(sample.frames).max(start + 1)
         };
 
+        let hear = |pos: f64, track: Track| {
+            let plain = track.plain(sample.frames);
+            reader.read(sample, pos, step_ratio, plain, |channel, first, heard| {
+                track.lay_out(channel, first, heard);
+            })
+        };
+
         match region.loop_mode {
             SampleLoopMode::Off => {
                 if self.pos >= end as f64 {
                     self.playing = false;
                     return [0.0, 0.0];
                 }
-                let raw = sample_hermite_stereo_f64(sample, self.pos, start, end);
+                let raw = hear(self.pos, Track::Straight);
                 let tail = end_fade(self.pos, start, end, step_ratio.max(1e-6), sr);
                 self.pos += step_ratio;
                 [raw[0] * tail, raw[1] * tail]
@@ -191,54 +379,38 @@ impl SamplerCursor {
             SampleLoopMode::Forward => {
                 let (l_start, l_end) =
                     resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
-                let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
-                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate)) as usize;
-                let xf = xfade_frames.min((l_end - l_start) / 2);
-                let loop_period = (l_end - l_start - xf).max(1) as f64;
+                let fade = fade_frames(region, sample, l_start, l_end);
+                let body = l_start + fade;
                 if self.pos >= l_end as f64 {
-                    self.pos = (l_start + xf) as f64 + (self.pos - l_end as f64) % loop_period;
+                    self.pos = body as f64 + (self.pos - l_end as f64) % (l_end - body) as f64;
+                    self.looped = true;
                 }
-                let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
-                if xf > 0 && self.pos >= (l_end - xf) as f64 {
-                    let alpha = ((self.pos - (l_end - xf) as f64) / xf as f64).clamp(0.0, 1.0);
-                    let mirror_pos = l_start as f64 + (self.pos - (l_end - xf) as f64);
-                    let head = sample_hermite_stereo_f64(sample, mirror_pos, l_start, l_end);
-                    out[0] = out[0] * (1.0 - alpha) + head[0] * alpha;
-                    out[1] = out[1] * (1.0 - alpha) + head[1] * alpha;
-                }
+                let out = hear(
+                    self.pos,
+                    Track::Forward {
+                        body,
+                        end: l_end,
+                        fade,
+                        looped: self.looped,
+                    },
+                );
                 self.pos += step_ratio;
                 out
             }
             SampleLoopMode::PingPong => {
                 let (l_start, l_end) =
                     resolve_loop_bounds(start, end, region.loop_start, region.loop_end);
-                let lo = l_start as f64;
-                let hi = (l_end - 1).max(l_start) as f64;
-                let mut out = sample_hermite_stereo_f64(sample, self.pos, start, l_end);
-                let xfade_ms = f64::from(sanitize_sample(region.loop_xfade_ms).max(0.0));
-                let xfade_frames = ((xfade_ms * 0.001) * f64::from(sample.sample_rate)) as usize;
-                let xf = xfade_frames.min((l_end - l_start) / 2);
-                if xf > 0 && hi > lo {
-                    let xf_f = xf as f64;
-                    let d_hi = (hi - self.pos).max(0.0);
-                    if d_hi < xf_f {
-                        let w = 0.5 * (1.0 - d_hi / xf_f);
-                        let mirror_pos = (hi - xf_f + d_hi).clamp(lo, hi);
-                        let mirror = sample_hermite_stereo_f64(sample, mirror_pos, l_start, l_end);
-                        out[0] = out[0] * (1.0 - w) + mirror[0] * w;
-                        out[1] = out[1] * (1.0 - w) + mirror[1] * w;
-                    } else if self.pingpong_entered {
-                        let d_lo = (self.pos - lo).max(0.0);
-                        if d_lo < xf_f {
-                            let w = 0.5 * (1.0 - d_lo / xf_f);
-                            let mirror_pos = (lo + xf_f - d_lo).clamp(lo, hi);
-                            let mirror =
-                                sample_hermite_stereo_f64(sample, mirror_pos, l_start, l_end);
-                            out[0] = out[0] * (1.0 - w) + mirror[0] * w;
-                            out[1] = out[1] * (1.0 - w) + mirror[1] * w;
-                        }
-                    }
-                }
+                let high = (l_end - 1).max(l_start);
+                let (lo, hi) = (l_start as f64, high as f64);
+                let out = hear(
+                    self.pos,
+                    Track::PingPong {
+                        low: l_start,
+                        high,
+                        fade: fade_frames(region, sample, l_start, l_end),
+                        looped: self.looped,
+                    },
+                );
                 self.pos += step_ratio * self.pingpong_dir;
                 if hi <= lo {
                     self.pos = lo;
@@ -258,7 +430,7 @@ impl SamplerCursor {
                         self.pos = lo + (two_span - cyc);
                         self.pingpong_dir = -1.0;
                     }
-                    self.pingpong_entered = true;
+                    self.looped = true;
                 }
                 out
             }
@@ -289,24 +461,179 @@ mod tests {
         }
     }
 
+    /// Every frame a play head reads from the start of `region` until it stops, up to `count`.
+    fn listen(
+        sample: &SampleData,
+        region: SamplerRegion,
+        step_ratio: f64,
+        count: usize,
+    ) -> Vec<f64> {
+        let mut cursor = SamplerCursor::new(region.sample_start, true);
+        let next = || {
+            let y = cursor.step(SampleReader::shared(), sample, region, step_ratio, 48_000.0)[0];
+            cursor.is_playing().then_some(y)
+        };
+        std::iter::from_fn(next).take(count).collect()
+    }
+
+    fn noise(frames: usize) -> Vec<f32> {
+        let mut rng = crate::dsp::XorShift32::new(7);
+        (0..frames)
+            .map(|_| (rng.next_bipolar_f64() * 0.5) as f32)
+            .collect()
+    }
+
+    fn tone(hz: f64, rate: u32, frames: usize) -> SampleData {
+        let w = std::f64::consts::TAU * hz / f64::from(rate);
+        let wave = (0..frames).map(|i| (0.5 * (w * i as f64).sin()) as f32);
+        make_sample(wave.collect(), None, rate)
+    }
+
+    /// Level of `hz` in audio at 48 kHz, in dB below the 0.5 peak of [`tone`].
+    fn level_db(heard: &[f64], hz: f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / 48_000.0;
+        let turn = std::f64::consts::TAU / heard.len() as f64;
+        let (mut re, mut im, mut gain) = (0.0, 0.0, 0.0);
+        for (i, y) in heard.iter().enumerate() {
+            let window = 0.5 - 0.5 * (turn * i as f64).cos();
+            re += window * y * (w * i as f64).cos();
+            im += window * y * (w * i as f64).sin();
+            gain += window * 0.5;
+        }
+        20.0 * (2.0 * re.hypot(im) / gain).max(1e-9).log10()
+    }
+
     #[test]
-    fn sample_hermite_interpolates_linear_ramp_exactly_and_guards_edges() {
-        let left: Vec<f32> = (0..16).map(|i| i as f32 * 0.05).collect();
-        let right: Vec<f32> = (0..16).map(|i| -(i as f32) * 0.05).collect();
-        let sample = make_sample(left, Some(right), 48_000);
+    fn a_recording_at_its_own_speed_is_heard_exactly() {
+        let wave = noise(400);
+        let sample = make_sample(wave.clone(), None, 48_000);
+        let heard = listen(&sample, SamplerRegion::default(), 1.0, 300);
+        assert!(heard.iter().zip(&wave).all(|(y, x)| *y == f64::from(*x)));
+    }
 
-        let mid = sample_hermite_stereo_f64(&sample, 5.25, 0, 16);
-        assert!((mid[0] - 5.25 * 0.05).abs() < 1e-6, "got {mid:?}");
-        assert!((mid[1] + 5.25 * 0.05).abs() < 1e-6, "got {mid:?}");
+    #[test]
+    fn treble_survives_a_change_of_speed_and_nothing_folds_back() {
+        let octaves_up = [
+            (44_100, 0.0, 18_000.0),
+            (48_000, 1.0, 18_000.0),
+            (48_000, 2.0, 14_000.0),
+        ];
+        for (rate, octaves, treble) in octaves_up {
+            let ratio = f64::from(rate) / 48_000.0 * 2.0_f64.powf(octaves);
+            let speed = 2.0_f64.powf(octaves);
+            let frames = (4_200.0 * ratio) as usize + 200;
+            let kept = tone(treble / speed, rate, frames);
+            let heard = listen(&kept, SamplerRegion::default(), ratio, 4_100);
+            let level = level_db(&heard[100..], treble);
+            assert!(
+                level.abs() < 0.5,
+                "{treble} Hz, {octaves} up: {level:+.2} dB"
+            );
+            if octaves > 0.0 {
+                // Heard at 34 kHz, which 48 kHz audio can only play as 14 kHz.
+                let lost = tone(34_000.0 / speed, rate, frames);
+                let heard = listen(&lost, SamplerRegion::default(), ratio, 4_100);
+                let level = level_db(&heard[100..], 14_000.0);
+                assert!(level < -70.0, "false tone, {octaves} up: {level:+.1} dB");
+            }
+        }
+    }
 
-        // Non-finite pos and empty bounds return silence cleanly.
-        assert_eq!(
-            sample_hermite_stereo_f64(&sample, f64::NAN, 0, 16),
-            [0.0, 0.0]
-        );
-        assert_eq!(sample_hermite_stereo_f64(&sample, 2.0, 5, 5), [0.0, 0.0]);
-        let empty = make_sample(vec![], None, 48_000);
-        assert_eq!(sample_hermite_stereo_f64(&empty, 0.0, 0, 1), [0.0, 0.0]);
+    /// A loop is heard as if its passes were written out one after another.
+    #[test]
+    fn a_loop_sounds_like_its_passes_written_out() {
+        for (start, len) in [(130, 201), (130, 64), (40, 33), (9, 7), (0, 3), (5, 2)] {
+            for fade in [0, 1, len / 8, len / 2] {
+                compare_with_written_out(start, start + len, fade);
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_of_one_frame_holds_it() {
+        let wave = noise(90);
+        let sample = make_sample(wave.clone(), None, 48_000);
+        for loop_mode in [SampleLoopMode::Forward, SampleLoopMode::PingPong] {
+            let region = SamplerRegion {
+                loop_mode,
+                loop_start: 50,
+                loop_end: 51,
+                ..SamplerRegion::default()
+            };
+            let heard = listen(&sample, region, 1.3, 400);
+            assert_eq!(heard.len(), 400);
+            for y in &heard[100..] {
+                assert!((y - f64::from(wave[50])).abs() < 1e-5, "{loop_mode:?}: {y}");
+            }
+        }
+    }
+
+    fn compare_with_written_out(start: usize, end: usize, fade: usize) {
+        let wave = noise(end + 90);
+        let blend = |a: f32, b: f32, share: f32| a + share * (b - a);
+        let mut forward = wave[..end].to_vec();
+        for i in 0..fade {
+            let at = end - fade + i;
+            forward[at] = blend(wave[at], wave[start + i], i as f32 / fade as f32);
+        }
+        let pass = forward[start + fade..].to_vec();
+        while forward.len() < 3_000 {
+            forward.extend(&pass);
+        }
+
+        let near = |edge: usize, at: usize| fade.saturating_sub(edge.abs_diff(at));
+        let turned = |at: usize, first: bool| {
+            let (high, low) = (near(end - 1, at), near(start, at));
+            let share = |n: usize| 0.5 * n as f32 / fade as f32;
+            if high > 0 {
+                blend(wave[at], wave[end - 1 - high], share(high))
+            } else if low > 0 && !first {
+                blend(wave[at], wave[start + low], share(low))
+            } else {
+                wave[at]
+            }
+        };
+        let mut there_and_back: Vec<f32> = (0..end).map(|at| turned(at, true)).collect();
+        while there_and_back.len() < 3_000 {
+            there_and_back.extend((start..end - 1).rev().map(|at| turned(at, false)));
+            there_and_back.extend((start + 1..end).map(|at| turned(at, false)));
+        }
+
+        for (loop_mode, written) in [
+            (SampleLoopMode::Forward, forward),
+            (SampleLoopMode::PingPong, there_and_back),
+        ] {
+            let sample = make_sample(wave.clone(), None, 48_000);
+            let written = make_sample(written, None, 48_000);
+            let region = SamplerRegion {
+                loop_mode,
+                loop_start: start,
+                loop_end: end,
+                loop_xfade_ms: fade as f32 / 48.0 + 0.001,
+                ..SamplerRegion::default()
+            };
+            for step_ratio in [0.37, 1.0, 1.31, 2.0, 5.3] {
+                let count = (1_300.0 / step_ratio) as usize;
+                let looped = listen(&sample, region, step_ratio, count);
+                let straight = listen(&written, SamplerRegion::default(), step_ratio, count);
+                assert_eq!(looped.len(), count);
+                // A blend can reach back over the first pass of a short loop, which has no fade
+                // where the loop begins.
+                let settled = if end - start < TAPS {
+                    ((start + 4 * TAPS) as f64 / step_ratio) as usize
+                } else {
+                    0
+                };
+                for i in settled..count {
+                    let (a, b) = (looped[i], straight[i]);
+                    assert!(
+                        (a - b).abs() < 1e-4,
+                        "{loop_mode:?} {start}..{end}, fade {fade}, speed {step_ratio}, frame {i}: \
+                         {a} for {b}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -322,7 +649,7 @@ mod tests {
         let mut cursor = SamplerCursor::new(region.sample_start, true);
         let mut frames = Vec::new();
         while cursor.is_playing() {
-            let y = cursor.step(&sample, region, 1.0, sr);
+            let y = cursor.step(SampleReader::shared(), &sample, region, 1.0, sr);
             if cursor.is_playing() {
                 frames.push(y[0]);
             }
@@ -335,7 +662,10 @@ mod tests {
             (0.0..0.05).contains(&last),
             "expected faded tail, got {last}"
         );
-        assert_eq!(cursor.step(&sample, region, 1.0, sr), [0.0, 0.0]);
+        assert_eq!(
+            cursor.step(SampleReader::shared(), &sample, region, 1.0, sr),
+            [0.0, 0.0]
+        );
     }
 
     /// Play a one-shot of `sample[start..end]` to its end.
@@ -347,7 +677,7 @@ mod tests {
         };
         let mut cursor = SamplerCursor::new(start, true);
         let next = || {
-            let y = cursor.step(sample, region, step_ratio, 48_000.0)[0];
+            let y = cursor.step(SampleReader::shared(), sample, region, step_ratio, 48_000.0)[0];
             cursor.is_playing().then_some(y)
         };
         std::iter::from_fn(next).collect()
@@ -409,10 +739,11 @@ mod tests {
                 loop_xfade_ms: xfade_ms,
             };
             let mut cursor = SamplerCursor::new(0, true);
-            let mut prev = cursor.step(&sample, region, 1.0, f64::from(sr))[0];
+            let mut prev =
+                cursor.step(SampleReader::shared(), &sample, region, 1.0, f64::from(sr))[0];
             let mut max_jump = 0.0_f64;
             for _ in 0..(n * 3) {
-                let y = cursor.step(&sample, region, 1.0, f64::from(sr))[0];
+                let y = cursor.step(SampleReader::shared(), &sample, region, 1.0, f64::from(sr))[0];
                 max_jump = max_jump.max((y - prev).abs());
                 prev = y;
             }
@@ -450,7 +781,7 @@ mod tests {
         let mut saw_reverse = false;
         let mut saw_forward_again = false;
         for _ in 0..400 {
-            let y = cursor.step(&sample, region, 1.0, f64::from(sr));
+            let y = cursor.step(SampleReader::shared(), &sample, region, 1.0, f64::from(sr));
             assert!(y[0].is_finite() && y[1].is_finite());
             if cursor.pingpong_dir < 0.0 {
                 saw_reverse = true;
@@ -462,12 +793,12 @@ mod tests {
             saw_reverse && saw_forward_again,
             "expected full ping-pong roundtrip"
         );
-        assert!(cursor.pingpong_entered);
+        assert!(cursor.looped);
 
         cursor.retrigger(10);
         assert_eq!(cursor.pos, 10.0);
         assert_eq!(cursor.pingpong_dir, 1.0);
-        assert!(!cursor.pingpong_entered);
+        assert!(!cursor.looped);
         assert!(cursor.is_playing());
     }
 
@@ -490,16 +821,25 @@ mod tests {
             loop_xfade_ms: 4.0, // 40 frames
         };
         let mut c1 = SamplerCursor::new(0, true);
-        let y0 = c1.step(&sample, region_at_lo, 1.0, f64::from(sr))[0];
-        let y1 = c1.step(&sample, region_at_lo, 1.0, f64::from(sr))[0];
+        let y0 = c1.step(
+            SampleReader::shared(),
+            &sample,
+            region_at_lo,
+            1.0,
+            f64::from(sr),
+        )[0];
+        let y1 = c1.step(
+            SampleReader::shared(),
+            &sample,
+            region_at_lo,
+            1.0,
+            f64::from(sr),
+        )[0];
         assert!(
             (y0 - f64::from(data[0])).abs() < 1e-6 && (y1 - f64::from(data[1])).abs() < 1e-6,
             "initial forward pass must not prematurely apply lo crossfade: y0={y0}, y1={y1}"
         );
-        assert!(
-            !c1.pingpong_entered,
-            "pingpong_entered stays false until first bounce at hi"
-        );
+        assert!(!c1.looped, "looped stays false until first bounce at hi");
 
         // Case 2: sample_start < loop_start entering lo on the initial forward pass
         let region_pre_lo = SamplerRegion {
@@ -513,7 +853,13 @@ mod tests {
         let mut c2 = SamplerCursor::new(0, true);
         let mut prev = f64::from(data[0]);
         for (i, &expected) in data.iter().enumerate().take(40) {
-            let y = c2.step(&sample, region_pre_lo, 1.0, f64::from(sr))[0];
+            let y = c2.step(
+                SampleReader::shared(),
+                &sample,
+                region_pre_lo,
+                1.0,
+                f64::from(sr),
+            )[0];
             assert!(
                 (y - f64::from(expected)).abs() < 1e-5,
                 "frame {i}: initial pass across lo must stay unblended (got {y}, expected {expected})"
@@ -521,13 +867,19 @@ mod tests {
             assert!((y - prev).abs() < 0.02, "frame {i}: click detected");
             prev = y;
         }
-        assert!(!c2.pingpong_entered);
+        assert!(!c2.looped);
 
-        // Advance past first turnaround at hi; pingpong_entered becomes true and lo xfade engages.
+        // Advance past first turnaround at hi; looped becomes true and lo xfade engages.
         for _ in 0..200 {
-            let y = c2.step(&sample, region_pre_lo, 1.0, f64::from(sr))[0];
+            let y = c2.step(
+                SampleReader::shared(),
+                &sample,
+                region_pre_lo,
+                1.0,
+                f64::from(sr),
+            )[0];
             assert!(y.is_finite());
         }
-        assert!(c2.pingpong_entered);
+        assert!(c2.looped);
     }
 }

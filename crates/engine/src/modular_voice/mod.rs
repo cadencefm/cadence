@@ -10,7 +10,7 @@ use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
     glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate,
     smooth_step_f32, smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator,
-    CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    SampleReader, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
@@ -194,6 +194,8 @@ pub struct ModularVoice {
     active: bool,
     released: bool,
     sample_rate: f64,
+    /// Taken when the voice is made, because building it allocates.
+    reader: &'static SampleReader,
     bpm: f64,
     age: u64,
     gate_frames: Option<u32>,
@@ -269,6 +271,7 @@ impl ModularVoice {
             active: false,
             released: true,
             sample_rate: sr,
+            reader: SampleReader::shared(),
             bpm: DEFAULT_TEMPO_BPM,
             age: 0,
             gate_frames: None,
@@ -1127,6 +1130,7 @@ impl ModularVoice {
             fallback_env: self.fallback_env,
             bank,
             preview,
+            reader: self.reader,
             resonator_banks: &mut self.resonator_banks,
         };
 

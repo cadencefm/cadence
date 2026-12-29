@@ -21,6 +21,7 @@ mod rack_filter;
 pub(crate) mod resample;
 pub(crate) mod resonator;
 pub(crate) mod reverb;
+mod sample_reader;
 pub(crate) mod sampler_voice;
 pub(crate) mod saturate;
 pub(crate) mod slice;
@@ -99,7 +100,8 @@ pub use resonator::{
     RESONATOR_MODES, RESONATOR_REF_SAMPLE_RATE,
 };
 pub use reverb::{reverb_hf_rt60_envelope, reverb_rt60_envelope, Reverb};
-pub use sampler_voice::{sample_hermite_stereo_f64, SamplerCursor, SamplerRegion};
+pub use sample_reader::SampleReader;
+pub use sampler_voice::{SamplerCursor, SamplerRegion};
 pub use saturate::{
     asymmetric_drive_shape, asymmetric_drive_shape_f64, drive_shape_mode, drive_shape_mode_asym,
     drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample, soft_clip_drive,

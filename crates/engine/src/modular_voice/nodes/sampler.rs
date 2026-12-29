@@ -184,7 +184,9 @@ impl VoiceModule for SamplerNode {
                 (f64::from(sample.sample_rate) / sr) * semitones_to_ratio_f64(semis);
         }
         let step_ratio = self.last_step_ratio;
-        let raw = self.cursor.step(sample, smp.region(), step_ratio, sr);
+        let raw = self
+            .cursor
+            .step(ctx.reader, sample, smp.region(), step_ratio, sr);
         let mut gain = f64::from(smp.level);
         if self.releasing {
             gain *= self.release_gain;
