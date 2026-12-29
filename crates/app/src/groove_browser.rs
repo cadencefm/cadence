@@ -636,19 +636,12 @@ impl App {
         )
     }
 
-    fn filter_groove_bank_save_path(&self) -> PathBuf {
-        self.doc()
-            .asset_base()
-            .join("presets")
-            .join("filter_grooves.json")
-    }
-
     /// Read existing grooves from `<asset_base>/presets/filter_grooves.json` when present,
     /// otherwise clone the currently loaded catalog so factory grooves are always preserved!
     fn load_grooves_for_save_base(&self) -> Result<Vec<FilterEnvPreset>> {
-        let bank_path = self.filter_groove_bank_save_path();
-        if self.io().is_file(&bank_path) {
-            let cat = self.io().load_filter_grooves_file(&bank_path)?;
+        let bank = self.groove_bank();
+        if self.io().is_file(bank.path()) {
+            let cat = self.io().load_filter_grooves_file(bank.path())?;
             Ok(cat.grooves().to_vec())
         } else {
             Ok(self.filter_grooves().grooves().to_vec())
@@ -698,8 +691,8 @@ impl App {
     ) -> Result<Outcome> {
         let (target_id, preset, grooves, replacing) =
             self.plan_save_filter_groove(compiled, raw_name)?;
-        let bank_path = self.filter_groove_bank_save_path();
-        self.io().save_filter_grooves_file(&bank_path, &grooves)?;
+        let bank = self.groove_bank();
+        self.io().save_filter_grooves_file(&bank, &grooves)?;
 
         self.refresh_catalogs(state::CatalogRefresh::Grooves);
         let bank_count = self.filter_grooves().len();

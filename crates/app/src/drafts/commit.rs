@@ -667,13 +667,8 @@ impl App {
                     .asset_base()
                     .join("presets")
                     .join(format!("{slug}.preset.json"));
-                let save = saving::Save::Preset {
-                    rack: *rack,
-                    name: name.clone(),
-                    category: Some(category.clone()),
-                    path,
-                    then: saving::AfterSave::CloseForm,
-                };
+                let then = saving::AfterSave::CloseForm;
+                let save = self.rack_preset(*rack, Some(name), Some(category), path, then)?;
                 return self.save(save, saving::Consent::Ask);
             }
             WorkflowPlan::Bounce {

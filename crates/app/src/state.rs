@@ -665,6 +665,8 @@ pub struct TakeSession {
     uncleared: Option<String>,
     pub(crate) growing_keeps: overrides::GrowingKeeps,
     pub(crate) generation: u64,
+    /// Which performance is in hand. Sealing it changes `generation` but not this.
+    performance: u64,
     pub(crate) summary_cache: RefCell<Option<TakeSummaryCache>>,
 }
 
@@ -686,6 +688,7 @@ impl TakeSession {
             uncleared: None,
             growing_keeps: Default::default(),
             generation: 0,
+            performance: 0,
             summary_cache: RefCell::new(None),
         }
     }
@@ -789,6 +792,20 @@ impl TakeSession {
         }
     }
 
+    pub(crate) fn performance(&self) -> u64 {
+        self.performance
+    }
+
+    fn take_up_another(&mut self) {
+        self.performance = self.performance.wrapping_add(1);
+        self.bump_generation();
+    }
+
+    pub(crate) fn require_material(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.has_material(), "No take has been recorded yet");
+        Ok(())
+    }
+
     pub(crate) fn has_material(&self) -> bool {
         self.active.is_some() || self.last.is_some()
     }
@@ -803,7 +820,7 @@ impl TakeSession {
     pub(crate) fn save(
         &mut self,
         io: &dyn crate::HostIo,
-        to: &cadence_core::store::Destination,
+        to: &crate::Approved,
         next_step: u64,
     ) -> anyhow::Result<cadence_core::take::Take> {
         use anyhow::Context;
@@ -828,7 +845,7 @@ impl TakeSession {
     pub(crate) fn start_recording(&mut self, journal: cadence_core::take::TakeJournal) {
         self.active = Some(journal);
         self.active_retention = TakeRetention::Unkept;
-        self.bump_generation();
+        self.take_up_another();
     }
 
     /// The musician hears about a file that would not go once.
@@ -853,7 +870,10 @@ impl TakeSession {
         self.uncleared = None;
         let path = journal.path.clone();
         match journal.seal(end_step) {
-            Ok(None) => Ok(()),
+            Ok(None) => {
+                self.take_up_another();
+                Ok(())
+            }
             Ok(Some(take)) => {
                 self.last = Some(take);
                 self.last_sealed_path = path;
@@ -871,6 +891,7 @@ impl TakeSession {
                 Err(source.context("Take retained in memory · use Save Take to retry"))
             }
             Err(TakeSealError::Discard(error)) => {
+                self.take_up_another();
                 self.uncleared = Some(format!("Could not clear an empty recording: {error:#}"));
                 Ok(())
             }
@@ -883,7 +904,7 @@ impl TakeSession {
         self.last_retention = TakeRetention::Saved;
         self.cursor_bar = 0;
         self.clear_marks();
-        self.bump_generation();
+        self.take_up_another();
     }
 
     pub(crate) fn discard(&mut self, io: &dyn crate::HostIo, playing: bool) -> bool {
@@ -915,7 +936,7 @@ impl TakeSession {
         if had_active && playing {
             self.armed = false;
         }
-        self.bump_generation();
+        self.take_up_another();
         had_active || had_last
     }
 }

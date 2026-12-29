@@ -365,11 +365,22 @@ impl Destination {
     /// Write `payload` here in one step, refused over `max_bytes`. A linked file stays linked, and
     /// what it links to is written.
     pub fn write(&self, max_bytes: u64, payload: &[u8]) -> Result<()> {
-        let staged = StagedFile::holding(&self.path, max_bytes, payload)?;
-        if self.replace {
-            staged.publish()
-        } else {
-            staged.publish_unused()
+        self.publish(StagedFile::holding(&self.path, max_bytes, payload)?)
+    }
+
+    /// Write here in one step what `fill` puts in the file, such as audio while it renders. If it
+    /// fails, nothing is left behind.
+    pub fn write_with<T>(&self, fill: impl FnOnce(&mut File) -> Result<T>) -> Result<T> {
+        let (staged, value) = StagedFile::filled(&follow_link(&self.path)?, fill)?;
+        self.publish(staged)?;
+        Ok(value)
+    }
+
+    /// Put a finished file in place under the terms of this save.
+    pub fn publish(&self, staged: StagedFile) -> Result<()> {
+        match self.replace {
+            true => staged.publish(),
+            false => staged.publish_unused(),
         }
     }
 }
@@ -392,24 +403,23 @@ impl StagedFile {
             path.display(),
             payload.len()
         );
-        Self::filled(&follow_link(path)?, |file| {
+        let (staged, ()) = Self::filled(&follow_link(path)?, |file| {
             let mut buffered = BufWriter::new(file);
             buffered.write_all(payload)?;
             Ok(buffered.flush()?)
-        })
+        })?;
+        Ok(staged)
     }
 
     /// A copy of the file `from`. A link at `path` gives way to a file of its own, and what it
     /// links to is left alone.
     pub fn copy_of(from: &Path, path: &Path) -> Result<Self> {
         let mut source = File::open(from).with_context(|| format!("Reading {}", from.display()))?;
-        Self::filled(path, |file| {
-            io::copy(&mut source, file)?;
-            Ok(())
-        })
+        let (staged, _) = Self::filled(path, |file| Ok(io::copy(&mut source, file)?))?;
+        Ok(staged)
     }
 
-    fn filled(path: &Path, fill: impl FnOnce(&mut File) -> Result<()>) -> Result<Self> {
+    fn filled<T>(path: &Path, fill: impl FnOnce(&mut File) -> Result<T>) -> Result<(Self, T)> {
         ensure!(path.file_name().is_some(), "Destination needs a filename");
         let parent = Self::parent(path);
         if !parent.exists() {
@@ -430,11 +440,14 @@ impl StagedFile {
             temp,
             path: path.to_path_buf(),
         };
-        let written = fill(&mut file).and_then(|()| Ok(file.sync_all()?));
+        let written = fill(&mut file).and_then(|value| {
+            file.sync_all()?;
+            Ok(value)
+        });
         // Windows removes only a closed file.
         drop(file);
-        written.with_context(|| format!("Writing {}", path.display()))?;
-        Ok(staged)
+        let value = written.with_context(|| format!("Writing {}", path.display()))?;
+        Ok((staged, value))
     }
 
     fn parent(path: &Path) -> &Path {
@@ -755,7 +768,8 @@ impl SessionDir {
 pub fn numbered(file: &Path, number: usize) -> PathBuf {
     const KINDS: [&str; 4] = [".preset.json", ".midi.json", ".take.jsonl", ".cadence.json"];
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let kind = KINDS.into_iter().find(|kind| name.ends_with(kind));
+    let lower = name.to_ascii_lowercase();
+    let kind = KINDS.into_iter().find(|kind| lower.ends_with(kind));
     let kind = kind.map_or_else(
         || Path::new(&*name).extension().map_or(0, |ext| ext.len() + 1),
         str::len,
@@ -900,6 +914,7 @@ mod tests {
             ("songs/mix.wav", "songs/mix-2.wav"),
             ("bass.preset.json", "bass-2.preset.json"),
             ("jam.take.jsonl", "jam-2.take.jsonl"),
+            ("BASS.PRESET.JSON", "BASS-2.PRESET.JSON"),
             ("live.v2.json", "live.v2-2.json"),
             ("README", "README-2"),
         ] {

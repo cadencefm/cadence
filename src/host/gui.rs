@@ -822,7 +822,6 @@ pub fn run_gui(
         recovery,
         recorder: HostRecorder::default(),
     };
-    #[cfg(feature = "midi")]
     let mut bridge = EngineBridge {
         engine,
         hooks,

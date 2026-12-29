@@ -1128,7 +1128,7 @@ impl App {
         };
         if self.session().takes().needs_confirmation() {
             self.open_confirm_overlay(super::ConfirmAction::DiscardTake {
-                generation: self.session().takes().generation,
+                performance: self.session().takes().performance(),
             });
             self.set_status(format!(
                 "Discard unsaved take ({events} event{})?",
@@ -1197,7 +1197,7 @@ impl App {
         if self.session().takes().needs_confirmation() {
             self.open_confirm_overlay(super::ConfirmAction::LoadTake {
                 path,
-                generation: self.session().takes().generation,
+                performance: self.session().takes().performance(),
             });
             self.set_status("Save or discard the current take before loading another");
             return Ok(Outcome::default());

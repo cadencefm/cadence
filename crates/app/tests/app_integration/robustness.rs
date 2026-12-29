@@ -171,9 +171,11 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     p2.title = cadence_core::domain::SongName::parse("Second Song").unwrap();
 
     let app1 = hermetic_app(p1.clone(), first.clone());
-    app1.save_project(&Destination::unused(&first)).unwrap();
+    app1.save_project(&cadence_app::Approved::unused(&first))
+        .unwrap();
     let app2 = hermetic_app(p2.clone(), second.clone());
-    app2.save_project(&Destination::unused(&second)).unwrap();
+    app2.save_project(&cadence_app::Approved::unused(&second))
+        .unwrap();
 
     // Open while performing silences the old song and seals the active take
     let mut app = hermetic_app(p1, first.clone());

@@ -54,7 +54,7 @@ For an exact-length part, a particular existing rack or a custom start and phase
 
 Undo and redo stay within the open project. Starting, opening or importing a project gives it a fresh history. **Save As** keeps your edits available to undo and makes the new file the destination for subsequent saves. Undoing back to the saved music clears the unsaved marker if the mute and solo settings also match.
 
-If another file already has the name you chose, Cadence asks before touching it. Press `Enter` to keep both, and yours is saved under the next free name, such as `night-drive-2.json`. Press `Y` to replace the other file, which can’t be undone, or `Esc` to go back and change the name. Bundles, sounds, takes, controller profiles and audio exports ask the same way.
+If another file already has the name you chose, Cadence asks before touching it. Press `Enter` to keep both, and yours is saved under the next free name, such as `night-drive-2.json`. Press `Y` to replace the other file, which can’t be undone, or `Esc` to go back and change the name. Bundles, sounds, takes, controller profiles and audio exports ask the same way. A second sound also gets a name of its own, such as *Warm Bass 2*, so you can tell the two apart in the browser.
 
 When Cadence asks about unsaved changes, press `Enter` or `S` to save and continue. The song that opens at launch, a blank project and an imported song open **Save As** until you save a native project. If you’re loading a take, the save applies to the current take. Press `Esc` to cancel or `Y` to discard and continue.
 

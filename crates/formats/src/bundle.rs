@@ -31,37 +31,61 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
-/// A name in `folder` for a copy of `source` that no other sample has. A file that already holds
-/// the same sound can keep its name.
-fn unique_dest_name(
-    source: &Path,
-    folder: &Path,
-    used_lower: &mut HashSet<String>,
-) -> Result<String> {
-    let mut claim = |name: &str| -> Result<bool> {
-        let there = folder.join(name);
-        let free = !there.exists() || same_contents(source, &there)?;
-        Ok(free && used_lower.insert(name.to_ascii_lowercase()))
-    };
-    let raw_name = source
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("sample");
-    let clean = sanitize_filename(raw_name);
-    if claim(&clean)? {
-        return Ok(clean);
-    }
-    for n in 2..10_000 {
-        let candidate = store::numbered(Path::new(&clean), n);
-        let candidate = candidate.to_string_lossy().into_owned();
-        if claim(&candidate)? {
-            return Ok(candidate);
+/// The names of a bundle's samples. Two that differ only in letter case count as one, since many
+/// disks can't hold both.
+struct SampleNames<'a> {
+    folder: &'a Path,
+    /// Spelled as they are in the folder, by their lowercase form.
+    there: HashMap<String, String>,
+    used: HashSet<String>,
+}
+
+impl<'a> SampleNames<'a> {
+    fn of(folder: &'a Path) -> Result<Self> {
+        let mut there = HashMap::new();
+        if folder.exists() {
+            let reading = || format!("Reading {}", folder.display());
+            for entry in std::fs::read_dir(folder).with_context(reading)? {
+                let name = entry.with_context(reading)?.file_name();
+                let name = name.to_string_lossy().into_owned();
+                there.insert(name.to_ascii_lowercase(), name);
+            }
         }
+        Ok(Self {
+            folder,
+            there,
+            used: HashSet::new(),
+        })
     }
-    bail!(
-        "Could not allocate a unique bundle sample filename for {}",
-        source.display()
-    )
+
+    fn reserve(&mut self, name: &str) -> bool {
+        self.used.insert(name.to_ascii_lowercase())
+    }
+
+    /// A name for a copy of `source` that no other sample has. A file that already holds the same
+    /// sound keeps its name, and one that can't be read counts as another sound.
+    fn claim(&mut self, source: &Path) -> Result<String> {
+        let name = source.file_name().and_then(|name| name.to_str());
+        let clean = sanitize_filename(name.unwrap_or("sample"));
+        let numbered = |n| store::numbered(Path::new(&clean), n);
+        let names = std::iter::once(PathBuf::from(&clean)).chain((2..10_000).map(numbered));
+        for name in names.map(|name| name.to_string_lossy().into_owned()) {
+            let name = match self.there.get(&name.to_ascii_lowercase()) {
+                None => name,
+                Some(found) if same_contents(source, &self.folder.join(found)).unwrap_or(false) => {
+                    found.clone()
+                }
+                Some(_) => continue,
+            };
+            if self.reserve(&name) {
+                return Ok(name);
+            }
+        }
+        bail!(
+            "Could not allocate a unique bundle sample filename for {}",
+            source.display()
+        )
+    }
 }
 
 fn same_contents(a: &Path, b: &Path) -> Result<bool> {
@@ -162,7 +186,7 @@ pub fn save_portable_bundle(
 
     let mut bundled = project.clone();
     let mut copied_by_canonical: HashMap<PathBuf, String> = HashMap::new();
-    let mut used_names_lower: HashSet<String> = HashSet::new();
+    let mut names = SampleNames::of(&samples_dir)?;
     let mut missing_samples: Vec<String> = Vec::new();
     let mut samples_copied = 0usize;
 
@@ -184,7 +208,7 @@ pub fn save_portable_bundle(
             if let (Some(canonical), Some(existing_dir)) = (&resolved, &existing_samples_dir) {
                 if canonical.parent() == Some(existing_dir.as_path()) {
                     if let Some(fname) = canonical.file_name().and_then(|s| s.to_str()) {
-                        used_names_lower.insert(fname.to_ascii_lowercase());
+                        names.reserve(fname);
                         if sanitize_filename(fname) == fname {
                             verify_bundle_sample_file(canonical)?;
                             let rel = format!("./samples/{fname}");
@@ -224,10 +248,11 @@ pub fn save_portable_bundle(
             std::fs::create_dir_all(&samples_dir).with_context(|| {
                 format!("Creating bundle samples dir {}", samples_dir.display())
             })?;
-            let dest_name = unique_dest_name(&canonical, &samples_dir, &mut used_names_lower)?;
+            let dest_name = names.claim(&canonical)?;
             let dest_path = samples_dir.join(&dest_name);
             // A link would tie the bundle to a file kept elsewhere, so a copy takes its place.
-            if dest_path.is_symlink() || !dest_path.exists() {
+            let linked = dest_path.is_symlink();
+            if linked || !dest_path.exists() {
                 let copy = StagedFile::copy_of(&canonical, &dest_path).with_context(|| {
                     format!(
                         "Copying sample {} to {}",
@@ -235,7 +260,11 @@ pub fn save_portable_bundle(
                         dest_path.display()
                     )
                 })?;
-                ready.push(copy);
+                let terms = match linked {
+                    true => Destination::replacing(dest_path),
+                    false => Destination::unused(dest_path),
+                };
+                ready.push((terms, copy));
             }
             let rel = format!("./samples/{dest_name}");
             copied_by_canonical.insert(canonical, rel.clone());
@@ -248,14 +277,10 @@ pub fn save_portable_bundle(
     let mut document = Vec::new();
     write_document_json(&mut document, &bundled, flags)?;
     let song = StagedFile::holding(&project_path, MAX_PROJECT_BYTES, &document)?;
-    for file in ready {
-        file.publish()?;
+    for (terms, sample) in ready {
+        terms.publish(sample)?;
     }
-    if folder.replaces() {
-        song.publish()?;
-    } else {
-        song.publish_unused()?;
-    }
+    folder.publish(song)?;
 
     Ok(BundleReport {
         project_path,

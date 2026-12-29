@@ -45,7 +45,7 @@ impl App {
             self.doc(),
             self.committed_project(),
             paths,
-            folder.to(),
+            folder,
         )?;
         let missing_note = if report.missing_samples.is_empty() {
             String::new()
@@ -67,7 +67,7 @@ impl App {
         let rack = self
             .active_voice_rack_id()
             .context("Select a Voice Rack to save as a preset")?;
-        self.rack_preset(rack, path)
+        self.rack_preset(rack, None, None, path, AfterSave::Stay)
     }
 
     /// The song or take to export, checked before anything is asked or written.
@@ -144,7 +144,7 @@ impl App {
         }
         let mappings = self.effective_midi_mappings();
         prof.set_mappings(mappings.into_iter().map(|(mapping, _)| mapping));
-        self.io().save_midi_profile(to.to(), &prof)?;
+        self.io().save_midi_profile(to, &prof)?;
         self.use_saved_midi_profile(path, prof);
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())

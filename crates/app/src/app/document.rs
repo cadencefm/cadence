@@ -26,7 +26,7 @@ pub(crate) fn atomic_save_with_io(
     io: &dyn HostIo,
     project: &Project,
     flags: &LiveFlags,
-    to: &Destination,
+    to: &saving::Approved,
 ) -> Result<()> {
     project.validate()?;
     io.save_document(to, project, flags)

@@ -192,7 +192,8 @@ impl App {
                 self.save(Save::Bundle(to.path().into()), Consent::from_script(&to))
             }
             Action::SavePreset { rack, to } => {
-                let preset = self.rack_preset(rack, to.path().into())?;
+                let then = saving::AfterSave::Stay;
+                let preset = self.rack_preset(rack, None, None, to.path().into(), then)?;
                 self.save(preset, Consent::from_script(&to))
             }
             Action::Inspect { node } => Ok(Outcome {

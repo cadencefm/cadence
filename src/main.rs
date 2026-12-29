@@ -875,6 +875,10 @@ fn run() -> Result<()> {
         !app.project_replacement_pending(),
         "Project replacement awaits confirmation. Save, discard or cancel before ending the script."
     );
+    ensure!(
+        !app.in_confirm_mode(),
+        "The script ended with a question unanswered. Answer it or cancel before the end."
+    );
     if let Some(summary) = key_summary {
         println!("{summary}");
     }
@@ -915,7 +919,7 @@ fn run() -> Result<()> {
         app.ensure_samples_ready()?;
     }
     if let Some(path) = &args.output {
-        app.save_project(&Destination::replacing(path))?;
+        app.save_output(path)?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
         let take = cadence_formats::take::load_take(take_path)?;

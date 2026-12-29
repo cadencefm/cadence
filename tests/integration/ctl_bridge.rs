@@ -400,7 +400,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         audition: Some(cadence_app::AuditionCommand::Stop),
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
-            destination: Destination::unused("out.wav"),
+            destination: cadence_app::Approved::unused("out.wav"),
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterWav,
@@ -453,7 +453,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     crate::common::app_with_os_io(proj, proj_path.clone(), lib)
-        .save_project(&Destination::unused(&proj_path))
+        .save_project(&cadence_app::Approved::unused(&proj_path))
         .unwrap();
 
     let mut script = fs::File::create(&script_path).unwrap();
@@ -540,7 +540,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         crate::common::app_with_os_io(build_loud_synth_project().0, proj_path, stem_lib);
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
-            destination: Destination::unused(&stems_dir),
+            destination: cadence_app::Approved::unused(&stems_dir),
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterAndStems,
@@ -573,7 +573,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .unwrap();
     let without_bass = dir.path().join("lead_stem");
     let request = ExportRequest {
-        destination: Destination::unused(&without_bass),
+        destination: cadence_app::Approved::unused(&without_bass),
         source: ExportSource::Arrangement {
             mode: ExportMode::MasterAndStems,
             start_step: 0,
@@ -822,7 +822,8 @@ fn listen_scripts_socket_and_mcp_deliver_the_same_passage() {
     let library = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project));
     let mut app =
         crate::common::app_with_os_io(shared_voice_project(1.0), project.clone(), library);
-    app.save_project(&Destination::unused(&project)).unwrap();
+    app.save_project(&cadence_app::Approved::unused(&project))
+        .unwrap();
     let mut args = json!({"mode":"bars","start_bar":1,"end_bar":3,"sample_rate":8000,
         "solo":["lane:2"],"out_path":wav});
     fs::write(&script, format!("{}\n", json!({"listen":args}))).unwrap();

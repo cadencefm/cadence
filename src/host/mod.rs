@@ -653,7 +653,6 @@ mod tests {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
-    use cadence_core::store::Destination;
 
     #[test]
     fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {
@@ -730,7 +729,7 @@ mod tests {
         let summary = execute_export_request(
             &mut app,
             &ExportRequest {
-                destination: Destination::unused(&export_wav),
+                destination: cadence_app::Approved::unused(&export_wav),
                 source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
             },
@@ -1142,7 +1141,7 @@ mod tests {
         let summary = execute_export_request(
             &mut app,
             &ExportRequest {
-                destination: Destination::unused(&export_wav),
+                destination: cadence_app::Approved::unused(&export_wav),
                 source: ExportSource::ActiveTake,
                 sample_rate: 8_000,
             },

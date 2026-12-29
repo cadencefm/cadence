@@ -559,9 +559,20 @@ fn a_bundle_keeps_every_other_sound_already_in_its_folder() {
     assert_eq!(fs::read(ours).unwrap(), b"RIFF0000WAVE");
     assert_eq!(fs::read_dir(folder.join("samples")).unwrap().count(), 2);
 
-    let song = fs::read(folder.join("project.json")).unwrap();
+    // A disk that tells `Kick` from `kick` may hold only one of them after a copy.
+    let louder = folder.join("samples/KICK-2.wav");
+    fs::rename(folder.join("samples/kick-2.wav"), &louder).unwrap();
+    let report = bundle(&Destination::replacing(&folder)).unwrap();
+    let (song, _) = load_document(&report.project_path).unwrap();
+    let kit = song.voice_rack(9999).unwrap().voice_patch().unwrap();
+    let (.., pad) = kit.sampler_modules().next().unwrap();
+    assert_eq!(pad.path.as_deref(), Some("./samples/KICK-2.wav"));
+    assert_eq!(fs::read_dir(folder.join("samples")).unwrap().count(), 2);
+
+    fs::write(folder.join("project.json"), b"somebody else's song").unwrap();
     bundle(&Destination::unused(&folder)).unwrap_err();
-    assert_eq!(fs::read(folder.join("project.json")).unwrap(), song);
+    let song = fs::read(folder.join("project.json")).unwrap();
+    assert_eq!(song, b"somebody else's song");
 }
 
 #[test]

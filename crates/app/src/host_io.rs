@@ -4,8 +4,10 @@
 //! config, take, bundle, and sample-file I/O inside `cadence-app` routes
 //! through [`HostIo`] via typed domain snapshots, keeping the controller free
 //! of direct OS filesystem calls and on-disk serialization codecs, and 100%
-//! testable in memory via [`MemoryHostIo`].
+//! testable in memory via [`MemoryHostIo`]. Every write takes an [`Approved`] destination, so
+//! replacing a file is decided in one place.
 
+use crate::saving::Approved;
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
@@ -95,7 +97,7 @@ pub trait HostIo: Send + Sync {
     fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntryInfo>>;
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>>;
-    fn write_atomic(&self, to: &Destination, max_bytes: u64, payload: &[u8]) -> Result<()>;
+    fn write_atomic(&self, to: &Approved, max_bytes: u64, payload: &[u8]) -> Result<()>;
     fn create_dir_all(&self, path: &Path) -> Result<()>;
     fn remove_file(&self, path: &Path) -> Result<()>;
 
@@ -103,10 +105,10 @@ pub trait HostIo: Send + Sync {
     fn save_user_config(&self, config: &UserConfig) -> Result<PathBuf>;
 
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)>;
-    fn save_document(&self, to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()>;
+    fn save_document(&self, to: &Approved, project: &Project, flags: &LiveFlags) -> Result<()>;
 
     fn load_preset(&self, path: &Path) -> Result<RackPreset>;
-    fn save_preset(&self, to: &Destination, preset: &RackPreset) -> Result<()>;
+    fn save_preset(&self, to: &Approved, preset: &RackPreset) -> Result<()>;
     fn discover_presets(
         &self,
         extra_dirs: &[PathBuf],
@@ -125,13 +127,13 @@ pub trait HostIo: Send + Sync {
     fn load_filter_grooves_file(&self, path: &Path) -> Result<FilterGrooveCatalog>;
     fn save_filter_grooves_file(
         &self,
-        path: &Path,
+        bank: &Approved,
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog>;
 
     fn discover_midi_profiles(&self) -> MidiProfileCatalog;
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile>;
-    fn save_midi_profile(&self, to: &Destination, profile: &MidiProfile) -> Result<()>;
+    fn save_midi_profile(&self, to: &Approved, profile: &MidiProfile) -> Result<()>;
 
     fn save_portable_bundle(
         &self,
@@ -140,13 +142,13 @@ pub trait HostIo: Send + Sync {
         asset_base: &Path,
         library: &SampleLibrary,
         resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        folder: &Destination,
+        folder: &Approved,
     ) -> Result<BundleReport>;
 
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf>;
     fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>>;
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
-    fn save_take(&self, to: &Destination, take: &Take) -> Result<()>;
+    fn save_take(&self, to: &Approved, take: &Take) -> Result<()>;
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
 
     fn load_sample_file(&self, path: &Path, label: Option<String>) -> Result<Arc<SampleData>>;
@@ -222,7 +224,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
         (**self).read_bounded(path, max_bytes)
     }
-    fn write_atomic(&self, to: &Destination, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    fn write_atomic(&self, to: &Approved, max_bytes: u64, payload: &[u8]) -> Result<()> {
         (**self).write_atomic(to, max_bytes, payload)
     }
     fn create_dir_all(&self, path: &Path) -> Result<()> {
@@ -240,13 +242,13 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_document(&self, path: &Path) -> Result<(Project, LiveFlags)> {
         (**self).load_document(path)
     }
-    fn save_document(&self, to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()> {
+    fn save_document(&self, to: &Approved, project: &Project, flags: &LiveFlags) -> Result<()> {
         (**self).save_document(to, project, flags)
     }
     fn load_preset(&self, path: &Path) -> Result<RackPreset> {
         (**self).load_preset(path)
     }
-    fn save_preset(&self, to: &Destination, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, to: &Approved, preset: &RackPreset) -> Result<()> {
         (**self).save_preset(to, preset)
     }
     fn discover_presets(
@@ -273,10 +275,10 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     }
     fn save_filter_grooves_file(
         &self,
-        path: &Path,
+        bank: &Approved,
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
-        (**self).save_filter_grooves_file(path, grooves)
+        (**self).save_filter_grooves_file(bank, grooves)
     }
     fn discover_midi_profiles(&self) -> MidiProfileCatalog {
         (**self).discover_midi_profiles()
@@ -284,7 +286,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_midi_profile(&self, path: &Path) -> Result<MidiProfile> {
         (**self).load_midi_profile(path)
     }
-    fn save_midi_profile(&self, to: &Destination, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(&self, to: &Approved, profile: &MidiProfile) -> Result<()> {
         (**self).save_midi_profile(to, profile)
     }
     fn save_portable_bundle(
@@ -294,7 +296,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
         asset_base: &Path,
         library: &SampleLibrary,
         resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        folder: &Destination,
+        folder: &Approved,
     ) -> Result<BundleReport> {
         (**self).save_portable_bundle(project, flags, asset_base, library, resolved, folder)
     }
@@ -307,7 +309,7 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
         (**self).load_take(path, recover)
     }
-    fn save_take(&self, to: &Destination, take: &Take) -> Result<()> {
+    fn save_take(&self, to: &Approved, take: &Take) -> Result<()> {
         (**self).save_take(to, take)
     }
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize> {
@@ -684,7 +686,7 @@ impl HostIo for MemoryHostIo {
         Ok(bytes.clone())
     }
 
-    fn write_atomic(&self, to: &Destination, max_bytes: u64, payload: &[u8]) -> Result<()> {
+    fn write_atomic(&self, to: &Approved, max_bytes: u64, payload: &[u8]) -> Result<()> {
         ensure!(
             payload.len() as u64 <= max_bytes,
             "Refusing to write {} ({} bytes exceeds {max_bytes} byte limit)",
@@ -738,7 +740,7 @@ impl HostIo for MemoryHostIo {
         Ok((project, flags))
     }
 
-    fn save_document(&self, to: &Destination, project: &Project, flags: &LiveFlags) -> Result<()> {
+    fn save_document(&self, to: &Approved, project: &Project, flags: &LiveFlags) -> Result<()> {
         project.validate()?;
         let mut pruned = flags.clone();
         project.prune_flags(&mut pruned);
@@ -760,7 +762,7 @@ impl HostIo for MemoryHostIo {
         Ok(preset)
     }
 
-    fn save_preset(&self, to: &Destination, preset: &RackPreset) -> Result<()> {
+    fn save_preset(&self, to: &Approved, preset: &RackPreset) -> Result<()> {
         preset.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = fs.place(to)?;
@@ -891,13 +893,12 @@ impl HostIo for MemoryHostIo {
 
     fn save_filter_grooves_file(
         &self,
-        path: &Path,
+        bank: &Approved,
         grooves: &[FilterEnvPreset],
     ) -> Result<FilterGrooveCatalog> {
         let catalog = FilterGrooveCatalog::from_grooves(grooves.to_vec())?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
-        let norm = normalize_path(&fs.cwd, path);
-        fs.make_room(&norm);
+        let norm = fs.place(bank)?;
         let stored = catalog.with_source_path(norm.clone());
         fs.filter_grooves_by_path.insert(norm, stored.clone());
         Ok(stored)
@@ -930,7 +931,7 @@ impl HostIo for MemoryHostIo {
         Ok(profile)
     }
 
-    fn save_midi_profile(&self, to: &Destination, profile: &MidiProfile) -> Result<()> {
+    fn save_midi_profile(&self, to: &Approved, profile: &MidiProfile) -> Result<()> {
         profile.validate()?;
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = fs.place(to)?;
@@ -945,14 +946,14 @@ impl HostIo for MemoryHostIo {
         _asset_base: &Path,
         _library: &SampleLibrary,
         _resolved: &HashMap<ModuleSampleKey, PathBuf>,
-        folder: &Destination,
+        folder: &Approved,
     ) -> Result<BundleReport> {
         project.validate()?;
         let BundleFolder {
             project: project_path,
             samples: samples_dir,
         } = BundleFolder::at(&self.canonicalize(folder.path())?);
-        self.save_document(&folder.with_path(&project_path), project, flags)?;
+        self.save_document(&folder.bundled_song(), project, flags)?;
         self.create_dir_all(&samples_dir)?;
         Ok(BundleReport {
             project_path,
@@ -994,7 +995,7 @@ impl HostIo for MemoryHostIo {
             .with_context(|| format!("Opening take {}", path.display()))
     }
 
-    fn save_take(&self, to: &Destination, take: &Take) -> Result<()> {
+    fn save_take(&self, to: &Approved, take: &Take) -> Result<()> {
         let mut fs = self.state.write().expect("MemoryHostIo lock");
         let norm = fs.place(to)?;
         fs.takes.insert(norm, take.clone());

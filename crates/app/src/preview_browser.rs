@@ -377,7 +377,7 @@ mod tests {
         assert!(app.has_preview_browser());
         assert_eq!(app.committed_project(), &original);
         let path = PathBuf::from("/virtual/snapshot.json");
-        app.save_project(&Destination::unused(&path)).unwrap();
+        app.save_project(&crate::Approved::unused(&path)).unwrap();
         let (saved, flags) = crate::load_document_with_io(app.io().as_ref(), &path).unwrap();
         assert_eq!(saved, original);
         assert!(flags.muted_lanes.contains(&lane));
