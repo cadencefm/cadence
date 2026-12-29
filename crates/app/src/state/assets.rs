@@ -43,11 +43,11 @@ impl Presets {
     }
 
     fn groove_roots(&self, asset_base: &Path) -> Vec<PathBuf> {
-        let mut roots = vec![asset_base.join("presets")];
-        for root in self.catalog().roots() {
-            if !roots.contains(root) {
-                roots.push(root.clone());
-            }
+        let song = asset_base.join("presets");
+        let mut roots = self.catalog().roots().to_vec();
+        // Where the search already ranked the song's own folder, that order stands.
+        if !roots.contains(&song) {
+            roots.insert(0, song);
         }
         roots
     }

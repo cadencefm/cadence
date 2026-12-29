@@ -78,6 +78,8 @@ pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
 /// 4. `<user_config_dir>/presets`
 /// 5. `./presets`
 /// 6. `presets` from the installed data tree or development workspace
+///
+/// A song beside the presets that ship with Cadence does not raise them above the musician's own.
 pub fn default_preset_roots(
     extra_dirs: &[PathBuf],
     project_path: Option<&Path>,
@@ -90,8 +92,12 @@ pub fn default_preset_roots(
             roots.push(resolved);
         }
     };
+    let shipped =
+        crate::resources::bundled_root().and_then(|root| root.join("presets").canonicalize().ok());
     if let Some(folder) = project_path.map(|song| store::folder_of(song).join("presets")) {
-        push_unique(folder);
+        if shipped.is_none() || folder.canonicalize().ok() != shipped {
+            push_unique(folder);
+        }
     }
     for dir in extra_dirs {
         push_unique(dir.clone());
