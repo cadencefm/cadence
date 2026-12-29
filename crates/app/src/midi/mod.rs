@@ -171,11 +171,6 @@ impl App {
         self.capture_mut().reset_midi_pickup();
     }
 
-    pub(crate) fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
-        self.capture_mut().activate_midi_profile(profile);
-        self.constrain_midi_rows();
-    }
-
     /// Why the chosen controller profile isn't in use, or is running from an older copy.
     pub fn midi_profile_problem(&self) -> Option<String> {
         if self.config().midi_profile_path.is_some() {

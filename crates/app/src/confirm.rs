@@ -10,11 +10,18 @@ use project::ProjectRequest;
 pub(crate) enum ConfirmAction {
     Quit,
     Project(ProjectRequest),
-    LoadTake { path: PathBuf, generation: u64 },
+    LoadTake {
+        path: PathBuf,
+        generation: u64,
+    },
     Delete(PendingRemoval),
-    DiscardTake { generation: u64 },
+    DiscardTake {
+        generation: u64,
+    },
     ClearMidiMappings,
     ChangeMidiProfile(ProfileChange),
+    /// Everything in Settings, with what that costs besides.
+    ResetSettings(Vec<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -175,6 +182,12 @@ impl App {
             ConfirmAction::ChangeMidiProfile(change) => {
                 plain("Switch", "SWITCH MIDI PROFILE", change.question())
             }
+            ConfirmAction::ResetSettings(costs) => {
+                let everything = "Put every setting back to its default? That includes your \
+                                  folders, devices and recent projects.";
+                let detail = [&[everything.to_owned()], &costs[..]].concat().join(" ");
+                plain("Reset", "RESET SETTINGS", detail)
+            }
         }
     }
 
@@ -232,7 +245,11 @@ impl App {
             ConfirmAction::Delete(pending) => self.remove(pending.removal()),
             ConfirmAction::DiscardTake { .. } => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-            ConfirmAction::ChangeMidiProfile(change) => self.change_midi_profile(change),
+            ConfirmAction::ChangeMidiProfile(change) => self.confirm_midi_profile(change),
+            ConfirmAction::ResetSettings(_) => {
+                self.reset_config()?;
+                Ok(Outcome::default())
+            }
         }
     }
 }

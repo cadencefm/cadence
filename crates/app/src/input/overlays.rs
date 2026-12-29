@@ -55,7 +55,7 @@ impl App {
                     ..Outcome::default()
                 });
             }
-            SettingsAction::ResetConfig => self.reset_config()?,
+            SettingsAction::ResetConfig => self.request_reset_config(),
             SettingsAction::SaveConfig => self.save_config()?,
             SettingsAction::PickCycleBoundary => return self.open_cycle_boundary_picker(),
             SettingsAction::Activate(active) => return self.activate_settings_row(active),

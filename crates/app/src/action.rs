@@ -868,7 +868,8 @@ pub enum Action {
     CancelAudioRecord,
     /// Cycle software input monitoring (`Off` -> `Auto (Armed)` -> `On`).
     CycleInputMonitor,
-    /// Switch to the MIDI controller profile in the file of this name, without `.midi.json`.
+    /// Switch to the MIDI controller profile in the file of this name, without `.midi.json`. Made
+    /// for scripts, it never asks. In the editor, call `App::request_midi_profile`.
     SetMidiProfile {
         profile: String,
     },

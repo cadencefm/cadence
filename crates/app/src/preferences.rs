@@ -92,9 +92,7 @@ impl App {
         let prev_status = self.feedback_mut().suspend();
         self.apply_config_layout(layout);
         *self.preferences_mut() = preferences;
-        self.activate_midi_profile(None);
-        self.reread_custom_midi_profile();
-        self.constrain_midi_rows();
+        self.use_midi_profile_from_settings();
         self.refresh_catalogs(state::CatalogRefresh::Settings);
         let follow = self.config().default_follow == FollowMode::Active;
         self.session_mut().enable_follow(follow);
@@ -226,6 +224,12 @@ impl App {
             }
         };
         self.commit(vec![Edit::SetLiveTiming { timing }], label)
+    }
+
+    /// One key puts back every setting, so ask first and name what can't be brought back.
+    pub(crate) fn request_reset_config(&mut self) {
+        let costs = self.midi_profile_reset_costs();
+        self.open_confirm_overlay(crate::confirm::ConfirmAction::ResetSettings(costs));
     }
 
     pub(crate) fn reset_config(&mut self) -> Result<()> {

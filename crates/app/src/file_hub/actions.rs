@@ -132,21 +132,7 @@ impl App {
         let mappings = self.effective_midi_mappings();
         prof.set_mappings(mappings.into_iter().map(|(mapping, _)| mapping));
         self.io().save_midi_profile(path, &prof)?;
-        // The file holds the learned controls now. A second copy in the settings would hide any
-        // later change to the file.
-        self.preferences_mut().clear_mappings();
-        let owners = self.owners();
-        owners.assets.rescan_controllers(owners.io, None);
-        let place = |path: &Path| self.io().canonicalize(path).ok();
-        let listed = self.controllers().file(&prof.id).and_then(place);
-        if listed.is_some() && listed == place(path) {
-            self.preferences_mut().listed_profile(prof.id);
-            self.activate_midi_profile(None);
-        } else {
-            self.preferences_mut().profile_path(path);
-            self.activate_midi_profile(Some(prof));
-        }
-        self.maybe_persist_config();
+        self.use_saved_midi_profile(path, prof);
         self.set_status(format!("Saved MIDI profile → {}", path.display()));
         Ok(())
     }

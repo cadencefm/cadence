@@ -139,7 +139,7 @@ Other devices can come and go while you record. If the controller itself is unpl
 
 ## Set studio defaults
 
-Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `Cmd/Ctrl+S` in Settings saves the configuration.
+Open **Settings** with `Cmd/Ctrl+,`. Click a row or move with the arrows. Use `Tab` and `Shift+Tab` to jump between groups. Use the left and right arrows to adjust a value. `0` resets a supported row. `R` puts every setting back to its default, after asking. `Cmd/Ctrl+S` in Settings saves the configuration.
 
 Preferences are shared across projects. Launch with a separate [configuration path](08-cli-scripting-and-live-ctl.md#connect-to-the-running-editor) for a test setup. If Cadence reports an unreadable configuration, it starts with defaults and suppresses automatic writes. Copy the original file before saving replacement settings.
 

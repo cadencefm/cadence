@@ -1136,7 +1136,14 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     let expected_scale = cadence_core::music::named_scale(&app.config().default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
+    // Resetting everything asks first, and Esc goes back to Settings as they were.
     app.press_keys(["r"]).unwrap();
+    assert_eq!(app.mode_name(), "CONFIRM");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS");
+    assert_eq!(app.config().default_root_midi, 84);
+    app.press_keys(["r", "y"]).unwrap();
+    assert_ne!(app.config().default_root_midi, 84);
     let (save, _) = app
         .hints()
         .into_iter()

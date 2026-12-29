@@ -16,13 +16,14 @@ pub(crate) enum ProfileChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProfileChange {
     to: ProfileChoice,
-    name: String,
+    profile: MidiProfile,
     costs: Vec<String>,
 }
 
 impl ProfileChange {
     pub(crate) fn question(&self) -> String {
-        format!("Switch profile to {}? {}", self.name, self.costs.join(" "))
+        let (name, costs) = (&self.profile.name, self.costs.join(" "));
+        format!("Switch profile to {name}? {costs}")
     }
 }
 
@@ -31,26 +32,33 @@ impl App {
     pub(crate) fn request_midi_profile(&mut self, to: ProfileChoice) -> Result<Outcome> {
         let change = self.plan_midi_profile_change(to)?;
         if change.costs.is_empty() {
-            return self.change_midi_profile(change);
+            return Ok(self.change_midi_profile(change));
         }
-        let status = format!("Confirm switch to {}", change.name);
+        let status = format!("Confirm switch to {}", change.profile.name);
         self.open_confirm_overlay(ConfirmAction::ChangeMidiProfile(change));
         self.set_status(status);
         Ok(Outcome::default())
     }
 
-    /// Carry out a change that costs nothing, or that the musician has agreed to.
-    pub(crate) fn change_midi_profile(&mut self, change: ProfileChange) -> Result<Outcome> {
+    /// The musician agreed to `change`. Ask again if it has come to cost something else, such as
+    /// a control learned while the question was open.
+    pub(crate) fn confirm_midi_profile(&mut self, change: ProfileChange) -> Result<Outcome> {
+        let now = self.plan_midi_profile_change(change.to.clone())?;
+        if now.costs == change.costs {
+            return Ok(self.change_midi_profile(now));
+        }
+        self.request_midi_profile(change.to)
+    }
+
+    fn change_midi_profile(&mut self, change: ProfileChange) -> Outcome {
         match change.to {
-            ProfileChoice::Listed(id) => {
-                let profile = self.listed_midi_profile(&id)?;
+            ProfileChoice::Listed(_) => {
                 self.preferences_mut().clear_mappings();
-                Ok(self.use_listed_midi_profile(profile))
+                self.use_listed_midi_profile(change.profile)
             }
             ProfileChoice::File(path) => {
-                let out = self.use_midi_profile_file(&path)?;
                 self.overlays_mut().take_file_hub();
-                Ok(out)
+                self.use_midi_profile_file(&path, change.profile)
             }
         }
     }
@@ -62,34 +70,77 @@ impl App {
         Ok(self.use_listed_midi_profile(profile))
     }
 
+    /// Go on using `profile` from the file it was just saved to, learned controls included.
+    pub(crate) fn use_saved_midi_profile(&mut self, path: &Path, profile: MidiProfile) {
+        // The file holds the learned controls now. A second copy in the settings would hide any
+        // later change to the file.
+        self.preferences_mut().clear_mappings();
+        let owners = self.owners();
+        owners.assets.rescan_controllers(owners.io, None);
+        let place = |path: &Path| self.io().canonicalize(path).ok();
+        let listed = self.controllers().file(&profile.id).and_then(place);
+        if listed.is_some() && listed == place(path) {
+            self.preferences_mut().listed_profile(profile.id);
+            self.activate_midi_profile(None);
+        } else {
+            self.preferences_mut().profile_path(path);
+            self.activate_midi_profile(Some(profile));
+        }
+        self.maybe_persist_config();
+    }
+
+    /// Use the profile that the settings name.
+    pub(crate) fn use_midi_profile_from_settings(&mut self) {
+        self.activate_midi_profile(None);
+        self.reread_custom_midi_profile();
+        self.constrain_midi_rows();
+    }
+
+    /// What going back to Generic MIDI with nothing learned would lose.
+    pub(crate) fn midi_profile_reset_costs(&mut self) -> Vec<String> {
+        self.rescan_controllers();
+        let lost = self.lost_midi_profile(self.controllers().generic());
+        lost.into_iter().chain(self.learned_midi_cost()).collect()
+    }
+
     fn plan_midi_profile_change(&mut self, to: ProfileChoice) -> Result<ProfileChange> {
         // Files may have come or gone since the last look.
         self.rescan_controllers();
-        let in_use = self.active_midi_profile();
-        let custom = self.midi().custom_profile().is_some();
-        let (name, listed) = match &to {
-            ProfileChoice::Listed(id) => (self.listed_midi_profile(id)?.name, Some(id)),
-            ProfileChoice::File(path) => (self.io().load_midi_profile(path)?.name, None),
+        let (profile, listed) = match &to {
+            ProfileChoice::Listed(id) => (self.listed_midi_profile(id)?, true),
+            ProfileChoice::File(path) => (self.io().load_midi_profile(path)?, false),
         };
-        let mut costs = Vec::new();
-        if custom {
-            if self.midi().custom_profile_error().is_some() {
-                costs.push(format!("Loses {}, whose file can't be read.", in_use.name));
-            } else if listed.is_some() {
-                costs.push(format!("Unloads custom profile '{}'.", in_use.name));
+        let mut costs = Vec::from_iter(self.lost_midi_profile(&profile));
+        if listed {
+            if let Some(custom) = self.midi().custom_profile().filter(|_| costs.is_empty()) {
+                costs.push(format!("Unloads custom profile '{}'.", custom.name));
             }
-        } else if self.controllers().file_is_gone(&in_use.id) && listed != Some(&in_use.id) {
-            costs.push(format!("Loses {}, whose file is gone.", in_use.name));
+            // Another file goes underneath the learned controls. The list starts afresh.
+            costs.extend(self.learned_midi_cost());
         }
-        // Another file goes underneath the learned controls. The list starts afresh.
-        if listed.is_some() {
-            match self.config().midi_mappings.len() {
-                0 => {}
-                1 => costs.push("Clears 1 user mapping.".into()),
-                n => costs.push(format!("Clears {n} user mappings.")),
-            }
+        Ok(ProfileChange { to, profile, costs })
+    }
+
+    /// The profile in use, if no file holds it any more and `next` isn't the same.
+    fn lost_midi_profile(&self, next: &MidiProfile) -> Option<String> {
+        let in_use = self.active_midi_profile();
+        let why = if self.midi().custom_profile().is_some() {
+            let unread = self.midi().custom_profile_error().is_some();
+            unread.then_some("can't be read")
+        } else {
+            let gone = self.controllers().is_only_copy(&in_use.id);
+            gone.then_some("is gone")
+        }?;
+        let lost = !next.does_the_same_as(&in_use);
+        lost.then(|| format!("Loses {}, whose file {why}.", in_use.name))
+    }
+
+    fn learned_midi_cost(&self) -> Option<String> {
+        match self.config().midi_mappings.len() {
+            0 => None,
+            1 => Some("Clears 1 user mapping.".into()),
+            n => Some(format!("Clears {n} user mappings.")),
         }
-        Ok(ProfileChange { to, name, costs })
     }
 
     /// Find a controller profile by the name of its file.
@@ -118,8 +169,7 @@ impl App {
     }
 
     /// Use the profile in a file from anywhere, now and in future sessions.
-    fn use_midi_profile_file(&mut self, path: &Path) -> Result<Outcome> {
-        let profile = self.io().load_midi_profile(path)?;
+    fn use_midi_profile_file(&mut self, path: &Path, profile: MidiProfile) -> Outcome {
         self.set_status(format!(
             "Loaded MIDI profile '{}' ({} bindings)",
             profile.name,
@@ -128,9 +178,14 @@ impl App {
         self.activate_midi_profile(Some(profile));
         self.preferences_mut().profile_path(path);
         self.maybe_persist_config();
-        Ok(Outcome {
+        Outcome {
             midi_feedback: self.force_midi_feedback_sync(),
             ..Outcome::default()
-        })
+        }
+    }
+
+    fn activate_midi_profile(&mut self, profile: Option<MidiProfile>) {
+        self.capture_mut().activate_midi_profile(profile);
+        self.constrain_midi_rows();
     }
 }

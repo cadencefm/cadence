@@ -1668,6 +1668,34 @@ fn leaving_a_controller_asks_about_exactly_what_would_be_lost() {
     assert_eq!(app.active_midi_profile().name, "Studio Keys");
     assert!(app.config().midi_mappings.is_empty());
 
+    // Renamed or moved, the same controls are still in a file, so nothing is lost.
+    let stage = Path::new("controllers/stage.midi.json");
+    let away = Path::new("/gear/studio.midi.json");
+    for file in [stage, away] {
+        io.insert_midi_profile(file, named("Studio Keys"));
+    }
+    app.request_midi_profile(listed("generic")).unwrap();
+    assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
+    app.request_midi_profile(listed("stage")).unwrap();
+    io.remove_file(stage).unwrap();
+    assert_eq!(ask(&mut app, ProfileChoice::File(away.into())), None);
+    assert_eq!(app.active_midi_profile().name, "Studio Keys");
+
+    // A control learned while the question is open is asked about before it goes.
+    io.remove_file(away).unwrap();
+    ask(&mut app, listed("generic")).unwrap();
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
+    turn(&mut app, 50, 64);
+    app.press_keys(["y"]).unwrap();
+    assert_eq!(
+        app.confirm_prompt().unwrap().1,
+        "Switch profile to Generic MIDI? Loses Studio Keys, whose file can't be read. \
+         Clears 1 user mapping."
+    );
+    app.press_keys(["Esc"]).unwrap();
+    app.preferences_mut().clear_mappings();
+
     // Agreeing loads the chosen file. One on a drive that has gone away is lost the same way.
     ask(&mut app, ProfileChoice::File(tour.into())).unwrap();
     app.press_keys(["y"]).unwrap();
@@ -1684,6 +1712,39 @@ fn leaving_a_controller_asks_about_exactly_what_would_be_lost() {
     );
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
+}
+
+#[test]
+fn resetting_settings_asks_before_a_controller_is_lost() {
+    let io = Arc::new(MemoryHostIo::default());
+    let mut app = App::new_with_host_io(Project::demo(), "test.json".into(), io.clone()).unwrap();
+    app.set_midi_pickup_choice(false);
+    let file = Path::new("controllers/studio.midi.json");
+    io.insert_midi_profile(file, one_knob(20, FeedbackProtocol::ArturiaDaw));
+    app.apply(Action::SetMidiProfile {
+        profile: "studio".into(),
+    })
+    .unwrap();
+    app.capture_mut()
+        .arm_midi_learn(MidiTarget::FocusedMacro { slot: 1 });
+    turn(&mut app, 50, 64);
+    io.remove_file(file).unwrap();
+
+    app.press_keys(["Ctrl+,", "r"]).unwrap();
+    let (_, question) = app.confirm_prompt().unwrap();
+    for cost in [
+        "Loses Studio Keys, whose file is gone.",
+        "Clears 1 user mapping.",
+    ] {
+        assert!(question.contains(cost), "{question}");
+    }
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.active_midi_profile().id, "studio");
+    assert_eq!(app.config().midi_mappings.len(), 1);
+
+    app.press_keys(["r", "y"]).unwrap();
+    assert_eq!(app.active_midi_profile().id, MidiProfile::GENERIC_ID);
+    assert!(app.config().midi_mappings.is_empty());
 }
 
 #[test]

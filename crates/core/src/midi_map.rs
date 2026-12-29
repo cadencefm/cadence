@@ -454,6 +454,15 @@ impl MidiProfile {
         without(&stem, ".midi").unwrap_or(stem)
     }
 
+    /// Whether `other` is this profile under another file name.
+    pub fn does_the_same_as(&self, other: &Self) -> bool {
+        let renamed = Self {
+            id: other.id.clone(),
+            ..self.clone()
+        };
+        renamed == *other
+    }
+
     /// Hold these mappings instead, numbered in order from 1.
     pub fn set_mappings(&mut self, mappings: impl IntoIterator<Item = MidiMapping>) {
         self.mappings = (1..)
@@ -527,7 +536,7 @@ struct ListedProfile {
     profile: MidiProfile,
     /// Generic MIDI has none until the musician saves their own.
     file: Option<PathBuf>,
-    /// The file is no longer there, so this is the only copy.
+    /// The file is no longer there.
     gone: bool,
 }
 
@@ -663,9 +672,14 @@ impl MidiProfileCatalog {
         self.listed[self.position(id)?].file.as_deref()
     }
 
-    /// Whether the profile `id` is the only copy, because its file is no longer there.
-    pub fn file_is_gone(&self, id: &str) -> bool {
-        self.position(id).is_some_and(|at| self.listed[at].gone)
+    /// Whether the profile `id` would be lost without this copy, because its file is no longer
+    /// there and no other file holds the same, as one that was renamed does.
+    pub fn is_only_copy(&self, id: &str) -> bool {
+        let gone = self.listed.iter().find(|l| l.gone && l.profile.id == id);
+        gone.is_some_and(|gone| {
+            let mut others = self.listed.iter().filter(|l| !l.gone && l.file.is_some());
+            !others.any(|other| other.profile.does_the_same_as(&gone.profile))
+        })
     }
 
     /// The file for the musician's own version of the profile `id`, there already or not.
@@ -800,7 +814,7 @@ mod tests {
         let next = next.keeping(&last, Some("solo"));
         assert_eq!(next.find("solo").unwrap().name, "My solo");
         assert_eq!(next.problem("solo"), Some("Permission denied"));
-        assert!(!next.file_is_gone("solo"));
+        assert!(!next.is_only_copy("solo"));
         // The musician's own version, if there is one, is in the folder that can't be read.
         assert_eq!(next.problem("faders"), Some("Permission denied"));
     }
@@ -824,7 +838,11 @@ mod tests {
         };
         let used = catalog([shipped(), closed]).keeping(&used, Some("solo"));
         assert!(used.problem("solo").unwrap().contains("solo.midi.json"));
-        assert!(used.file_is_gone("solo") && !used.file_is_gone("keys"));
+        assert!(used.is_only_copy("solo") && !used.is_only_copy("keys"));
+        // Renamed, it is still in a file.
+        let renamed = holds(OWN, "encore", "My solo");
+        let used = catalog([renamed, shipped()]).keeping(&used, Some("solo"));
+        assert!(used.find("solo").is_some() && !used.is_only_copy("solo"));
         let left = catalog([shipped()]).keeping(&used, Some("keys"));
         assert!(left.find("solo").is_none());
 
