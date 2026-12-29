@@ -1,6 +1,6 @@
 //! Take journals, selection and the lifetime of a rolling performance.
 use super::{LiveSession, TakeSession};
-use crate::{overrides::GrowingKeeps, Document, HostIo};
+use crate::{overrides::GrowingKeeps, Approved, Document, HostIo};
 use anyhow::{Context, Result};
 use cadence_core::assets::SampleRelocation;
 use cadence_core::live::{Change, Landed, Performance};
@@ -26,7 +26,7 @@ impl LiveSession {
                     .parent()
                     .context("Recording has no journal folder")?;
                 let path = io.next_session_take_path(dir)?;
-                let sink = io.open_take_sink(&path)?;
+                let sink = io.open_take_sink(&Approved::unused(&path))?;
                 Ok((path, sink))
             })?,
             None => None,
@@ -166,7 +166,7 @@ impl LiveSession {
         let (path, sink) = match &self.takes.session_dir {
             Some(dir) => {
                 let path = io.next_session_take_path(dir)?;
-                let sink = io.open_take_sink(&path)?;
+                let sink = io.open_take_sink(&Approved::unused(&path))?;
                 (Some(path), Some(sink))
             }
             None => (None, None),

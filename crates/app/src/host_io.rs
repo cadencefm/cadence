@@ -146,7 +146,8 @@ pub trait HostIo: Send + Sync {
     ) -> Result<BundleReport>;
 
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf>;
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>>;
+    /// Start a file for a take as it is played. The name must be a new one.
+    fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>>;
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take>;
     fn save_take(&self, to: &Approved, take: &Take) -> Result<()>;
     fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> Result<usize>;
@@ -303,8 +304,8 @@ impl<T: HostIo + ?Sized> HostIo for Arc<T> {
     fn next_session_take_path(&self, takes_dir: &Path) -> Result<PathBuf> {
         (**self).next_session_take_path(takes_dir)
     }
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        (**self).open_take_sink(path)
+    fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>> {
+        (**self).open_take_sink(to)
     }
     fn load_take(&self, path: &Path, recover: bool) -> Result<Take> {
         (**self).load_take(path, recover)
@@ -972,15 +973,12 @@ impl HostIo for MemoryHostIo {
         Ok(dir.join(store::session_take_name(0, 0, seq)))
     }
 
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
-        let state = Arc::clone(&self.state);
-        let target = {
-            let fs = self.state.read().expect("MemoryHostIo lock");
-            normalize_path(&fs.cwd, path)
-        };
+    fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>> {
+        self.state.write().expect("MemoryHostIo lock").place(to)?;
+        let (state, to) = (Arc::clone(&self.state), to.clone());
         Ok(Box::new(MemoryJournalSink::with_on_seal(move |take| {
             let mut fs = state.write().expect("MemoryHostIo lock");
-            fs.make_room(&target);
+            let target = fs.place(&to)?;
             fs.takes.insert(target, take);
             Ok(())
         })))

@@ -425,16 +425,7 @@ impl StagedFile {
         if !parent.exists() {
             fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
         }
-        // The name stands alone, since adding to a long one could make it too long for the disk.
-        let temp = parent.join(format!(
-            ".cadence.{}.{}.tmp",
-            std::process::id(),
-            ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
+        let (mut file, temp) = Self::temporary(parent)
             .with_context(|| format!("Creating temporary file for {}", path.display()))?;
         let staged = Self {
             temp,
@@ -448,6 +439,23 @@ impl StagedFile {
         drop(file);
         let value = written.with_context(|| format!("Writing {}", path.display()))?;
         Ok((staged, value))
+    }
+
+    fn temporary(folder: &Path) -> io::Result<(File, PathBuf)> {
+        loop {
+            // The name stands alone, since adding to a long one could make it too long for the disk.
+            let temp = folder.join(format!(
+                ".cadence.{}.{}.tmp",
+                std::process::id(),
+                ATOMIC_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => return Ok((file, temp)),
+                // An earlier program with this number may have been cut off before it cleaned up.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn parent(path: &Path) -> &Path {
@@ -907,6 +915,16 @@ fn read_lock_pid(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_claimed_for_a_file_that_never_arrives_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let staged = StagedFile::holding(&path, 8, b"mix").unwrap();
+        fs::remove_file(&staged.temp).unwrap();
+        assert!(staged.publish_unused().is_err());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn a_numbered_name_keeps_what_kind_of_file_it_is() {

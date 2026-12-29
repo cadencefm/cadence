@@ -166,13 +166,7 @@ impl HostIo for FormatsHostIo {
                 cadence_formats::config::save_user_config_to(settings, config)?;
                 Ok(settings.clone())
             }
-            StorageBackend::Virtual(inner) => {
-                let bytes = cadence_formats::config::write_user_config_json(config)?;
-                let path = inner.save_user_config(config)?;
-                let own = Approved::settings_of(inner.as_ref());
-                inner.write_atomic(&own, cadence_formats::config::MAX_CONFIG_BYTES, &bytes)?;
-                Ok(path)
-            }
+            StorageBackend::Virtual(inner) => inner.save_user_config(config),
         }
     }
 
@@ -334,14 +328,13 @@ impl HostIo for FormatsHostIo {
         }
     }
 
-    fn open_take_sink(&self, path: &Path) -> Result<Box<dyn TakeJournalSink>> {
+    fn open_take_sink(&self, to: &Approved) -> Result<Box<dyn TakeJournalSink>> {
         match &self.backend {
             StorageBackend::Os { .. } => {
-                cadence_formats::take::open_disk_journal_sink(path.to_path_buf())
+                cadence_formats::take::open_disk_journal_sink(to.path().to_path_buf())
             }
             StorageBackend::Virtual(inner) => {
-                let target = Approved::unused(path);
-                let io = Arc::clone(inner);
+                let (io, target) = (Arc::clone(inner), to.clone());
                 Ok(Box::new(
                     cadence_formats::take::MemoryJsonlSink::with_on_seal(move |bytes| {
                         io.write_atomic(&target, MAX_TAKE_BYTES, &bytes)
