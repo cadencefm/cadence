@@ -8,7 +8,7 @@ use crate::{KeyCode, KeyEvent, KeyModifiers, LANE_KEYS, SECTION_KEYS};
 pub(crate) enum JamVerb {
     Leave,
     Play,
-    FadeSources,
+    PauseAndFade,
     CancelQueued,
     ToggleLoop,
     Fire,
@@ -39,7 +39,7 @@ impl JamVerb {
     const BINDINGS: &'static [ScopedBinding<ShiftScope, Self>] = &[
         jam(dialog::CANCEL, Self::Leave),
         jam(KeyCode::Char(' '), Self::Play),
-        jam_shift(KeyCode::Char(' '), Self::FadeSources),
+        jam_shift(KeyCode::Char(' '), Self::PauseAndFade),
         jam(KeyCode::Backspace, Self::CancelQueued),
         jam(KeyCode::Char('\\'), Self::ToggleLoop),
         jam(dialog::ACCEPT, Self::Fire),

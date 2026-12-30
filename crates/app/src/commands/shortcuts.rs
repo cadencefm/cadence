@@ -302,7 +302,7 @@ impl ShortcutIndex {
         if self.context == ChordContext::Jam {
             let command = match verb {
                 NormalVerb::TogglePlay => Jam::Play,
-                NormalVerb::FadeSources => Jam::FadeSources,
+                NormalVerb::PauseAndFade => Jam::PauseAndFade,
                 NormalVerb::ToggleSongLoop => Jam::ToggleLoop,
                 NormalVerb::OpenHelp => Jam::Help,
                 NormalVerb::OpenPalette => Jam::Palette,
@@ -363,7 +363,7 @@ impl ShortcutIndex {
         let direct = match op {
             Op::GoDeck(kind) => self.key(N::FocusDeck(kind)),
             Op::ToggleLoop => self.key(N::ToggleSongLoop),
-            Op::Transport(super::TransportCommand::FadeSources) => self.key(N::FadeSources),
+            Op::Transport(super::TransportCommand::PauseAndFade) => self.key(N::PauseAndFade),
             Op::OpenHelp => self.key(N::OpenHelp),
             Op::MidiLearn => self.key(N::MidiLearn),
             Op::OpenFileHub(FileHubTab::Quick) => self.chord(C::OpenFileHubQuick),

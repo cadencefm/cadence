@@ -381,7 +381,7 @@ impl App {
             }
 
             NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
-            NormalVerb::FadeSources => Some(Ok(self.fade_sources())),
+            NormalVerb::PauseAndFade => Some(self.pause_and_fade()),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
 
             // ── Hover-First Left-Hand Studio Verbs ──

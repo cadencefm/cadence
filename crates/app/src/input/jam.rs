@@ -77,7 +77,7 @@ impl App {
         match verb {
             JamVerb::Leave => Ok(self.leave_jam()),
             JamVerb::Play => self.toggle_play_or_stop_preview(),
-            JamVerb::FadeSources => Ok(self.fade_sources()),
+            JamVerb::PauseAndFade => self.pause_and_fade(),
             JamVerb::CancelQueued => self.cancel_pending(false),
             JamVerb::ToggleLoop => self.toggle_song_loop(),
             JamVerb::Fire => match self.session().staging() {

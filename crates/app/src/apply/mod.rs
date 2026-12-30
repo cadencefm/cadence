@@ -58,7 +58,7 @@ impl App {
             query
                 || matches!(
                     action,
-                    Action::Stop | Action::FadeSources | Action::AudioPanic
+                    Action::Stop | Action::PauseAndFade | Action::AudioPanic
                 )
                 || !self.project_replacement_pending(),
             "Resolve the pending project replacement before sending another action"
@@ -71,7 +71,7 @@ impl App {
                 action,
                 Action::Play { .. }
                     | Action::Stop
-                    | Action::FadeSources
+                    | Action::PauseAndFade
                     | Action::AudioPanic
                     | Action::Advance { .. }
                     | Action::CueBar { .. }
@@ -581,7 +581,7 @@ impl App {
             Action::ClearMeters { rack } => Ok(self.clear_meters(rack)),
             Action::Play { playing } => self.apply_play(playing),
             Action::Stop => self.apply_stop(),
-            Action::FadeSources => Ok(self.fade_sources()),
+            Action::PauseAndFade => self.pause_and_fade(),
             Action::AudioPanic => self.apply_audio_panic(),
             Action::RestartAudio => self.apply_restart_audio(),
             Action::RescanAudio => self.apply_rescan_audio(),

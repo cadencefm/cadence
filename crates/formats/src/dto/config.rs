@@ -82,7 +82,7 @@ impl From<MidiSourceDto> for MidiSource {
 pub enum MidiTransportActionDto {
     PlayPause,
     Stop,
-    FadeSources,
+    PauseAndFade,
     Record,
     LoopToggle,
     TapTempo,
@@ -98,7 +98,7 @@ impl From<MidiTransportAction> for MidiTransportActionDto {
         match a {
             MidiTransportAction::PlayPause => Self::PlayPause,
             MidiTransportAction::Stop => Self::Stop,
-            MidiTransportAction::FadeSources => Self::FadeSources,
+            MidiTransportAction::PauseAndFade => Self::PauseAndFade,
             MidiTransportAction::Record => Self::Record,
             MidiTransportAction::LoopToggle => Self::LoopToggle,
             MidiTransportAction::TapTempo => Self::TapTempo,
@@ -116,7 +116,7 @@ impl From<MidiTransportActionDto> for MidiTransportAction {
         match dto {
             MidiTransportActionDto::PlayPause => Self::PlayPause,
             MidiTransportActionDto::Stop => Self::Stop,
-            MidiTransportActionDto::FadeSources => Self::FadeSources,
+            MidiTransportActionDto::PauseAndFade => Self::PauseAndFade,
             MidiTransportActionDto::Record => Self::Record,
             MidiTransportActionDto::LoopToggle => Self::LoopToggle,
             MidiTransportActionDto::TapTempo => Self::TapTempo,

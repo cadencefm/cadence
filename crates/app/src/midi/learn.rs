@@ -193,7 +193,7 @@ impl App {
                     action:
                         MidiTransportAction::PlayPause
                         | MidiTransportAction::Stop
-                        | MidiTransportAction::FadeSources
+                        | MidiTransportAction::PauseAndFade
                         | MidiTransportAction::Record
                         | MidiTransportAction::LoopToggle
                         | MidiTransportAction::TapTempo

@@ -554,7 +554,7 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
 }
 
 #[test]
-fn fading_sources_lets_go_of_every_note_and_keeps_the_song_going() {
+fn shift_space_pauses_in_place_and_ends_everything_that_sounds() {
     for jam in [false, true] {
         let mut app = app();
         if jam {
@@ -563,21 +563,30 @@ fn fading_sources_lets_go_of_every_note_and_keeps_the_song_going() {
             press(&mut app, 'z', KeyEventKind::Press);
             assert!(!app.held_midi_notes().is_empty());
         }
-        let before = (app.playing(), app.transport_step(), app.transport_next());
-        assert!(before.0);
+        let place = (app.transport_step(), app.transport_next());
+        assert!(app.playing());
 
         let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
 
-        assert_eq!(out.transport, [TransportIntent::FadeSources]);
-        assert!(app.held_midi_notes().is_empty());
         assert_eq!(
-            (app.playing(), app.transport_step(), app.transport_next()),
-            before
+            out.transport,
+            [
+                TransportIntent::Play { playing: false },
+                TransportIntent::FadeSources
+            ]
         );
-
-        // On its own, the same key still pauses.
-        app.press_keys(["Space"]).unwrap();
         assert!(!app.playing());
+        assert!(app.held_midi_notes().is_empty());
+        assert_eq!((app.transport_step(), app.transport_next()), place);
+
+        // Again while paused, it silences whatever was played since and stays paused.
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert_eq!(out.transport, [TransportIntent::FadeSources]);
+        assert!(!app.playing());
+
+        app.press_keys(["Space"]).unwrap();
+        assert!(app.playing());
+        assert_eq!((app.transport_step(), app.transport_next()), place);
     }
 }
 

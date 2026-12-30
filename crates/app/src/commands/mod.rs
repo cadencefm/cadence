@@ -41,7 +41,7 @@ pub enum TransportCommand {
     ToggleEditTiming,
     CycleEndRule,
     Stop,
-    FadeSources,
+    PauseAndFade,
     ToggleTakeArmed,
     RestartLoop,
     ToggleAudioRecord,
@@ -68,7 +68,7 @@ impl App {
             TransportCommand::ToggleEditTiming => self.toggle_edit_timing(),
             TransportCommand::CycleEndRule => self.set_end_rule(self.end_rule().next()),
             TransportCommand::Stop => self.apply_stop(),
-            TransportCommand::FadeSources => Ok(self.fade_sources()),
+            TransportCommand::PauseAndFade => self.pause_and_fade(),
             TransportCommand::ToggleTakeArmed => self.toggle_take_armed(),
             TransportCommand::RestartLoop => self.apply_restart_loop(),
             TransportCommand::ToggleAudioRecord => self.toggle_audio_recording(),
@@ -528,7 +528,7 @@ pub(crate) enum NormalVerb {
 
     // ── Transport ──
     TogglePlay,
-    FadeSources,
+    PauseAndFade,
     ToggleSongLoop,
 }
 

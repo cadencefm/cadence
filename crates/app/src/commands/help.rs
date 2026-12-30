@@ -60,7 +60,7 @@ impl ShortcutIndex {
         let target = key(N::OpenTargetPie);
         let go = key(N::OpenLeader(crate::RadialLeader::Go));
         let play = key(N::TogglePlay);
-        let fade = key(N::FadeSources);
+        let fade = key(N::PauseAndFade);
         let transport_pie = key(N::OpenLeader(crate::RadialLeader::Transport));
         let layout = key(N::OpenLeader(crate::RadialLeader::Window));
         let lens = key(N::OpenLeader(crate::RadialLeader::Lens));
@@ -131,7 +131,7 @@ impl ShortcutIndex {
                 "Left-Click/Drag/Double-Click · Shift+Drag 10× fine · Alt+Click reset · Alt+Drag dup · Middle-Drag pan · Middle-Click · Right-Hold ray · Wheel · Shift+Wheel · Cmd/Ctrl+Wheel · Alt+Wheel · Pinch".into(),
                 "Left-Click selects or re-anchors an open radial. (dx - dy) Left-Drag turns knobs and faders. Middle-Click plays from where you point on the Score, a take or an Orbit, and toggles Phrase Bloom on notes. Shift+Wheel scrolls horizontally. Pinch zooms in time. Alt+Pinch zooms vertically."),
             row(Navigate, "LEFT-HAND CLUSTER",
-                format!("{mute} mute/byp · {solo} solo · {} exact · {reset} reset · {rename} rename · {audition} audition · {duplicate} dup/fork · {fit} fit · {delete} del · {clear} del container · {create} compose/add · {play} · {fade} fade",
+                format!("{mute} mute/byp · {solo} solo · {} exact · {reset} reset · {rename} rename · {audition} audition · {duplicate} dup/fork · {fit} fit · {delete} del · {clear} del container · {create} compose/add · {play} · {fade} pause + fade",
                     self.keys(N::ExactValueEntry).collect::<Vec<_>>().join("/")),
                 "Point at a control or object before pressing a key. Away from a target, these actions use the active lens selection."),
             row(Navigate, "CUA SHORTCUTS", standard,
@@ -210,7 +210,7 @@ impl ShortcutIndex {
                     transport(Transport::OpenBounceDialog), transport(Transport::ToggleAudioRecord), transport(Transport::OpenRecordDialog), transport(Transport::CycleInputMonitor)),
                 "Resample a selection into a Sampler Rack or record quantized 24-bit WAV audio from an input."),
             row(LiveJam, "TRANSPORT PIE",
-                format!("{play} · {fade} fade sources · Middle-Click play from there · {} loop · {transport_pie} pie", key(N::ToggleSongLoop)),
+                format!("{play} · {fade} pause + fade · Middle-Click play from there · {} loop · {transport_pie} pie", key(N::ToggleSongLoop)),
                 "Control playback, loop bounds, take arming, audio capture, bounce and live timing."),
             row(LiveJam, "STAGING",
                 format!("{} · {undo} pop · {}",Live::Stage.label(),cancel),

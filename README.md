@@ -123,7 +123,7 @@ Press **`?`** in Studio or Jam for the tabbed, `/` searchable reference (or see 
 | `C` or **Bloom** on editable Notes | Enter a melody by intervals with Phrase Bloom · `Esc` to leave |
 | `Space` · `Home` · `\` | Play/pause · stop · toggle loop |
 | `Middle-Click` on the Score, a take or an Orbit | Play from there |
-| `Shift+Space` | Fade every sounding note and sample while the song plays on |
+| `Shift+Space` | Pause and fade everything that’s sounding, including notes you started by hand |
 | `M` · `R` in Devices → MIDI | MIDI Learn · rescan MIDI ports |
 | Action Palette → **Toggle MIDI Note + CC Recording** | Arm or disarm MIDI recording |
 | `Cmd/Ctrl+J` · `Alt+1..0` / `Alt+q..p` | Jam Mode · live performance |

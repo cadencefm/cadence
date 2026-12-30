@@ -134,7 +134,7 @@ impl MidiValueMode {
 pub enum MidiTransportAction {
     PlayPause,
     Stop,
-    FadeSources,
+    PauseAndFade,
     Record,
     LoopToggle,
     TapTempo,
@@ -149,7 +149,7 @@ impl MidiTransportAction {
     pub const ALL: [Self; 11] = [
         Self::PlayPause,
         Self::Stop,
-        Self::FadeSources,
+        Self::PauseAndFade,
         Self::Record,
         Self::LoopToggle,
         Self::TapTempo,
@@ -164,7 +164,7 @@ impl MidiTransportAction {
         match self {
             Self::PlayPause => "Play / Pause",
             Self::Stop => "Stop",
-            Self::FadeSources => "Fade Sources",
+            Self::PauseAndFade => "Pause & Fade",
             Self::Record => "MIDI Record",
             Self::LoopToggle => "Loop Toggle",
             Self::TapTempo => "Tap Tempo",

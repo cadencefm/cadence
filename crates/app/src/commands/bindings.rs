@@ -148,7 +148,7 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<NormalSpec, NormalVerb>] = &[
     sbind(GLOBAL, ch('c'), NormalVerb::ComposeOrCreate, false),
     sbind(GLOBAL, KeyCode::Enter, NormalVerb::ActivateOrOpen, false),
     sbind(GLOBAL, ch(' '), NormalVerb::TogglePlay, false),
-    sbind(SHIFT, ch(' '), NormalVerb::FadeSources, false),
+    sbind(SHIFT, ch(' '), NormalVerb::PauseAndFade, false),
     sbind(GLOBAL, ch('\\'), NormalVerb::ToggleSongLoop, false),
 ];
 

@@ -629,8 +629,8 @@ pub enum Action {
         playing: bool,
     },
     Stop,
-    /// End every source that is sounding and let its tails ring, without moving or stopping the song.
-    FadeSources,
+    /// Pause where the song is, end every source that is sounding and let their tails ring.
+    PauseAndFade,
     /// Silence all ringing voices & FX tails immediately at the current step and clear overload latches.
     AudioPanic,
     /// Request the host to restart/reopen the active hardware audio stream.
