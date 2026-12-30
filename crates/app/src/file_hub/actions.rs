@@ -137,7 +137,12 @@ impl App {
         self.plan_export(path, mode, scope, custom_bars, format, rate)
     }
 
-    fn adjust_export_row(&mut self, hub: &mut FileHubState, row: ExportRow, dir: isize) {
+    fn adjust_export_row(
+        &mut self,
+        hub: &mut FileHubState,
+        row: ExportRow,
+        dir: isize,
+    ) -> Result<()> {
         match row {
             ExportRow::Mode => hub.toggle_export_mode(),
             ExportRow::Scope => hub.export_scope = hub.export_scope.cycle(dir),
@@ -146,7 +151,7 @@ impl App {
                 let chosen = self.config().export_sample_rate;
                 let at = rates.iter().position(|&rate| rate == chosen).unwrap_or(0) as isize;
                 let next = rates[(at + dir).rem_euclid(rates.len() as isize) as usize];
-                self.preferences_mut().export_sample_rate(next);
+                self.preferences_mut().export_sample_rate(next)?;
                 self.maybe_persist_config();
             }
             ExportRow::Depth => {
@@ -161,6 +166,7 @@ impl App {
             }
             ExportRow::Destination | ExportRow::Render => {}
         }
+        Ok(())
     }
 
     /// A slip in a profile edited by hand stays there to be mended, whoever asks to replace it.
@@ -550,7 +556,7 @@ impl App {
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
-                self.adjust_export_row(hub, row, dir);
+                self.adjust_export_row(hub, row, dir)?;
             }
             FileHubExportVerb::AdjustCustomBars(delta) => {
                 hub.export_scope = ExportScopeKind::CustomBars;
@@ -583,7 +589,7 @@ impl App {
                 | ExportRow::Scope
                 | ExportRow::Rate
                 | ExportRow::Depth
-                | ExportRow::Dither => self.adjust_export_row(hub, row, 1),
+                | ExportRow::Dither => self.adjust_export_row(hub, row, 1)?,
             },
         }
         Ok(Outcome::default())

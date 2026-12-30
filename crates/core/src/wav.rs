@@ -1,6 +1,8 @@
 //! The WAV writer behind song exports, stems, bounces, recordings and edited samples. It owns the
 //! header, the rounding to each depth and the size limit.
-use crate::dsp::{quantize_pcm_i16, quantize_pcm_i24, sanitize_sample, Dither, PCM_24_MAX};
+use crate::dsp::{
+    pcm_i16_level, quantize_pcm_i16, quantize_pcm_i24, sanitize_sample, Dither, PCM_24_MAX,
+};
 use crate::sampler::SAMPLE_RATES;
 use anyhow::{ensure, Context, Result};
 use std::io::Write;
@@ -74,6 +76,48 @@ pub struct WavSpec {
     pub dither_stream: u32,
 }
 
+impl WavSpec {
+    /// Refuse a file that a WAV can't be, before there is anything on disk to clean up.
+    pub fn check(self, channels: u16) -> Result<()> {
+        Layout::new(self, channels, 0).map(|_| ())
+    }
+}
+
+/// The parts of a WAV around its audio.
+struct Layout {
+    fmt: Vec<u8>,
+    audio_bytes: u32,
+    riff_bytes: u32,
+}
+
+impl Layout {
+    fn new(spec: WavSpec, channels: u16, chunk_bytes: usize) -> Result<Self> {
+        ensure!(
+            SAMPLE_RATES.contains(&spec.sample_rate),
+            "WAV sample rate must be between {} and {} Hz",
+            SAMPLE_RATES.start(),
+            SAMPLE_RATES.end()
+        );
+        ensure!(spec.frames > 0, "A WAV needs at least one frame");
+        let block = channels
+            .checked_mul(spec.format.bytes_per_sample())
+            .context("Too many WAV channels")?;
+        let fmt = fmt_chunk(spec, channels, block);
+        let around_audio = (12 + fmt.len() + chunk_bytes) as u64;
+        let sizes = spec.frames.checked_mul(u64::from(block)).and_then(|audio| {
+            let riff = audio.checked_add(audio % 2)?.checked_add(around_audio)?;
+            Some((u32::try_from(audio).ok()?, u32::try_from(riff).ok()?))
+        });
+        let (audio_bytes, riff_bytes) = sizes
+            .context("A WAV can hold up to 4 GiB; reduce duration, sample rate or bit depth")?;
+        Ok(Self {
+            fmt,
+            audio_bytes,
+            riff_bytes,
+        })
+    }
+}
+
 /// Writes a WAV of `CHANNELS` channels one frame at a time.
 #[must_use = "a WAV is complete once `finish` succeeds"]
 pub struct WavWriter<W, const CHANNELS: usize> {
@@ -95,32 +139,15 @@ impl<W: Write, const CHANNELS: usize> WavWriter<W, CHANNELS> {
     /// Write the header to `out`. `chunks` are complete RIFF chunks, such as loop points and cue
     /// markers, to follow the audio.
     pub fn new(mut out: W, spec: WavSpec, chunks: &[u8]) -> Result<Self> {
-        ensure!(
-            SAMPLE_RATES.contains(&spec.sample_rate),
-            "WAV sample rate must be between {} and {} Hz",
-            SAMPLE_RATES.start(),
-            SAMPLE_RATES.end()
-        );
-        ensure!(spec.frames > 0, "A WAV needs at least one frame");
-        let bytes_per_sample = spec.format.bytes_per_sample();
-        let channels = u16::try_from(CHANNELS)?;
-        let block = channels
-            .checked_mul(bytes_per_sample)
-            .context("Too many WAV channels")?;
-        let audio_bytes = spec.frames.checked_mul(u64::from(block));
-        let mut after_audio = vec![0; usize::from(audio_bytes.is_some_and(|bytes| bytes % 2 == 1))];
+        let layout = Layout::new(spec, u16::try_from(CHANNELS)?, chunks.len())?;
+        let mut after_audio = vec![0; (layout.audio_bytes % 2) as usize];
         after_audio.extend_from_slice(chunks);
-        let fmt = fmt_chunk(spec, channels, block);
-        let riff_bytes = audio_bytes
-            .and_then(|bytes| bytes.checked_add((12 + fmt.len() + after_audio.len()) as u64))
-            .and_then(|bytes| u32::try_from(bytes).ok())
-            .context("A WAV can hold up to 4 GiB; reduce duration, sample rate or bit depth")?;
         out.write_all(b"RIFF")?;
-        out.write_all(&riff_bytes.to_le_bytes())?;
+        out.write_all(&layout.riff_bytes.to_le_bytes())?;
         out.write_all(b"WAVE")?;
-        out.write_all(&fmt)?;
+        out.write_all(&layout.fmt)?;
         out.write_all(b"data")?;
-        out.write_all(&(audio_bytes.unwrap_or_default() as u32).to_le_bytes())?;
+        out.write_all(&layout.audio_bytes.to_le_bytes())?;
         Ok(Self {
             out,
             quantizer: match spec.format {
@@ -168,7 +195,7 @@ impl Quantizer {
     fn write(&mut self, out: &mut impl Write, sample: f32) -> std::io::Result<f64> {
         let mut pcm16 = |level: i16| {
             out.write_all(&level.to_le_bytes())?;
-            Ok(f64::from(level) / f64::from(i16::MAX))
+            Ok(pcm_i16_level(level))
         };
         match self {
             Self::Pcm16 => pcm16(quantize_pcm_i16(sample)),

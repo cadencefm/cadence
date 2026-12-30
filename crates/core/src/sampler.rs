@@ -26,8 +26,11 @@ pub const PEAK_BINS: usize = 512;
 pub const MAX_SAMPLE_SLICES: usize = 64;
 /// Rates a recording can have, whether Cadence reads the file or writes it.
 pub const SAMPLE_RATES: RangeInclusive<u32> = 4_000..=384_000;
-pub const MAX_SAMPLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_DECODED_SAMPLES: usize = 128 * 1024 * 1024 / std::mem::size_of::<f32>();
+/// The longest recording that loads still fits once an edit makes it 32-bit float, with a megabyte
+/// for its markers and other chunks.
+pub const MAX_SAMPLE_FILE_BYTES: u64 = (MAX_DECODED_BYTES + 1024 * 1024) as u64;
+const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DECODED_SAMPLES: usize = MAX_DECODED_BYTES / std::mem::size_of::<f32>();
 const MAX_LIBRARY_ENTRIES: usize = 25_000;
 const MAX_LIBRARY_SCAN_ITEMS: usize = 100_000;
 pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -758,7 +761,8 @@ fn decode_sample(
 ) -> Result<Arc<SampleData>> {
     ensure!(
         bytes.len() as u64 <= MAX_SAMPLE_FILE_BYTES,
-        "Sample file exceeds 128 MiB limit"
+        "Sample file exceeds {} MiB limit",
+        MAX_SAMPLE_FILE_BYTES / (1024 * 1024)
     );
     ensure!(!bytes.is_empty(), "Sample file is empty");
 

@@ -462,7 +462,7 @@ pub(super) fn draw_file_hub(
             ),
             theme.font.small,
             true,
-            if sum.clips > 0 {
+            if sum.clipped() {
                 theme.accent.alert
             } else {
                 theme.accent.playhead

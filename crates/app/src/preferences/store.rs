@@ -412,8 +412,13 @@ impl Preferences {
     pub(crate) fn export_dither(&mut self, value: bool) {
         self.config.export_dither = value;
     }
-    pub(crate) fn export_sample_rate(&mut self, value: u32) {
+    pub(crate) fn export_sample_rate(&mut self, value: u32) -> Result<()> {
+        ensure!(
+            (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&value),
+            "Unsupported export sample rate"
+        );
         self.config.export_sample_rate = value;
+        Ok(())
     }
     pub(crate) fn midi_input(&mut self, value: Option<String>) {
         self.config.midi_in_port = value;

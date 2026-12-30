@@ -109,6 +109,6 @@ Pick the depth for where the file goes next. Cadence remembers your choice for t
 - **32-bit float** keeps everything, including peaks above `0 dB`. Use it for stems and for a mix that someone else will master, because they can turn it down without losing a peak.
 - **16-bit** is for CDs and for players that need it. Leave **Dither** on to let reverb tails and fades sink smoothly into a very faint hiss. Without it they turn grainy and then cut off. Turn it off for a sound you will bring back into a sampler and want silent between hits.
 
-Peaks above `0 dB` clip in a 16-bit or 24-bit file. If the Master has gone over since you last cleared its **CLIP** light, the Export tab warns you before you render. Afterwards **Last export** shows the true peak and how far over it went. Turn the Master down by that much and export again, or choose 32-bit float.
+Peaks above `0 dB` clip in a 16-bit or 24-bit file. If the Master has gone over since you last cleared its **CLIP** light, the Export tab warns you before you render. Afterwards **Last export** shows the true peak and how far over it went. For stems it names the loudest one, because a part can go over by itself even when the full mix doesn’t. Turn the Master down by that much and export again, or choose 32-bit float.
 
 [Next · Modulation and live values](05-macros-and-modulation.md)

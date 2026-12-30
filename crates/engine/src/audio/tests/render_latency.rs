@@ -301,8 +301,8 @@ fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
         16,
     )
     .unwrap();
-    assert_eq!(stems.stem_paths.len(), 1);
-    for file in [&listen, &stems.master_path, &stems.stem_paths[0]] {
+    assert_eq!(stems.stems.len(), 1);
+    for file in [&listen, &stems.master.path, &stems.stems[0].path] {
         let mut reader = hound::WavReader::open(file).unwrap();
         assert_eq!(reader.duration(), RATE);
         assert!(

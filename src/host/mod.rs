@@ -98,12 +98,17 @@ pub fn execute_export_request(
     export: &cadence_app::ExportRequest,
 ) -> Result<cadence_app::ExportSummary> {
     use cadence_app::ExportSource;
+    use cadence_engine::audio::RenderedFile;
     let output = cadence_engine::audio::WavOutput {
         destination: &export.destination,
         format: export.format,
         sample_rate: export.sample_rate,
     };
-    let (report, files_written) = match export.source {
+    let one_file = |report| {
+        let path = export.destination.path().to_path_buf();
+        (RenderedFile { path, report }, Vec::new())
+    };
+    let (master, stems) = match export.source {
         ExportSource::ActiveTake => {
             let (scores, start_step, steps) = {
                 let take = app
@@ -123,7 +128,7 @@ pub fn execute_export_request(
                 steps,
                 output,
             )?;
-            (report, 1usize)
+            one_file(report)
         }
         ExportSource::Arrangement {
             mode,
@@ -144,7 +149,7 @@ pub fn execute_export_request(
                         app.sample_bank(),
                         output,
                     )?;
-                    (report, 1usize)
+                    one_file(report)
                 }
                 cadence_app::ExportMode::MasterAndStems => {
                     let grooves = app.filter_grooves().compiled_bank();
@@ -158,26 +163,36 @@ pub fn execute_export_request(
                             start_step,
                             steps.max(min_steps),
                         )?;
-                    let count = 1 + stems.stem_paths.len();
-                    (stems.master_report, count)
+                    (stems.master, stems.stems)
                 }
             }
         }
     };
+    let report = &master.report;
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
     let mix = &report.mix;
-    let over = mix.peak.iter().any(|&peak| peak > 1.0);
+    let over = std::iter::once(&master).chain(&stems).filter_map(|file| {
+        let mix = &file.report.mix;
+        let peak = mix.peak[0].max(mix.peak[1]);
+        (peak > 1.0).then(|| cadence_app::Overshoot {
+            file: file
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            db: cadence_core::dsp::lin_to_db_f64(peak),
+            samples: mix.full_scale_samples,
+        })
+    });
     Ok(cadence_app::ExportSummary {
         target: export.destination.path().display().to_string(),
-        files_written,
+        files_written: 1 + stems.len(),
         duration_sec,
         peak_left_db: cadence_core::dsp::lin_to_db_f64(mix.peak[0]),
         peak_right_db: cadence_core::dsp::lin_to_db_f64(mix.peak[1]),
         rms_db: cadence_core::dsp::stereo_rms_db(mix.rms),
-        clips: match over && export.format.clips() {
-            true => mix.full_scale_samples,
-            false => 0,
-        },
+        over: over.collect(),
         format: export.format,
         sample_rate: report.sample_rate,
     })
@@ -658,6 +673,72 @@ mod tests {
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
     use cadence_core::wav::WavFormat;
+
+    #[test]
+    fn an_export_names_a_stem_that_clips_under_a_master_that_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut proj = Project::empty();
+        proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
+        proj.nodes.push(Node::named(
+            1,
+            "Hit",
+            NodeBody::Notes {
+                length_steps: 16,
+                events: vec![NoteEvent::degree(0, 1).with_velocity(Velocity::new(1.0).unwrap())],
+            },
+        ));
+        // Two recordings that cancel each other, both turned up.
+        for (id, name, level) in [(1, "Up", 0.9_f32), (2, "Down", -0.9)] {
+            let wave: Vec<f32> = (0..2_048)
+                .map(|i| (i as f32 * 0.15).sin() * level)
+                .collect();
+            let path = dir.path().join(format!("{name}.wav"));
+            let meta = SampleMetadata::default();
+            write_wav_with_metadata(&path, &wave, None, 8_000, WavFormat::Float32, &meta).unwrap();
+            let mut patch = RackPatch::default_sampler();
+            let (_, _, sampler) = patch.sampler_modules_mut().next().unwrap();
+            sampler.path = Some(format!("./{name}.wav"));
+            let mut rack = Rack::voice(id, name, patch);
+            rack.out.gain = 2.0;
+            proj.racks.push(rack);
+            let mut lane = Lane::new(id, name, id);
+            lane.placements.push(Placement::new(id, 1, 0, 16));
+            proj.lanes.push(lane);
+        }
+        proj.master.out.gain = 2.0;
+
+        let project_path = dir.path().join("song.json");
+        let library = SampleLibrary::from_roots_only(&[], Some(&project_path));
+        let mut app = App::with_host_io(
+            proj,
+            cadence_core::mixer::LiveFlags::default(),
+            project_path,
+            library,
+            FormatsHostIo::os(dir.path().join("config.json")),
+        )
+        .unwrap();
+        let folder = dir.path().join("stems");
+        let summary = execute_export_request(
+            &mut app,
+            &ExportRequest {
+                destination: cadence_app::Approved::unused(&folder),
+                source: ExportSource::Arrangement {
+                    mode: cadence_app::ExportMode::MasterAndStems,
+                    start_step: 0,
+                    steps: 16,
+                },
+                format: WavFormat::Pcm24,
+                sample_rate: 8_000,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.files_written, 3);
+        assert!(summary.peak_left_db < -60.0, "{summary:?}");
+        let over: Vec<_> = summary.over.iter().map(|over| &*over.file).collect();
+        assert_eq!(over, ["01-Up.wav", "02-Down.wav"]);
+        assert!(summary.clipped());
+        assert!(summary.over.iter().all(|over| over.db > 1.0));
+    }
 
     #[test]
     fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {

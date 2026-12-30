@@ -40,12 +40,6 @@ impl StereoSignalMeter {
         self.observe_stored(frame.map(|s| f64::from(sanitize_sample(s))));
     }
 
-    /// Measure the actual encoded samples using the symmetric Cadence i16 scale.
-    #[inline]
-    pub fn observe_pcm16(&mut self, pcm: [i16; 2]) {
-        self.observe_stored(pcm.map(|sample| f64::from(sample) / f64::from(i16::MAX)));
-    }
-
     /// Measure a frame as a [WAV writer](crate::wav::WavWriter::write_frame) stored it.
     #[inline]
     pub fn observe_stored(&mut self, frame: [f64; 2]) {
@@ -138,7 +132,7 @@ mod tests {
     #[test]
     fn full_scale_overload_and_invalid_samples_are_distinct() {
         let mut meter = StereoSignalMeter::default();
-        meter.observe_pcm16([i16::MAX, -i16::MAX]);
+        meter.observe_stored([i16::MAX, -i16::MAX].map(crate::dsp::pcm_i16_level));
         assert_eq!(meter.full_scale_samples(), 2);
         assert_eq!(meter.peak_db(), 0.0);
         assert!(!meter.clipped());

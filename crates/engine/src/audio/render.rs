@@ -4,8 +4,8 @@ use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{
-    apply_stereo_edge_fades, linear_fade_out_gain, quantize_pcm_i16, sanitize_sample,
-    StereoSignalMeter, AUDIO_SUB_BLOCK_FRAMES,
+    apply_stereo_edge_fades, linear_fade_out_gain, pcm_i16_level, quantize_pcm_i16,
+    sanitize_sample, StereoSignalMeter, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::{BarMap, Project};
@@ -429,6 +429,7 @@ fn write_stereo_wav<T>(
     spec: WavSpec,
     write_samples: impl FnOnce(&mut StereoWav<'_>) -> Result<T>,
 ) -> Result<T> {
+    spec.check(2)?;
     destination.write_with(|file| {
         let mut wav = WavWriter::new(std::io::BufWriter::new(file), spec, &[])
             .context("Starting WAV file")?;
@@ -652,7 +653,7 @@ impl<'a> RenderPlan<'a> {
         let report = self.render(|stereo, faded| {
             let pcm = faded.map(quantize_pcm_i16);
             frames.push(select(stereo, pcm));
-            Ok(pcm.map(|level| f64::from(level) / f64::from(i16::MAX)))
+            Ok(pcm.map(pcm_i16_level))
         })?;
         Ok((report, frames))
     }
@@ -661,7 +662,7 @@ impl<'a> RenderPlan<'a> {
     fn measure(self, mut observe: impl FnMut([f32; 2])) -> Result<RenderReport> {
         self.render(|stereo, faded| {
             observe(stereo);
-            Ok(faded.map(|sample| f64::from(quantize_pcm_i16(sample)) / f64::from(i16::MAX)))
+            Ok(faded.map(|sample| pcm_i16_level(quantize_pcm_i16(sample))))
         })
     }
 
@@ -790,9 +791,15 @@ pub fn render_bounce_wav(
 /// Output paths and master telemetry from a multi-track stem export.
 #[derive(Clone, Debug)]
 pub struct StemExportSummary {
-    pub master_path: std::path::PathBuf,
-    pub stem_paths: Vec<std::path::PathBuf>,
-    pub master_report: RenderReport,
+    pub master: RenderedFile,
+    pub stems: Vec<RenderedFile>,
+}
+
+/// One file of an export, and what it holds.
+#[derive(Clone, Debug)]
+pub struct RenderedFile {
+    pub path: std::path::PathBuf,
+    pub report: RenderReport,
 }
 
 /// Export `00-Master.wav` plus one isolated stereo WAV per active `Audio` channel
@@ -920,20 +927,20 @@ fn render_stems_inner(
         }
     }
 
-    let mut master_report = None;
-    for (idx, outcome) in outcomes.into_iter().enumerate() {
-        let report =
-            outcome.with_context(|| format!("Missing render result for stem job {idx}"))??;
-        if idx == 0 {
-            master_report = Some(report);
-        }
-    }
-    let master_report = master_report.context("Missing master render report")?;
-
+    let mut reports = outcomes.into_iter().enumerate().map(|(idx, outcome)| {
+        outcome.with_context(|| format!("Missing render result for stem job {idx}"))?
+    });
+    let mut rendered = |path| {
+        let report = reports.next().context("Missing render report")??;
+        Ok::<_, anyhow::Error>(RenderedFile { path, report })
+    };
     Ok(StemExportSummary {
-        master_path: files.master,
-        stem_paths: files.stems.into_iter().map(|stem| stem.path).collect(),
-        master_report,
+        master: rendered(files.master)?,
+        stems: files
+            .stems
+            .into_iter()
+            .map(|stem| rendered(stem.path))
+            .collect::<Result<_>>()?,
     })
 }
 

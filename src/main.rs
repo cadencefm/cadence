@@ -1021,7 +1021,7 @@ fn run() -> Result<()> {
         )?;
         eprintln!(
             "Rendered Master + {} channel stems ({} bars @ {} Hz) to {}",
-            stems.stem_paths.len(),
+            stems.stems.len(),
             bars,
             args.sample_rate,
             stems_dir.display()
@@ -1133,6 +1133,26 @@ mod cli_tests {
         let explicit =
             Args::try_parse_from(["cadence", "--silent", "--ctl", "/tmp/cadence.sock"]).unwrap();
         assert_eq!(explicit.ctl.as_deref(), Some("/tmp/cadence.sock"));
+    }
+
+    #[test]
+    fn renders_are_24_bit_and_16_bit_ones_dithered_unless_told_otherwise() {
+        let destination = Destination::unused("song.wav");
+        let format = |flags: &[&str]| {
+            let args = ["cadence", "--render", "song.wav"].iter().chain(flags);
+            let args = Args::try_parse_from(args).unwrap();
+            args.wav_output(&destination).format
+        };
+        assert_eq!(format(&[]), WavFormat::Pcm24);
+        assert_eq!(
+            format(&["--bit-depth", "16"]),
+            WavFormat::Pcm16 { dither: true }
+        );
+        assert_eq!(
+            format(&["--bit-depth", "16", "--no-dither"]),
+            WavFormat::Pcm16 { dither: false }
+        );
+        assert_eq!(format(&["--bit-depth", "32"]), WavFormat::Float32);
     }
 
     #[test]

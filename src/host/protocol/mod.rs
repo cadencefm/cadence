@@ -946,7 +946,12 @@ fn finish_state_response(
                 "peak_left_db": summary.peak_left_db,
                 "peak_right_db": summary.peak_right_db,
                 "rms_db": summary.rms_db,
-                "clips": summary.clips,
+                "clipped": summary.clipped(),
+                "over": summary.over.iter().map(|over| serde_json::json!({
+                    "file": over.file,
+                    "db": over.db,
+                    "samples": over.samples,
+                })).collect::<Vec<_>>(),
                 "depth": summary.format.depth().slug(),
                 "sample_rate": summary.sample_rate,
             });

@@ -681,7 +681,8 @@ fn verify_listen_wav(path: &Path, listen: &Value) {
     let mut samples = reader.samples::<i16>();
     let mut file = StereoSignalMeter::default();
     while let Some(left) = samples.next() {
-        file.observe_pcm16([left.unwrap(), samples.next().unwrap().unwrap()]);
+        let frame = [left.unwrap(), samples.next().unwrap().unwrap()];
+        file.observe_stored(frame.map(cadence_core::dsp::pcm_i16_level));
     }
     let wav = &listen["wav"];
     assert_eq!(wav["frames"], file.frames());

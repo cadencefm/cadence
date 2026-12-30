@@ -1149,11 +1149,11 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     .unwrap();
     assert!(
         !report
-            .stem_paths
+            .stems
             .iter()
-            .any(|p| p.to_string_lossy().contains(&voice_name)),
+            .any(|stem| stem.path.to_string_lossy().contains(&voice_name)),
         "Voice rack routed through muted grandparent Bus must be skipped in stems: {:?}",
-        report.stem_paths
+        report.stems
     );
 }
 

@@ -434,6 +434,8 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
     assert_eq!(loaded_cfg, cfg);
 
     let minimal = parse_user_config_json(b"{}").unwrap();
+    assert_eq!(minimal, UserConfig::default());
+    assert!(minimal.export_dither);
     assert_eq!(
         minimal.window_dimensions(),
         (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)

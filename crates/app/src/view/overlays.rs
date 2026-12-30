@@ -824,26 +824,26 @@ impl App {
                 if clips || !playable {
                     preview_tone = FileHubBadgeTone::Warning;
                 }
-                let preview = if clips {
-                    format!(
-                        "Master went over 0 dB while playing, and {} clips there · turn Master down or choose 32-bit float",
-                        config.export_depth.label()
-                    )
-                } else if hub.export_scope == crate::ExportScopeKind::ActiveTake {
-                    if playable {
-                        "Stereo playback of the recorded performance with two bars for effect tails"
-                            .to_owned()
-                    } else {
+                let preview = match hub.export_scope {
+                    crate::ExportScopeKind::ActiveTake if !playable => {
                         "Record or open a take before rendering".to_owned()
                     }
-                } else if playable {
-                    format!(
+                    _ if !playable => {
+                        "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
+                    }
+                    _ if clips => format!(
+                        "Master went over 0 dB while playing, and {} clips there · turn Master down or choose 32-bit float",
+                        config.export_depth.label()
+                    ),
+                    crate::ExportScopeKind::ActiveTake => {
+                        "Stereo playback of the recorded performance with two bars for effect tails"
+                            .to_owned()
+                    }
+                    _ => format!(
                         "Ready to render \"{}\" @ {:.1} BPM",
                         self.doc().project().title,
                         self.doc().project().bpm.as_f64()
-                    )
-                } else {
-                    "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
+                    ),
                 };
                 (rows, preview)
             }

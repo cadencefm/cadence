@@ -3591,6 +3591,27 @@ mod tests {
     }
 
     #[test]
+    fn a_scripted_export_is_24_bit_and_a_16_bit_one_dithered_unless_told_otherwise() {
+        let format = |fields: &str| {
+            let json = format!(r#"{{"op":"export","path":"song.wav"{fields}}}"#);
+            match parse_action_json(&json).unwrap() {
+                Action::Export { format, .. } => format,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(format(""), WavFormat::Pcm24);
+        assert_eq!(
+            format(r#","depth":"16_bit""#),
+            WavFormat::Pcm16 { dither: true }
+        );
+        assert_eq!(
+            format(r#","depth":"16_bit","dither":false"#),
+            WavFormat::Pcm16 { dither: false }
+        );
+        assert_eq!(format(r#","depth":"32_bit_float""#), WavFormat::Float32);
+    }
+
+    #[test]
     fn wire_key_sequence_rejects_bad_entries_and_round_trips() {
         assert!(parse_key_sequence_json(r#"["Entr"]"#).is_err());
         assert!(parse_key_sequence_json(r#"[{"text":"hi","extra":1}]"#).is_err());

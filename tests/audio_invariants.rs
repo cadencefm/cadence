@@ -1533,7 +1533,7 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
     fn level_db(frames: &[[i16; 2]]) -> f64 {
         let mut meter = StereoSignalMeter::default();
         for frame in frames {
-            meter.observe_pcm16(*frame);
+            meter.observe_stored(frame.map(cadence_core::dsp::pcm_i16_level));
         }
         meter.rms_db()
     }

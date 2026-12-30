@@ -168,23 +168,41 @@ pub struct ExportSummary {
     pub peak_left_db: f64,
     pub peak_right_db: f64,
     pub rms_db: f64,
-    /// Samples that the file cuts off at full scale.
-    pub clips: u64,
+    /// Every file above full scale. A stem can go over when the full mix doesn't.
+    pub over: Vec<Overshoot>,
     pub format: WavFormat,
     pub sample_rate: u32,
 }
 
+/// A file whose mix went above full scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overshoot {
+    pub file: String,
+    pub db: f64,
+    pub samples: u64,
+}
+
 impl ExportSummary {
-    /// Whether the file holds the mix as it was, and how far to turn it down if not.
+    /// Whether a file lost its peaks.
+    pub fn clipped(&self) -> bool {
+        self.format.clips() && !self.over.is_empty()
+    }
+
+    /// Whether the files hold the mix as it was, and how far to turn it down if not.
     pub fn headroom(&self) -> String {
+        let Some(worst) = self.over.iter().max_by(|a, b| a.db.total_cmp(&b.db)) else {
+            return "no clipping".into();
+        };
         // Rounded up, so that turning down by this much is always enough.
-        let over = (self.peak_left_db.max(self.peak_right_db) * 10.0).ceil() / 10.0;
-        if self.clips > 0 {
-            format!("clipped by {over:.1} dB in {} samples", self.clips)
-        } else if over > 0.0 {
-            format!("{over:.1} dB above full scale, kept")
-        } else {
-            "no clipping".into()
+        let db = (worst.db * 10.0).ceil() / 10.0;
+        let place = match (self.files_written, self.over.len()) {
+            (1, _) => format!(" in {} samples", worst.samples),
+            (_, 1) => format!(" in {}", worst.file),
+            (_, files) => format!(" in {}, the most of {files} files", worst.file),
+        };
+        match self.format.clips() {
+            true => format!("clipped by {db:.1} dB{place}"),
+            false => format!("{db:.1} dB above full scale{place}, kept"),
         }
     }
 }
@@ -981,6 +999,19 @@ mod tests {
     }
 
     #[test]
+    fn a_device_faster_than_a_wav_can_be_leaves_its_rate_out() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+            active_sample_rate: 768_000,
+            ..Default::default()
+        });
+        assert_eq!(app.effective_audio_sample_rate(0), 768_000);
+        assert_eq!(app.export_sample_rates(), [44_100, 48_000, 96_000]);
+        assert!(app.preferences_mut().export_sample_rate(768_000).is_err());
+        assert!(app.config().validate().is_ok());
+    }
+
+    #[test]
     fn a_master_that_went_over_warns_before_a_file_that_would_clip_it() {
         let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
         let over = AudioSnapshot {
@@ -1001,10 +1032,22 @@ mod tests {
         app.press_keys(["Down", "Down", "Down", "Enter"]).unwrap();
         assert_eq!(app.config().export_depth, WavDepth::Float32);
         assert!(!warns(&app, &over));
+
+        // What stops the render comes first.
+        app.press_keys(["Enter", "Up", "Up", "e", "Left", "Esc"])
+            .unwrap();
+        let view = app.build_file_hub_view(&over).unwrap();
+        assert!(view.rows[1].value.starts_with("Active Take"));
+        assert_eq!(view.preview, "Record or open a take before rendering");
     }
 
     #[test]
-    fn an_export_says_how_far_to_turn_down_a_mix_that_clipped() {
+    fn an_export_says_which_file_clipped_and_how_far_to_turn_it_down() {
+        let over = |file: &str, db, samples| Overshoot {
+            file: file.into(),
+            db,
+            samples,
+        };
         let mut summary = ExportSummary {
             target: "mix.wav".into(),
             files_written: 1,
@@ -1012,14 +1055,30 @@ mod tests {
             peak_left_db: -0.2,
             peak_right_db: 2.31,
             rms_db: -9.0,
-            clips: 12,
+            over: vec![over("mix.wav", 2.31, 12)],
             format: WavFormat::Pcm24,
             sample_rate: 48_000,
         };
         assert_eq!(summary.headroom(), "clipped by 2.4 dB in 12 samples");
-        summary.clips = 0;
-        assert_eq!(summary.headroom(), "2.4 dB above full scale, kept");
-        summary.peak_right_db = 0.0;
+
+        summary.files_written = 3;
+        summary.over = vec![over("01-Kick.wav", 4.0, 9)];
+        assert_eq!(summary.headroom(), "clipped by 4.0 dB in 01-Kick.wav");
+        summary.over.push(over("02-Bass.wav", 5.2, 3));
+        assert_eq!(
+            summary.headroom(),
+            "clipped by 5.2 dB in 02-Bass.wav, the most of 2 files"
+        );
+        assert!(summary.clipped());
+
+        summary.format = WavFormat::Float32;
+        summary.over.truncate(1);
+        assert_eq!(
+            summary.headroom(),
+            "4.0 dB above full scale in 01-Kick.wav, kept"
+        );
+        assert!(!summary.clipped());
+        summary.over.clear();
         assert_eq!(summary.headroom(), "no clipping");
     }
 

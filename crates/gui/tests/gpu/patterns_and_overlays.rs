@@ -731,7 +731,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             peak_left_db: 1.9,
             peak_right_db: 2.3,
             rms_db: -11.4,
-            clips: 1_204,
+            over: vec![cadence_app::Overshoot {
+                file: "03-Lead.wav".into(),
+                db: 2.3,
+                samples: 1_204,
+            }],
             format: cadence_core::wav::WavFormat::Pcm24,
             sample_rate: 48_000,
         });
@@ -1548,7 +1552,11 @@ fn gpu_export_tab_warns_and_reports_across_text_scales() {
                     peak_left_db: 1.9,
                     peak_right_db: 2.3,
                     rms_db: -11.4,
-                    clips: 1_204,
+                    over: vec![cadence_app::Overshoot {
+                        file: "material-sketch.wav".into(),
+                        db: 2.3,
+                        samples: 1_204,
+                    }],
                     format: app.config().export_format(),
                     sample_rate: 48_000,
                 });
