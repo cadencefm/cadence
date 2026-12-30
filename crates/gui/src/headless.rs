@@ -9,6 +9,7 @@ use crate::gpu::GpuRenderer;
 use crate::theme::{Color, Theme};
 use anyhow::{Context, Result};
 use cadence_app::view::FrameView;
+use std::sync::Mutex;
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MIN_GPU_TARGET_DIM_PX: u32 = 64;
@@ -55,6 +56,39 @@ pub fn save_rgba8_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u
     Ok(())
 }
 
+/// The device that every headless renderer in this process draws with.
+///
+/// Vulkan lets threads open and close devices at the same time, but loader 1.4.341 frees its
+/// driver and device records while calls on other threads still read them. Opening one device and
+/// keeping it means nothing is freed while a renderer is working.
+fn shared_device() -> Result<(wgpu::Device, wgpu::Queue)> {
+    static OPEN: Mutex<Option<(wgpu::Device, wgpu::Queue)>> = Mutex::new(None);
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(shared) = open.as_ref() {
+        return Ok(shared.clone());
+    }
+    let shared = pollster::block_on(open_device())?;
+    Ok(open.insert(shared).clone())
+}
+
+async fn open_device() -> Result<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+        .context("No GPU adapter available for headless wgpu rendering")?;
+    adapter
+        .request_device(&wgpu::DeviceDescriptor::default())
+        .await
+        .context("Failed to request wgpu device")
+}
+
+/// An offscreen renderer with its own target and buffers, drawing with the process's one device.
 pub struct HeadlessGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -68,26 +102,9 @@ pub struct HeadlessGpu {
 
 impl HeadlessGpu {
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        pollster::block_on(Self::new_async(width, height))
-    }
-
-    async fn new_async(width: u32, height: u32) -> Result<Self> {
         let width = width.max(MIN_GPU_TARGET_DIM_PX);
         let height = height.max(MIN_GPU_TARGET_DIM_PX);
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .context("No GPU adapter available for headless wgpu rendering")?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .context("Failed to request wgpu device")?;
+        let (device, queue) = shared_device()?;
 
         let (target_tex, target_view) = create_offscreen_target(&device, width, height);
         let renderer = GpuRenderer::new(&device, &queue, OFFSCREEN_FORMAT, width, height);
@@ -349,4 +366,30 @@ pub(crate) fn create_offscreen_target_with_format(
 
 fn align_up(value: u32, align: u32) -> u32 {
     value.div_ceil(align) * align
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderers_opened_on_different_threads_draw_with_one_device() {
+        let opened: Result<Vec<_>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| HeadlessGpu::new(MIN_GPU_TARGET_DIM_PX, 96)))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let renderers = match opened {
+            Ok(renderers) => renderers,
+            Err(error) => {
+                eprintln!("Skipping GPU render. {error:#}");
+                return;
+            }
+        };
+        for renderer in &renderers[1..] {
+            assert!(renderer.device == renderers[0].device);
+            assert!(renderer.queue == renderers[0].queue);
+        }
+    }
 }
