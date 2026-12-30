@@ -1546,17 +1546,19 @@ fn gpu_export_tab_warns_and_reports_across_text_scales() {
                 .unwrap();
                 app.open_file_hub(FileHubTab::Export);
                 app.record_export_summary(ExportSummary {
-                    target: "/virtual/studio/material-sketch.wav".into(),
-                    files_written: 1,
+                    target: "/virtual/studio/material-sketch-stems".into(),
+                    files_written: 9,
                     duration_sec: 120.0,
                     peak_left_db: 1.9,
                     peak_right_db: 2.3,
                     rms_db: -11.4,
-                    over: vec![cadence_app::Overshoot {
-                        file: "material-sketch.wav".into(),
-                        db: 2.3,
-                        samples: 1_204,
-                    }],
+                    over: [("00-Master.wav", 2.3), ("03-Chamber Strings.wav", 12.4)]
+                        .map(|(file, db)| cadence_app::Overshoot {
+                            file: file.into(),
+                            db,
+                            samples: 1_204,
+                        })
+                        .into(),
                     format: app.config().export_format(),
                     sample_rate: 48_000,
                 });
