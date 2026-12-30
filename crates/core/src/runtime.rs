@@ -489,7 +489,10 @@ pub enum TransportIntent {
         step: u64,
     },
     /// End every sounding source and let its tails ring. Playback and position stay as they are.
-    FadeSources,
+    /// With `or_rings`, when no source is left to end, fade what they left ringing in the racks.
+    FadeSources {
+        or_rings: bool,
+    },
 }
 
 /// A rack-local control signal. Silence is a valid sample, distinct from a missing or bypassed source.

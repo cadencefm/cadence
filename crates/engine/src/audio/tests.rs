@@ -2009,7 +2009,7 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
             }
             assert!(stage.heard_within(300), "{name} never sounded");
             let step = stage.next_step();
-            stage.send(TransportIntent::FadeSources);
+            stage.send(TransportIntent::FadeSources { or_rings: false });
             // Letting go of the key afterwards must not cut the tail it left.
             stage.key(KeyAction::Release, 60);
             assert_eq!(stage.next_step(), step, "{name} moved the playhead");
@@ -2027,6 +2027,64 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
 }
 
 #[test]
+fn a_rack_that_feeds_itself_rings_until_a_second_fade() {
+    use cadence_core::rack::{DriveModule, FilterModule, InPort, PatchCable, RackModule};
+    // After the amplifier, a filter and a drive feed each other.
+    let mut rack = RackPatch::default_synth();
+    let zone = &mut rack.zones[0];
+    let out = zone.out_module().unwrap().id;
+    let (filter, drive) = (40, 41);
+    for cable in &mut zone.cables {
+        if cable.to_module == out && cable.to_port == InPort::In {
+            cable.to_module = filter;
+        }
+    }
+    zone.modules.push(RackModule::new(
+        filter,
+        "Ring",
+        ModuleKind::Filter(FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 900.0,
+            resonance: 0.6,
+            ..FilterModule::default()
+        }),
+    ));
+    zone.modules.push(RackModule::new(
+        drive,
+        "Feed",
+        ModuleKind::Drive(DriveModule {
+            drive: 0.4,
+            ..DriveModule::default()
+        }),
+    ));
+    zone.cables.extend([
+        PatchCable::new(40, filter, drive, InPort::In, 1.0),
+        PatchCable::new(41, drive, filter, InPort::In, 2.0),
+        PatchCable::new(42, drive, out, InPort::In, 1.0),
+    ]);
+
+    let mut stage = SourceStage::new("filter and drive", rack);
+    stage.key(KeyAction::Press, 60);
+    assert!(stage.heard_within(300));
+    // Pausing the song ends the note and leaves the loop alone, however often it is sent.
+    for _ in 0..2 {
+        stage.send(TransportIntent::FadeSources { or_rings: false });
+        stage.heard_within(5_000);
+        assert!(stage.heard_within(100), "the loop stopped by itself");
+    }
+    stage.send(TransportIntent::FadeSources { or_rings: true });
+    stage.heard_within(1_000);
+    assert!(!stage.heard_within(100), "the loop rings on");
+
+    // With a note held as well, the first fade is for the note.
+    stage.key(KeyAction::Press, 62);
+    stage.heard_within(300);
+    stage.send(TransportIntent::FadeSources { or_rings: true });
+    stage.heard_within(1_000);
+    assert!(stage.heard_within(100), "the tail was cut with the note");
+}
+
+#[test]
 fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
     for (name, rack, rings, _) in racks_with_every_kind_of_source() {
         let mut stage = SourceStage::new(name, rack);
@@ -2036,7 +2094,7 @@ fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
             "{name} never sounded"
         );
         assert!(stage.shared.audition_active(), "{name}");
-        stage.send(TransportIntent::FadeSources);
+        stage.send(TransportIntent::FadeSources { or_rings: false });
         assert!(!stage.shared.audition_active(), "{name}");
         stage.heard_within(SETTLE_MS);
         assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
@@ -2055,7 +2113,7 @@ fn fading_sources_never_brings_back_a_note_that_is_ending() {
             stage.key(KeyAction::Release, 60);
             stage.heard_within(5);
             if fade {
-                stage.send(TransportIntent::FadeSources);
+                stage.send(TransportIntent::FadeSources { or_rings: false });
             }
             stage.peak_within(20)
         };
@@ -2075,7 +2133,7 @@ fn fading_sources_forgets_held_keys() {
     stage.key(KeyAction::Press, 60);
     stage.key(KeyAction::Press, 64);
     assert!(stage.heard_within(200));
-    stage.send(TransportIntent::FadeSources);
+    stage.send(TransportIntent::FadeSources { or_rings: false });
     stage.heard_within(2_500);
     // Letting go of the next key would otherwise return to one that was held before the fade.
     stage.key(KeyAction::Press, 67);

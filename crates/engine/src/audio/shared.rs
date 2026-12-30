@@ -60,7 +60,7 @@ pub(super) fn pack_transport_intent(intent: TransportIntent) -> u64 {
         TransportIntent::Play { playing } => 1 | (u64::from(playing) << 2),
         TransportIntent::Seek { step } => 2 | ((step & TRANSPORT_STEP_MASK) << 2),
         TransportIntent::Reset { step } => 3 | ((step & TRANSPORT_STEP_MASK) << 2),
-        TransportIntent::FadeSources => 0,
+        TransportIntent::FadeSources { or_rings } => u64::from(or_rings) << 2,
     }
 }
 
@@ -75,7 +75,9 @@ pub(super) fn unpack_transport_intent(bits: u64) -> TransportIntent {
         3 => TransportIntent::Reset {
             step: (bits >> 2) & TRANSPORT_STEP_MASK,
         },
-        _ => TransportIntent::FadeSources,
+        _ => TransportIntent::FadeSources {
+            or_rings: bits & 4 != 0,
+        },
     }
 }
 

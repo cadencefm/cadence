@@ -351,11 +351,22 @@ impl VoicePool {
         }
     }
 
-    /// End every source that is sounding, however it was started. What it feeds rings on.
-    pub(super) fn end_sources(&mut self) {
+    /// End every source that is sounding, however it was started. What it feeds rings on. With
+    /// `or_rings`, when that ring is all there is, fade it: a patch that feeds itself may never
+    /// fall silent.
+    pub(super) fn end_sources(&mut self, or_rings: bool) {
+        let only_rings = or_rings
+            && self.active_voices[..self.active_voice_count]
+                .iter()
+                .filter_map(|&slot| self.voices.get(usize::from(slot)))
+                .all(|voice| voice.modular.sources_ended());
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
-                voice.end_sources();
+                if only_rings {
+                    voice.end_ring();
+                } else {
+                    voice.end_sources();
+                }
             }
         }
         self.held_notes.fill(HeldNotes::default());

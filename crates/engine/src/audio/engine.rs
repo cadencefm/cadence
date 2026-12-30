@@ -549,7 +549,7 @@ impl Engine {
             TransportIntent::Play { playing: false } => self.stop_playing(),
             TransportIntent::Seek { step } => self.seek_to_step(step),
             TransportIntent::Reset { step } => self.hard_reset(step, sequence),
-            TransportIntent::FadeSources => self.voice_pool.end_sources(),
+            TransportIntent::FadeSources { or_rings } => self.voice_pool.end_sources(or_rings),
         }
     }
 
