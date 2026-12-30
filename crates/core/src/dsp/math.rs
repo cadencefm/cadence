@@ -655,8 +655,8 @@ pub enum BypassStep {
     Active(f64),
 }
 
-/// Shared click-free `1.5 ms` bypass crossfader and idle state machine composed by all
-/// 8 native [`crate::dsp::StereoEffect`] processors.
+/// Shared click-free bypass crossfader and idle state machine composed by all 8 native
+/// [`crate::dsp::StereoEffect`] processors, which fade over `1.5 ms`, and by the DC Block switches.
 #[derive(Clone, Copy, Debug)]
 pub struct BypassFader {
     wet: Smoother,
@@ -666,8 +666,14 @@ pub struct BypassFader {
 impl BypassFader {
     #[inline]
     pub fn new(sample_rate: f64) -> Self {
+        Self::over(BYPASS_FADE_MS, sample_rate)
+    }
+
+    /// A fader that takes `fade_ms` to cross.
+    #[inline]
+    pub fn over(fade_ms: f32, sample_rate: f64) -> Self {
         Self {
-            wet: Smoother::new(1.0, BYPASS_FADE_MS, sample_rate),
+            wet: Smoother::new(1.0, fade_ms, sample_rate),
             was_active: false,
         }
     }
@@ -729,12 +735,19 @@ impl BypassFader {
     /// Advance bypass state by one audio sample.
     #[inline]
     pub fn step(&mut self, bypassed: bool) -> BypassStep {
+        self.advance(bypassed, 1)
+    }
+
+    /// Advance bypass state by `frames` at once, and return where that many steps would end.
+    #[inline]
+    pub fn advance(&mut self, bypassed: bool, frames: usize) -> BypassStep {
         if bypassed && !self.was_active {
             self.wet.snap(0.0);
             return BypassStep::Idle;
         }
         self.wet.set_target(if bypassed { 0.0 } else { 1.0 });
-        let w = self.wet.next();
+        self.wet.advance_silent(frames);
+        let w = self.wet.current();
         if bypassed && w <= BYPASS_SETTLE_EPS {
             self.wet.snap(0.0);
             return BypassStep::SettledBypass;

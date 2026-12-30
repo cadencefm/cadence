@@ -1,9 +1,11 @@
 //! Only distortion takes the oversampled path. The complementary clean
 //! component and the dry side of Mix always use the current input frame.
 use super::DriveShaperCoeffs;
-use crate::dsp::biquad::DcBlock;
+use crate::dsp::biquad::DC_BLOCK_SWITCH_MS;
 use crate::dsp::math::{
-    mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_f64, Smoother, LIN_FLOOR_F64,
+    flush_denormal_f64, mix_stereo_f64, one_pole_alpha_secs, sanitize_clamp_f64,
+    sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep, Smoother, LIN_FLOOR_F64,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::dsp::tone::{tone_response_db, Tone, TONE_MAX_HZ};
 use crate::mixer::{DriveMode, DrivePatch};
@@ -79,6 +81,79 @@ impl Channel {
     }
 }
 
+/// DC Block for the driven part alone. It estimates the offset in proportion to how much of that
+/// part is heard, because filtering before a moving blend would bring some of the offset back.
+/// The estimate holds while a cable swings Drive through zero.
+#[derive(Clone, Copy, Debug)]
+struct Offset {
+    mean: [f64; 2],
+    alpha: f64,
+    switch: BypassFader,
+    amount: f64,
+}
+
+impl Offset {
+    /// The corner with the driven part at full strength. A lighter Drive lowers it.
+    const CORNER_HZ: f64 = 8.0;
+
+    fn new(rate: f64) -> Self {
+        Self {
+            mean: [0.0; 2],
+            alpha: one_pole_alpha_secs(
+                1.0 / sanitize_sample_rate(rate),
+                1.0 / (std::f64::consts::TAU * Self::CORNER_HZ),
+            ),
+            switch: BypassFader::over(DC_BLOCK_SWITCH_MS, rate),
+            amount: 0.0,
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self, on: bool, frames: usize) {
+        self.amount = match self.switch.advance(!on, frames) {
+            BypassStep::Idle => 0.0,
+            BypassStep::SettledBypass => {
+                self.clear();
+                self.switch.mark_idle();
+                0.0
+            }
+            BypassStep::Active(amount) => amount,
+        };
+    }
+
+    #[inline]
+    fn remove(&mut self, mut signal: [f64; 2], weight: f64) -> [f64; 2] {
+        if self.amount == 0.0 {
+            return signal;
+        }
+        for (value, mean) in signal.iter_mut().zip(&mut self.mean) {
+            // Let a silent branch drain at full speed even at low Mix.
+            let heard = if value.abs() < TAIL_SILENCE_FLOOR_F64 {
+                1.0
+            } else {
+                weight
+            };
+            let offset = *mean;
+            *mean = flush_denormal_f64(offset + self.alpha * heard * (*value - offset));
+            *value -= offset * self.amount;
+        }
+        signal
+    }
+
+    fn clear(&mut self) {
+        self.mean = [0.0; 2];
+    }
+
+    fn reset(&mut self) {
+        self.clear();
+        self.switch.reset();
+    }
+
+    fn quiet(&self) -> bool {
+        self.mean.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+    }
+}
+
 const MODES: usize = DriveMode::ALL.len();
 
 /// Each mode keeps its share through a retarget. Switching back before
@@ -127,7 +202,7 @@ impl Modes {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DriveCircuit {
     channels: [Channel; 2],
-    dc_block: DcBlock,
+    offset: Offset,
     modes: Modes,
     tone: Tone,
     tone_hz: f64,
@@ -142,7 +217,7 @@ impl DriveCircuit {
     pub(super) fn new(sample_rate: f64, tone_hz: f64) -> Self {
         Self {
             channels: Default::default(),
-            dc_block: DcBlock::new(sample_rate),
+            offset: Offset::new(sample_rate),
             modes: Modes::new(sample_rate),
             tone: Tone::new(tone_hz, sample_rate),
             tone_hz,
@@ -160,7 +235,7 @@ impl DriveCircuit {
 
     pub(super) fn set_tone(&mut self, rate: f64, hz: f64) {
         if rate != self.sample_rate {
-            self.dc_block = DcBlock::new(rate);
+            self.offset = Offset::new(rate);
             self.modes = Modes::new(rate);
         }
         if rate != self.sample_rate || hz != self.tone_hz {
@@ -172,28 +247,31 @@ impl DriveCircuit {
 
     pub(super) fn reset(&mut self) {
         self.modes.target = None;
-        self.dc_block.reset();
         self.clear_signal();
+        self.offset.reset();
     }
 
     fn clear_signal(&mut self) {
         self.channels = Default::default();
+        self.offset.clear();
         self.had_cv = false;
         self.tone.clear();
         self.active = false;
     }
 
     pub(super) fn quiet(&self) -> bool {
-        self.dc_block.quiet()
-            && (!self.active || self.channels.iter().all(Channel::quiet) && self.tone.quiet())
+        !self.active
+            || self.channels.iter().all(Channel::quiet) && self.offset.quiet() && self.tone.quiet()
     }
 
-    pub(super) fn advance_silent(&mut self, mode: DriveMode, frames: usize) {
+    pub(super) fn advance_silent(&mut self, mode: DriveMode, dc_block: bool, frames: usize) {
         self.modes.advance(mode, frames);
-        self.dc_block.advance_silent(frames);
+        self.offset.advance(dc_block, frames);
     }
 
     /// Remember the input for interpolation through a CV zero crossing.
+    /// Two consecutive silent samples distinguish silence from a single
+    /// waveform crossing. Never carry an offset into the next attack.
     fn track_cv_crossing(&mut self, dry: [f64; 2]) {
         if self.active {
             for channel in &mut self.channels {
@@ -202,23 +280,24 @@ impl DriveCircuit {
             self.tone.clear();
             self.active = false;
         }
-        for (input, channel) in dry.into_iter().zip(&mut self.channels) {
+        for ((input, channel), mean) in dry
+            .into_iter()
+            .zip(&mut self.channels)
+            .zip(&mut self.offset.mean)
+        {
+            if input.abs() < TAIL_SILENCE_FLOOR_F64 && channel.last.abs() < TAIL_SILENCE_FLOOR_F64 {
+                *mean = 0.0;
+            }
             channel.last = input;
         }
     }
 
     #[inline]
     pub(super) fn process(&mut self, input: [f64; 2], frame: DriveFrame, cv: f64) -> [f64; 2] {
-        let dc_block = frame.dc_block;
-        let out = self.shape(input, frame, cv);
-        self.dc_block.process(out, dc_block)
-    }
-
-    #[inline]
-    fn shape(&mut self, input: [f64; 2], frame: DriveFrame, cv: f64) -> [f64; 2] {
         let dry = input.map(sanitize_sample_f64);
         let drive = sanitize_clamp_f64(frame.drive + cv, 0.0, 1.0, 0.0);
         self.modes.advance(frame.mode, 1);
+        self.offset.advance(frame.dc_block, 1);
         let modulated = self.had_cv || cv != 0.0;
         self.had_cv = cv != 0.0;
         if !engaged(drive, frame.mix) {
@@ -226,7 +305,10 @@ impl DriveCircuit {
             // control or fully dry Mix must leave no history to wake up.
             if modulated && frame.mix > LIN_FLOOR_F64 {
                 self.track_cv_crossing(dry);
-            } else if self.active || self.channels.iter().any(|ch| ch.last != 0.0) {
+            } else if self.active
+                || self.channels.iter().any(|ch| ch.last != 0.0)
+                || self.offset.mean != [0.0; 2]
+            {
                 self.clear_signal();
             }
             return if frame.gain == 1.0 {
@@ -249,7 +331,8 @@ impl DriveCircuit {
             self.render_transition(dry, drive, asym)
         };
         let toned = self.tone.process(driven);
-        let wet = mix_stereo_f64(dry, toned, weight);
+        let centered = self.offset.remove(toned, weight);
+        let wet = mix_stereo_f64(dry, centered, weight);
         mix_stereo_f64(dry, wet.map(|x| x * frame.gain), frame.mix)
     }
 

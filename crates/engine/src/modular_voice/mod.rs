@@ -1472,11 +1472,7 @@ impl ModularVoice {
     #[inline]
     fn tails_quiet(&self, envs_done: bool) -> bool {
         if self.faded_out() {
-            let out_idx = usize::from(self.out_slot).min(self.op_count.saturating_sub(1));
-            return self
-                .nodes
-                .get(out_idx)
-                .is_none_or(|node| node.is_tail_quiet(&self.resonator_banks));
+            return true;
         }
         if envs_done && self.all_env_gates_closed() {
             self.post_gate_tail_slots[..self.post_gate_tail_count]

@@ -598,7 +598,8 @@ impl Drive {
         self.asymmetry.advance_silent(frames);
         self.output_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
-        self.circuit.advance_silent(self.last_patch.mode, frames);
+        self.circuit
+            .advance_silent(self.last_patch.mode, self.last_patch.dc_block, frames);
         if let Some(hz) = self.tone.advance_silent(frames) {
             self.circuit.set_tone(self.sample_rate, hz);
         }

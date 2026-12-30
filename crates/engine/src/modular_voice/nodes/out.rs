@@ -133,15 +133,16 @@ impl VoiceModule for OutNode {
         if self.has_cv {
             sig = [sig[0] * inputs.cv_stereo[0], sig[1] * inputs.cv_stereo[1]];
         }
-        if ctx.out_fade != 1.0 {
-            sig = sig.map(|v| v * ctx.out_fade);
-        }
         let spread = sanitize_clamp_f64(f64::from(out_p.spread), 0.0, 1.0, 0.0);
         if spread > 0.0 {
             let [mid, side] = stereo_ms_encode_f64(sig);
             sig = stereo_ms_decode_f64(mid, side * (1.0 + spread));
         }
-        let centered = self.dc_block.process(sig, self.target.dc_block);
+        // Fading what is already centered leaves no offset behind to settle.
+        let mut centered = self.dc_block.process(sig, self.target.dc_block);
+        if ctx.out_fade != 1.0 {
+            centered = centered.map(|v| v * ctx.out_fade);
+        }
         let gain_db = sanitize_clamp_f32(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {

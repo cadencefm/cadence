@@ -4535,3 +4535,48 @@ fn a_choke_or_a_forced_release_stops_what_a_note_left_ringing() {
         }
     }
 }
+
+#[test]
+fn letting_go_of_a_centered_note_leaves_no_offset_behind() {
+    let sr = 48_000.0;
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(
+                2,
+                ModuleKind::Drive(DriveModule {
+                    mode: DriveMode::Fold,
+                    drive: 0.8,
+                    asymmetry: 1.0,
+                    ..DriveModule::default()
+                }),
+            ),
+            module(
+                3,
+                ModuleKind::Out(OutModule {
+                    dc_block: true,
+                    ..OutModule::default()
+                }),
+            ),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::In, 1.0),
+        ],
+    );
+    let graph = compile_zone_graph(&zone).unwrap();
+    let bank = SampleBank::new();
+    let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+    let held = peak_over(&mut voice, &bank, 500);
+    voice.note_off();
+    peak_over(&mut voice, &bank, 30);
+    let left = peak_over(&mut voice, &bank, 100);
+    assert!(left < held * 1e-4, "{held} then {left}");
+    assert!(!voice.active);
+}

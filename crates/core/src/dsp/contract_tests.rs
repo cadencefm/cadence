@@ -321,7 +321,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                             tone_hz: 11_500.0,
                             output_db: 2.0,
                             mix: 0.95,
-                            dc_block: false,
+                            dc_block: true,
                         }),
                         max_drain_sec: 1.5,
                     });
@@ -1332,6 +1332,60 @@ mod drive_response {
                 assert!(
                     (y - x).abs() < 0.03 * PEAK,
                     "{mode:?} at CV {cv}: {x} -> {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dc_block_leaves_the_clean_part_and_a_neutral_drive_alone() {
+        let sr = 48_000.0;
+        let patch = DrivePatch {
+            asymmetry: 1.0,
+            dc_block: true,
+            ..DrivePatch::default()
+        };
+        // Neither a Drive nor a Mix of zero has made an offset, so the low end and an offset that
+        // was already there pass as they are.
+        for (drive, mix) in [(0.0, 1.0), (0.8, 0.0)] {
+            let mut fx = Drive::new(sr);
+            fx.set_parameters(DrivePatch {
+                drive,
+                mix,
+                ..patch
+            });
+            for n in 0..9_600 {
+                let x = 0.2 + 0.3 * (TAU * 20.0 * f64::from(n) / sr).sin() as f32;
+                assert_eq!(fx.process([x, -x], false), [x, -x], "{drive} {mix} {n}");
+            }
+        }
+        // A light Drive keeps the lowest notes in step with the dry sound.
+        for mode in DriveMode::ALL {
+            for (drive, mix) in [(0.001, 1.0), (0.35, 0.001)] {
+                let mut fx = Drive::new(sr);
+                fx.set_parameters(DrivePatch {
+                    mode,
+                    drive,
+                    mix,
+                    ..patch
+                });
+                let (mut dry, mut wet) = ([0.0; 2], [0.0; 2]);
+                for n in 0..96_000 {
+                    let (sin, cos) = (TAU * 20.0 * f64::from(n) / sr).sin_cos();
+                    let x = (PEAK * sin) as f32;
+                    let y = fx.process([x; 2], false)[0];
+                    if n >= 48_000 {
+                        for (sum, value) in [(&mut dry, x), (&mut wet, y)] {
+                            sum[0] += sin * f64::from(value);
+                            sum[1] += cos * f64::from(value);
+                        }
+                    }
+                }
+                let gain = 20.0 * (wet[0].hypot(wet[1]) / dry[0].hypot(dry[1])).log10();
+                let phase = (wet[1].atan2(wet[0]) - dry[1].atan2(dry[0])).to_degrees();
+                assert!(
+                    gain.abs() < 0.1 && phase.abs() < 1.0,
+                    "{mode:?} drive {drive} mix {mix}: {gain:.3} dB, {phase:.2} degrees at 20 Hz"
                 );
             }
         }

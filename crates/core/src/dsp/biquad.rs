@@ -9,8 +9,7 @@
 use crate::dsp::math::{
     clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
     one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
-    sanitize_sample_rate, BypassFader, BypassStep, Smoother, SMOOTH_SETTLE_EPS_F64,
-    TAIL_SILENCE_FLOOR_F64,
+    sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::mixer::{EffectParam, EqPatch};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -554,9 +553,6 @@ impl Default for DcBlocker {
 
 impl DcBlocker {
     pub const CUTOFF_HZ: f64 = 12.0;
-    /// `-96.5 dBFS` voice-retirement floor (below 16-bit LSB) so stopped voices release in
-    /// `< 85 ms` instead of holding active polyphony slots ~214 ms down to `1e-7`.
-    pub const VOICE_RETIRE_FLOOR_F64: f64 = 1.5e-5;
 
     pub fn new(sample_rate: f64) -> Self {
         let mut blocker = Self {
@@ -582,10 +578,6 @@ impl DcBlocker {
     pub fn reset(&mut self) {
         self.x1 = [0.0; 2];
         self.y1 = [0.0; 2];
-    }
-
-    fn is_running(&self) -> bool {
-        self.x1 != [0.0; 2] || self.y1 != [0.0; 2]
     }
 
     #[inline]
@@ -616,77 +608,47 @@ impl DcBlocker {
         self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
             && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
     }
-
-    /// Whether both channels have settled below [`Self::VOICE_RETIRE_FLOOR_F64`] (`1.5e-5`)
-    /// for retiring stopped modular voices without lingering 200+ ms on the 12 Hz pole.
-    #[inline]
-    pub fn quiet_for_voice_retire(&self) -> bool {
-        self.x1
-            .iter()
-            .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
-            && self
-                .y1
-                .iter()
-                .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
-    }
 }
 
-/// The DC Block switch. Off, the sound passes untouched, with any offset it carries. On, a
-/// [`DcBlocker`] centers it. Switching either way moves the offset smoothly.
+/// An offset is a slow thing. Moving one faster than this is heard as a click.
+pub(super) const DC_BLOCK_SWITCH_MS: f32 = 5.0;
+
+/// The DC Block switch on `Out`. Off, the sound passes untouched, with any offset it carries. On,
+/// a [`DcBlocker`] centers it. Switching either way moves the offset smoothly.
 #[derive(Clone, Copy, Debug)]
 pub struct DcBlock {
     blocker: DcBlocker,
-    amount: Smoother,
-    started: bool,
+    switch: BypassFader,
 }
 
 impl DcBlock {
-    const SWITCH_MS: f32 = 5.0;
-
     pub fn new(sample_rate: f64) -> Self {
         Self {
             blocker: DcBlocker::new(sample_rate),
-            amount: Smoother::new(0.0, Self::SWITCH_MS, sample_rate),
-            started: false,
+            switch: BypassFader::over(DC_BLOCK_SWITCH_MS, sample_rate),
         }
-    }
-
-    /// Forget the sound so far. The next frame takes its setting at once.
-    #[inline]
-    pub fn reset(&mut self) {
-        self.blocker.reset();
-        self.started = false;
     }
 
     #[inline]
     pub fn process(&mut self, input: [f64; 2], on: bool) -> [f64; 2] {
-        let target = if on { 1.0 } else { 0.0 };
-        if !self.started {
-            self.amount.snap(target);
-            self.started = true;
-        } else if self.amount.target() != target {
-            self.amount.set_target(target);
-        }
-        let amount = self.amount.next();
-        if amount == 0.0 {
-            // A blocker that starts from rest passes its first frame through, so switching on
-            // again begins where the sound is.
-            if self.blocker.is_running() {
+        match self.switch.step(!on) {
+            BypassStep::Idle => input,
+            BypassStep::SettledBypass => {
+                // A blocker that starts from rest passes its first frame through, so switching on
+                // again begins where the sound is.
                 self.blocker.reset();
+                self.switch.mark_idle();
+                input
             }
-            return input;
+            BypassStep::Active(amount) => {
+                mix_stereo_f64(input, self.blocker.process_stereo(input), amount)
+            }
         }
-        mix_stereo_f64(input, self.blocker.process_stereo(input), amount)
     }
 
-    pub fn advance_silent(&mut self, frames: usize) {
-        self.amount.advance_silent(frames);
-    }
-
-    /// Whether what is left to settle is below hearing, for a voice about to finish.
     #[inline]
     pub fn quiet(&self) -> bool {
-        self.blocker.quiet_for_voice_retire()
+        self.blocker.quiet()
     }
 }
 
