@@ -677,6 +677,48 @@ struct RoutingLink {
     src: RackRef,
     dst: RackRef,
     kind: RoutingLinkKind,
+    /// Picks how deep the cable hangs.
+    lane: usize,
+}
+
+/// Every route that shows a cable, in strip order.
+///
+/// Lanes count silent sends too, so a cable stays at one height while send levels move. A send
+/// that something controls keeps its cable at zero, because it can open at any moment.
+fn routing_links(racks: &[MixerRackView]) -> Vec<RoutingLink> {
+    let mut links = Vec::new();
+    let mut lane = 0;
+    let mut route = |src: RackRef, dst: RackRef, kind: RoutingLinkKind| {
+        if src == dst {
+            return;
+        }
+        let shown = match kind {
+            RoutingLinkKind::Send { amount, controlled } => controlled || amount > 0.005,
+            RoutingLinkKind::Bus | RoutingLinkKind::Duck => true,
+        };
+        if shown {
+            links.push(RoutingLink {
+                src,
+                dst,
+                kind,
+                lane,
+            });
+        }
+        lane += 1;
+    };
+    for ch in racks {
+        if let Some(dst) = ch.output_target {
+            route(ch.rack, dst, RoutingLinkKind::Bus);
+        }
+        for (i, &(dst, amount)) in ch.send_targets.iter().enumerate() {
+            let controlled = ch.send_controlled.get(i).copied().unwrap_or(false);
+            route(ch.rack, dst, RoutingLinkKind::Send { amount, controlled });
+        }
+        for &src in &ch.duck_sources {
+            route(src, ch.rack, RoutingLinkKind::Duck);
+        }
+    }
+    links
 }
 
 #[derive(Clone, Copy)]
@@ -721,43 +763,9 @@ fn draw_routing_gutter(
             }
         };
 
-        let mut links: Vec<RoutingLink> = Vec::new();
-        for ch in &view.racks {
-            if let Some(dst) = ch.output_target {
-                if dst != ch.rack {
-                    links.push(RoutingLink {
-                        src: ch.rack,
-                        dst,
-                        kind: RoutingLinkKind::Bus,
-                    });
-                }
-            }
-            for (i, &(dst, amount)) in ch.send_targets.iter().enumerate() {
-                if amount > 0.005 && dst != ch.rack {
-                    let controlled = ch.send_controlled.get(i).copied().unwrap_or(false);
-                    links.push(RoutingLink {
-                        src: ch.rack,
-                        dst,
-                        kind: RoutingLinkKind::Send { amount, controlled },
-                    });
-                }
-            }
-            for &src in &ch.duck_sources {
-                if src != ch.rack {
-                    links.push(RoutingLink {
-                        src,
-                        dst: ch.rack,
-                        kind: RoutingLinkKind::Duck,
-                    });
-                }
-            }
-        }
-
+        let links = routing_links(&view.racks);
         let mut drawn_send_pills: Vec<Rect> = Vec::new();
-        let mut draw_cable = |dl: &mut DisplayList,
-                              link: RoutingLink,
-                              lane_idx: usize,
-                              highlighted: bool| {
+        let mut draw_cable = |dl: &mut DisplayList, link: RoutingLink, highlighted: bool| {
             let (Some(src_loc), Some(dst_loc)) = (resolve_loc(link.src), resolve_loc(link.dst))
             else {
                 return;
@@ -792,8 +800,8 @@ fn draw_routing_gutter(
             let col = theme.dimmed(base_col, alpha);
 
             let lane_slot = match link.kind {
-                RoutingLinkKind::Bus => (lane_idx % 3) as f32,
-                RoutingLinkKind::Send { .. } => 1.5 + (lane_idx % 2) as f32,
+                RoutingLinkKind::Bus => (link.lane % 3) as f32,
+                RoutingLinkKind::Send { .. } => 1.5 + (link.lane % 2) as f32,
                 RoutingLinkKind::Duck => 2.4,
             };
             let max_depth = (area.bottom() - pin_y - 3.0).max(8.0);
@@ -898,18 +906,18 @@ fn draw_routing_gutter(
         // FL-style routing gutter: keep quiet jack sockets on every strip, and draw cables
         // exclusively for the hovered strip (subtle ghost preview) and selected strip (full highlight).
         if let Some(hc) = hover_ch {
-            for (i, &link) in links.iter().enumerate() {
+            for &link in &links {
                 if (link.src == hc || link.dst == hc)
                     && !focus_ch.is_some_and(|fc| link.src == fc || link.dst == fc)
                 {
-                    draw_cable(dl, link, i, false);
+                    draw_cable(dl, link, false);
                 }
             }
         }
-        for (i, &link) in links.iter().enumerate() {
+        for &link in &links {
             let highlighted = focus_ch.is_some_and(|fc| link.src == fc || link.dst == fc);
             if highlighted {
-                draw_cable(dl, link, i, true);
+                draw_cable(dl, link, true);
             }
         }
 
@@ -2488,5 +2496,62 @@ mod tests {
             .texts
             .iter()
             .any(|t| t.text.contains("live -6.0 dB") && t.text.contains("live R65")));
+    }
+
+    #[test]
+    fn cables_keep_their_place_while_a_modulated_send_opens_and_closes() {
+        let theme = Theme::cadence_dark();
+        let strip = |id: u64, role, sends: &[(u64, f32, bool)]| {
+            let mut strip = sample_rack(role, 0, 0, 0);
+            strip.rack = RackRef::Rack(id);
+            strip.send_targets = sends
+                .iter()
+                .map(|&(target, amount, _)| (RackRef::Rack(target), amount))
+                .collect();
+            strip.send_controlled = sends.iter().map(|&(_, _, controlled)| controlled).collect();
+            strip
+        };
+        let cables = |selected_index: usize, throw: f32, controlled: bool| {
+            let racks = vec![
+                strip(1, MixerRole::Voice, &[(10, throw, controlled)]),
+                strip(2, MixerRole::Voice, &[(10, 0.4, false), (11, 0.3, false)]),
+                strip(10, MixerRole::Return, &[]),
+                strip(11, MixerRole::Return, &[]),
+            ];
+            let pins: Vec<_> = racks
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.rack, 60.0 + 120.0 * i as f32, r.role, i == selected_index))
+                .collect();
+            let view = MixerDeckView {
+                zoom: ListZoom::default(),
+                racks,
+                selected_index,
+                hovered_rack: None,
+                shortcut_hint: None,
+                bank_follow_selection: true,
+                detail_follow_selection: true,
+                hovered_chip_scroll: None,
+                focused_slot: MixerSlot::Fader,
+                bank_scroll: 0,
+                detail_scroll: 0,
+                pending: false,
+                solo_audition: false,
+            };
+            let mut dl = DisplayList::new(600.0, 80.0, 1.0);
+            let area = Rect::new(0.0, 0.0, 600.0, 80.0);
+            draw_routing_gutter(&mut dl, area, &view, &pins, 0, (0.0, 600.0), &theme);
+            bytemuck::cast_slice::<_, u8>(&dl.base.curve_vertices).to_vec()
+        };
+
+        let (throwing, other) = (0, 1);
+        assert_eq!(cables(other, 0.0, true), cables(other, 0.64, true));
+        assert_eq!(cables(other, 0.0, false), cables(other, 0.64, false));
+        assert_eq!(cables(throwing, 0.0, true), cables(throwing, 0.64, true));
+        assert_ne!(
+            cables(throwing, 0.0, false),
+            cables(throwing, 0.64, false),
+            "a send that is off and that nothing moves has no cable"
+        );
     }
 }
