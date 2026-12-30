@@ -9,6 +9,7 @@ use crate::gpu::GpuRenderer;
 use crate::theme::{Color, Theme};
 use anyhow::{Context, Result};
 use cadence_app::view::FrameView;
+use std::sync::{Arc, Mutex};
 
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const MIN_GPU_TARGET_DIM_PX: u32 = 64;
@@ -55,9 +56,49 @@ pub fn save_rgba8_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u
     Ok(())
 }
 
-pub struct HeadlessGpu {
+/// An open device with the queue that feeds it.
+struct HeadlessDevice {
     device: wgpu::Device,
     queue: wgpu::Queue,
+}
+
+/// The device that every headless renderer in this process draws with.
+///
+/// Vulkan lets threads open and close devices at the same time, but loader 1.4.341 frees its
+/// driver and device records while calls on other threads still read them. Opening one device and
+/// keeping it means nothing is freed while a renderer is working. If the system takes the device
+/// away, headless rendering fails until the process restarts.
+fn shared_device() -> Result<Arc<HeadlessDevice>> {
+    static OPEN: Mutex<Option<Arc<HeadlessDevice>>> = Mutex::new(None);
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(shared) = open.as_ref() {
+        return Ok(Arc::clone(shared));
+    }
+    let shared = Arc::new(pollster::block_on(open_device())?);
+    Ok(Arc::clone(open.insert(shared)))
+}
+
+async fn open_device() -> Result<HeadlessDevice> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+        .context("No GPU adapter available for headless wgpu rendering")?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor::default())
+        .await
+        .context("Failed to request wgpu device")?;
+    Ok(HeadlessDevice { device, queue })
+}
+
+/// An offscreen renderer with its own target and buffers, drawing with the process's one device.
+pub struct HeadlessGpu {
+    shared: Arc<HeadlessDevice>,
     renderer: GpuRenderer,
     display_list: DisplayList,
     width: u32,
@@ -68,34 +109,17 @@ pub struct HeadlessGpu {
 
 impl HeadlessGpu {
     pub fn new(width: u32, height: u32) -> Result<Self> {
-        pollster::block_on(Self::new_async(width, height))
-    }
-
-    async fn new_async(width: u32, height: u32) -> Result<Self> {
         let width = width.max(MIN_GPU_TARGET_DIM_PX);
         let height = height.max(MIN_GPU_TARGET_DIM_PX);
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .context("No GPU adapter available for headless wgpu rendering")?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .context("Failed to request wgpu device")?;
+        let shared = shared_device()?;
+        let HeadlessDevice { device, queue } = &*shared;
 
-        let (target_tex, target_view) = create_offscreen_target(&device, width, height);
-        let renderer = GpuRenderer::new(&device, &queue, OFFSCREEN_FORMAT, width, height);
+        let (target_tex, target_view) = create_offscreen_target(device, width, height);
+        let renderer = GpuRenderer::new(device, queue, OFFSCREEN_FORMAT, width, height);
         let display_list = DisplayList::new(width as f32, height as f32, 1.0);
 
         Ok(Self {
-            device,
-            queue,
+            shared,
             renderer,
             display_list,
             width,
@@ -130,8 +154,8 @@ impl HeadlessGpu {
         if self.width == width && self.height == height {
             return;
         }
-        let (target_tex, target_view) = create_offscreen_target(&self.device, width, height);
-        self.renderer.resize(&self.device, width, height);
+        let (target_tex, target_view) = create_offscreen_target(&self.shared.device, width, height);
+        self.renderer.resize(&self.shared.device, width, height);
         self.target_tex = target_tex;
         self.target_view = target_view;
         self.width = width;
@@ -149,8 +173,8 @@ impl HeadlessGpu {
             theme,
         );
         self.renderer.render(
-            &self.device,
-            &self.queue,
+            &self.shared.device,
+            &self.shared.queue,
             &self.target_view,
             &self.display_list,
             &scaled_theme,
@@ -191,8 +215,8 @@ impl HeadlessGpu {
             );
         }
         self.renderer.render(
-            &self.device,
-            &self.queue,
+            &self.shared.device,
+            &self.shared.queue,
             &self.target_view,
             &self.display_list,
             &scaled_theme,
@@ -215,8 +239,13 @@ impl HeadlessGpu {
             dl.current_clip() == dl.viewport,
             "unbalanced DisplayList push_clip/pop_clip viewport"
         );
-        self.renderer
-            .render(&self.device, &self.queue, &self.target_view, dl, theme)?;
+        self.renderer.render(
+            &self.shared.device,
+            &self.shared.queue,
+            &self.target_view,
+            dl,
+            theme,
+        )?;
         self.readback_rgba8()
     }
 
@@ -232,8 +261,8 @@ impl HeadlessGpu {
 
     fn readback_rgba8(&self) -> Result<Vec<u8>> {
         readback_texture_rgba8(
-            &self.device,
-            &self.queue,
+            &self.shared.device,
+            &self.shared.queue,
             &self.target_tex,
             self.width,
             self.height,
@@ -349,4 +378,29 @@ pub(crate) fn create_offscreen_target_with_format(
 
 fn align_up(value: u32, align: u32) -> u32 {
     value.div_ceil(align) * align
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderers_opened_on_different_threads_draw_with_one_device() {
+        let opened: Result<Vec<_>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| HeadlessGpu::new(MIN_GPU_TARGET_DIM_PX, 96)))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let renderers = match opened {
+            Ok(renderers) => renderers,
+            Err(error) => {
+                eprintln!("Skipping GPU render. {error:#}");
+                return;
+            }
+        };
+        for renderer in &renderers[1..] {
+            assert!(Arc::ptr_eq(&renderer.shared, &renderers[0].shared));
+        }
+    }
 }

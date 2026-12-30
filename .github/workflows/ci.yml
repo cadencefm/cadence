@@ -4,13 +4,15 @@ on:
   pull_request:
     branches:
       - main
+  # A new pull request can only start from builds saved on `main`, so `main` runs the Linux jobs too.
   push:
     branches:
+      - main
       - "rc/**"
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -51,6 +53,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux audio development headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - name: Check formatting
@@ -65,8 +69,8 @@ jobs:
       - name: Check Rust API documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
-  test-linux:
-    name: Test (Linux)
+  linux-workspace:
+    name: Linux workspace
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -75,6 +79,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install audio headers and software Vulkan
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config libvulkan1 mesa-vulkan-drivers
       - name: Workspace tests including pointer dispatch and headless Vulkan
@@ -84,6 +90,23 @@ jobs:
         run: cargo test --workspace
       - name: Engine unit tests without device features
         run: cargo test --locked -p cadence-engine --no-default-features --lib
+      - name: Check that the tests left the checkout alone
+        run: |
+          git status --short
+          test -z "$(git status --porcelain)"
+
+  linux-audio:
+    name: Linux audio and factory
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Audio invariants (release-fast, headless)
         run: cargo test --profile release-fast --no-default-features --test audio_invariants
       - name: Verify factory recipes and synth/sample playback
@@ -141,10 +164,28 @@ jobs:
           retention-days: 7
           compression-level: 1
 
+  # The rules for `main` require this check by name. Every Linux test job belongs in `needs`.
+  test-linux:
+    name: Test (Linux)
+    needs: [linux-workspace, linux-audio]
+    # GitHub counts a skipped check as passed, so this one also runs after a failure or a cancel.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both Linux jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          test "$RESULTS" = "success success"
+
   test-macos:
     name: Test (macOS + Metal GPU)
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.version_changed != 'false'
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || startsWith(github.ref, 'refs/heads/rc/')
+      || (github.event_name == 'pull_request' && needs.lint.outputs.version_changed != 'false')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
