@@ -109,7 +109,7 @@ impl App {
     /// tails ring on. When the song is already paused, only the sources end.
     pub(crate) fn pause_and_fade(&mut self) -> Result<Outcome> {
         let mut out = self.release_all_notes();
-        out.merge(self.stop_preview_audition_silent());
+        self.forget_preview_audition();
         self.set_status("Paused · tails ring out");
         if self.session().performance().playing {
             out.merge(self.apply_play(false)?);

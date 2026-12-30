@@ -101,12 +101,18 @@ impl App {
         out
     }
 
-    /// Stop off-timeline preview audition and cancel pending browser audition without
-    /// clearing unrelated feedback.
-    pub(crate) fn stop_preview_audition_silent(&mut self) -> Outcome {
+    /// Forget the preview that is playing and any that is still loading. The engine decides how
+    /// what is already sounding ends.
+    pub(crate) fn forget_preview_audition(&mut self) {
         self.session_mut().clear_preview_audition();
         self.feedback_mut().finish_preview();
         self.stop_pending_browser_audition();
+    }
+
+    /// Stop off-timeline preview audition and cancel pending browser audition without
+    /// clearing unrelated feedback.
+    pub(crate) fn stop_preview_audition_silent(&mut self) -> Outcome {
+        self.forget_preview_audition();
         Outcome {
             audition: Some(AuditionCommand::Stop),
             ..Outcome::default()

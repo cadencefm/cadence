@@ -4,6 +4,7 @@ use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound};
 use cadence_core::{
     live::Change,
     material::{Launchable, PhaseMode, Project, VoiceSlots},
+    mixer::RackRef,
     music::{EndRule, NoteEvent},
     rack::RackTemplate,
     runtime::TransportIntent,
@@ -587,6 +588,71 @@ fn shift_space_pauses_in_place_and_ends_everything_that_sounds() {
         app.press_keys(["Space"]).unwrap();
         assert!(app.playing());
         assert_eq!((app.transport_step(), app.transport_next()), place);
+    }
+}
+
+#[test]
+fn shift_space_leaves_an_audition_to_fade_with_everything_else() {
+    let mut app = demo_app();
+    let rack = app.project().racks[0].id;
+    app.open_rack(RackRef::Rack(rack)).unwrap();
+    app.press_keys(["a"]).unwrap();
+    assert!(app.is_any_auditioning());
+
+    let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+
+    assert!(!app.is_any_auditioning());
+    assert!(
+        out.audition.is_none(),
+        "stopping it separately cuts its tail"
+    );
+    assert_eq!(out.transport, [TransportIntent::FadeSources]);
+}
+
+#[test]
+fn shift_space_pauses_and_never_plays_with_a_panel_open() {
+    type Open = fn(&mut App);
+    let panels: [(&str, Open); 6] = [
+        ("Help", |app| drop(app.press_keys(["?"]).unwrap())),
+        ("File Hub", |app| drop(app.press_keys(["Ctrl+o"]).unwrap())),
+        ("Sample Browser", |app| {
+            drop(app.press_keys(["Ctrl+b"]).unwrap())
+        }),
+        ("Sound presets", |app| {
+            drop(app.open_preset_browser_view().unwrap())
+        }),
+        ("Event card", |app| {
+            let view = cadence_app::ArrangeView::Roll;
+            app.apply(Action::SetArrangeView { view }).unwrap();
+            app.set_arrange_cursor(app.selected_lane(), 0);
+            app.press_keys(["Enter"]).unwrap();
+            assert!(app.is_arrangement_inspection());
+        }),
+        ("Pie", |app| drop(app.press_keys(["q"]).unwrap())),
+    ];
+    for (name, open) in panels {
+        let mut app = app();
+        assert!(app.playing());
+        let studio = app.mode_name();
+        open(&mut app);
+        let panel = app.mode_name();
+        assert_ne!(panel, studio, "{name}");
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert!(!app.playing(), "{name}");
+        assert_eq!(
+            out.transport,
+            [
+                TransportIntent::Play { playing: false },
+                TransportIntent::FadeSources
+            ],
+            "{name}"
+        );
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert!(!app.playing(), "{name}");
+        assert_eq!(out.transport, [TransportIntent::FadeSources], "{name}");
+        assert_eq!(app.mode_name(), panel, "{name} stays open");
     }
 }
 

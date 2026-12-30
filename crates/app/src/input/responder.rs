@@ -240,6 +240,22 @@ impl App {
                         return ResponderDecision::Consumed(self.execute_chord_verb(binding.verb));
                     }
                 }
+
+                // 3. Pause & Fade reaches past every open panel, whose own `Space` may play.
+                if !self.overlays().is_empty()
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                {
+                    let binding = crate::commands::resolve_normal_binding(self.normal_scope(), key)
+                        .filter(|b| b.verb == crate::commands::NormalVerb::PauseAndFade);
+                    if let Some(binding) = binding {
+                        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
+                            return ResponderDecision::Consumed(Ok(Outcome::default()));
+                        }
+                        return ResponderDecision::Consumed(self.pause_and_fade());
+                    }
+                }
                 ResponderDecision::Pass
             }
 
