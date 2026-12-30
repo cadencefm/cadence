@@ -1211,7 +1211,7 @@ fn extreme_parameters_and_un_enveloped_zones_stay_finite_and_terminate_across_sa
         assert!(!voice.is_active(), "voice latched at sr={sr}");
     }
 
-    // Raw un-enveloped [VCO -> Out] zone must release cleanly via fallback gate on note_off().
+    // Raw un-enveloped [VCO -> Out] zone must fade out on note_off().
     let raw_zone = build_zone(
         vec![
             RackModule::new(1, "VCO", ModuleKind::Vco(VcoModule::default())),
@@ -4300,5 +4300,238 @@ fn a_voice_that_retriggers_itself_finishes_once_its_sources_end() {
             voice.next_frame(&bank, None);
         }
         assert!(!voice.is_active());
+    }
+}
+
+/// The seconds `voice` keeps sounding, up to `limit`.
+fn seconds_active(voice: &mut ModularVoice, bank: &SampleBank, limit: f64) -> f64 {
+    let sr = 48_000.0;
+    let mut frames = 0.0;
+    while voice.is_active() && frames < sr * limit {
+        voice.next_frame(bank, None);
+        frames += 1.0;
+    }
+    frames / sr
+}
+
+/// The peak of the next `ms` milliseconds.
+fn peak_over(voice: &mut ModularVoice, bank: &SampleBank, ms: usize) -> f32 {
+    (0..48 * ms).fold(0.0, |peak, _| {
+        voice.next_frame(bank, None)[0].abs().max(peak)
+    })
+}
+
+fn module(id: u16, kind: ModuleKind) -> RackModule {
+    RackModule::new(id, kind.tag().label(), kind)
+}
+
+#[test]
+fn modulation_that_keeps_moving_never_holds_a_silent_voice() {
+    let click = SamplerModule {
+        one_shot: true,
+        ..SamplerModule::default()
+    };
+    let hit = build_zone(
+        vec![
+            module(1, ModuleKind::Sampler(click)),
+            module(2, ModuleKind::Filter(FilterModule::default())),
+            module(3, ModuleKind::Lfo(LfoModule::default())),
+            module(4, ModuleKind::Drive(DriveModule::default())),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 4, InPort::In, 1.0),
+            PatchCable::new(3, 4, 2, InPort::Cv, 0.5),
+            PatchCable::new(4, 2, 5, InPort::In, 1.0),
+        ],
+    );
+    let wandering = build_zone(
+        vec![
+            module(1, ModuleKind::Vco(VcoModule::default())),
+            module(2, ModuleKind::Noise(NoiseModule::default())),
+            module(3, ModuleKind::Filter(FilterModule::default())),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 2, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 1, InPort::PitchCv, 2.0),
+            PatchCable::new(3, 1, 5, InPort::In, 1.0),
+        ],
+    );
+    let bank: SampleBank = vec![(
+        module_sample_key(1, 1, 1),
+        synthetic_sample(480, 48_000, 440.0),
+    )];
+    for (zone, paused) in [(hit, false), (wandering, true)] {
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice =
+            ModularVoice::new_boxed(&spec(&zone, &graph, 48_000.0, 120.0), start(60, None));
+        if paused {
+            peak_over(&mut voice, &bank, 100);
+            voice.end_sources();
+        }
+        let lasted = seconds_active(&mut voice, &bank, 4.0);
+        assert!(lasted < 1.0, "still active after {lasted} s");
+    }
+}
+
+/// A click that sets a string ringing, shaped by an envelope the key holds open.
+fn plucked_string() -> (RackZone, SampleBank) {
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                ModuleKind::Sampler(SamplerModule {
+                    one_shot: false,
+                    ..SamplerModule::default()
+                }),
+            ),
+            module(
+                2,
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::String,
+                    decay_ms: 6_000.0,
+                    mix: 1.0,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            module(3, ModuleKind::Vca(VcaModule::default())),
+            module(
+                4,
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::Adsr,
+                    attack_ms: 1.0,
+                    decay_ms: 10.0,
+                    sustain: 1.0,
+                    release_ms: 50.0,
+                    trigger_mode: TriggerMode::Gate,
+                    ..EnvModule::default()
+                }),
+            ),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
+            PatchCable::new(4, 3, 5, InPort::In, 1.0),
+        ],
+    );
+    let click = synthetic_sample(480, 48_000, 261.6);
+    (zone, vec![(module_sample_key(1, 1, 1), click)])
+}
+
+#[test]
+fn letting_go_closes_the_envelope_after_a_short_sample_has_run_out() {
+    let (zone, bank) = plucked_string();
+    let graph = compile_zone_graph(&zone).unwrap();
+    for gate in [Some(24_000), None] {
+        let mut voice =
+            ModularVoice::new_boxed(&spec(&zone, &graph, 48_000.0, 120.0), start(60, gate));
+        peak_over(&mut voice, &bank, 400);
+        let held = peak_over(&mut voice, &bank, 100);
+        if gate.is_none() {
+            voice.note_off();
+        }
+        peak_over(&mut voice, &bank, 150);
+        let let_go = peak_over(&mut voice, &bank, 50);
+        assert!(held > 1e-3, "the string rings while the key is down");
+        assert!(let_go < held * 1e-3, "{gate:?}: {held} then {let_go}");
+        assert!(seconds_active(&mut voice, &bank, 1.0) < 0.5);
+    }
+}
+
+#[test]
+fn a_choke_or_a_forced_release_stops_what_a_note_left_ringing() {
+    let strike = |tail: Vec<RackModule>, cables: Vec<PatchCable>| {
+        let mut modules = vec![
+            module(1, ModuleKind::Noise(NoiseModule::default())),
+            module(2, ModuleKind::Vca(VcaModule::default())),
+            module(
+                3,
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::HoldDecay,
+                    attack_ms: 0.5,
+                    hold_ms: 0.0,
+                    decay_ms: 10.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            ),
+            module(9, ModuleKind::Out(OutModule::default())),
+        ];
+        modules.extend(tail);
+        let mut all = vec![
+            PatchCable::new(101, 1, 2, InPort::In, 1.0),
+            PatchCable::new(102, 3, 2, InPort::Cv, 1.0),
+        ];
+        all.extend(cables);
+        build_zone(modules, all)
+    };
+    let plate = strike(
+        vec![module(
+            4,
+            ModuleKind::Resonator(ResonatorModule {
+                mode: ResonatorMode::Plate,
+                decay_ms: 4_000.0,
+                mix: 1.0,
+                ..ResonatorModule::default()
+            }),
+        )],
+        vec![
+            PatchCable::new(1, 2, 4, InPort::In, 1.0),
+            PatchCable::new(2, 4, 9, InPort::In, 1.0),
+        ],
+    );
+    let feeds_itself = strike(
+        vec![
+            module(
+                4,
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::LowPass,
+                    cutoff_hz: 900.0,
+                    resonance: 0.6,
+                    ..FilterModule::default()
+                }),
+            ),
+            module(
+                5,
+                ModuleKind::Drive(DriveModule {
+                    drive: 0.4,
+                    ..DriveModule::default()
+                }),
+            ),
+        ],
+        vec![
+            PatchCable::new(1, 2, 4, InPort::In, 1.0),
+            PatchCable::new(2, 4, 5, InPort::In, 1.0),
+            PatchCable::new(3, 5, 4, InPort::In, 2.0),
+            PatchCable::new(4, 5, 9, InPort::In, 1.0),
+        ],
+    );
+    let bank: SampleBank = Vec::new();
+    for (name, zone) in [("plate", plate), ("feeds itself", feeds_itself)] {
+        let graph = compile_zone_graph(&zone).unwrap();
+        for choke in [true, false] {
+            // While the strike still sounds, and long after its envelope has closed.
+            for wait_ms in [3, 200] {
+                let mut voice = ModularVoice::new_boxed(
+                    &spec(&zone, &graph, 48_000.0, 120.0),
+                    start(60, Some(4_800)),
+                );
+                assert!(peak_over(&mut voice, &bank, wait_ms) > 1e-3);
+                if choke {
+                    voice.choke(48_000.0);
+                } else {
+                    voice.force_release();
+                }
+                let lasted = seconds_active(&mut voice, &bank, 1.0);
+                assert!(
+                    lasted < 0.1,
+                    "{name} choke={choke} {wait_ms} ms: {lasted} s"
+                );
+            }
+        }
     }
 }

@@ -133,8 +133,8 @@ impl VoiceModule for OutNode {
         if self.has_cv {
             sig = [sig[0] * inputs.cv_stereo[0], sig[1] * inputs.cv_stereo[1]];
         }
-        if ctx.use_fallback_gate {
-            sig = [sig[0] * ctx.fallback_env, sig[1] * ctx.fallback_env];
+        if ctx.out_fade != 1.0 {
+            sig = sig.map(|v| v * ctx.out_fade);
         }
         let spread = sanitize_clamp_f64(f64::from(out_p.spread), 0.0, 1.0, 0.0);
         if spread > 0.0 {
