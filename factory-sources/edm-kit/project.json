@@ -852,7 +852,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 1150.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -2167,7 +2167,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 7200.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.95
                 }
               },
@@ -2382,7 +2382,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 480.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -2644,7 +2644,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 1800.0,
-                  "lowpass_hz": 19000.0,
+                  "lowpass_hz": 18500.0,
                   "level": 1.0
                 }
               },
@@ -2751,7 +2751,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 6800.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.88
                 }
               },
@@ -2989,7 +2989,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 2200.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -3096,7 +3096,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 7600.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.85
                 }
               },
@@ -3397,7 +3397,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 6800.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.95
                 }
               },

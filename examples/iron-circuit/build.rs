@@ -762,7 +762,14 @@ fn acid_303_rack() -> RackPatch {
                     ..EnvModule::default()
                 }),
             ),
-            RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+            RackModule::new(
+                6,
+                "Out",
+                ModuleKind::Out(OutModule {
+                    dc_block: true,
+                    ..OutModule::default()
+                }),
+            ),
         ],
         cables: vec![
             PatchCable::new(1, 1, ACID_FILTER_MOD, InPort::In, 1.0),

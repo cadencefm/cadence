@@ -2762,7 +2762,8 @@
               "rate_hz": 0.42,
               "depth": 0.46,
               "width": 0.95,
-              "mix": 0.41
+              "mix": 0.41,
+              "tone_hz": 8500.0
             }
           }
         },
@@ -4026,7 +4027,8 @@
               "mode": "ping_pong",
               "steps": 3.0,
               "feedback": 0.3661,
-              "mix": 1.0
+              "mix": 1.0,
+              "tone_hz": 8500.0
             }
           }
         }
@@ -4051,7 +4053,8 @@
               "mode": "ping_pong",
               "steps": 5.0,
               "feedback": 0.301,
-              "mix": 1.0
+              "mix": 1.0,
+              "tone_hz": 8500.0
             }
           }
         }

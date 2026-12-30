@@ -3083,7 +3083,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3283,6 +3284,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3307,7 +3309,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3364,6 +3367,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3388,7 +3392,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3446,6 +3451,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3470,7 +3476,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3528,6 +3535,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3578,7 +3586,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3651,6 +3660,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3675,7 +3685,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3732,6 +3743,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3756,7 +3768,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3813,6 +3826,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3837,7 +3851,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3894,6 +3909,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3918,7 +3934,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3975,6 +3992,7 @@
                   "loop_end": 0,
                   "loop_xfade_ms": 4.0,
                   "one_shot": true,
+                  "anti_alias": true,
                   "level": 1.0
                 }
               },
@@ -3999,7 +4017,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -4255,7 +4274,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.35
+                  "spread": 0.35,
+                  "dc_block": false
                 }
               }
             ],
@@ -4572,7 +4592,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.06
+                  "spread": 0.06,
+                  "dc_block": true
                 }
               }
             ],
@@ -4718,7 +4739,8 @@
               "asymmetry": 0.0,
               "tone_hz": 2400.0,
               "output_db": 0.0,
-              "mix": 0.42
+              "mix": 0.42,
+              "dc_block": false
             }
           }
         },
@@ -4881,7 +4903,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.94
+                  "spread": 0.94,
+                  "dc_block": false
                 }
               }
             ],
@@ -5026,6 +5049,7 @@
               "rate_hz": 0.3,
               "depth": 0.24,
               "width": 1.0,
+              "tone_hz": 8500.0,
               "mix": 0.16
             }
           }
@@ -5236,7 +5260,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.72
+                  "spread": 0.72,
+                  "dc_block": false
                 }
               }
             ],
@@ -5591,7 +5616,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.5
+                  "spread": 0.5,
+                  "dc_block": false
                 }
               }
             ],
@@ -5919,7 +5945,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.58
+                  "spread": 0.58,
+                  "dc_block": false
                 }
               }
             ],
@@ -6204,7 +6231,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 1.0
+                  "spread": 1.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6377,7 +6405,8 @@
               "asymmetry": 0.0,
               "tone_hz": 15000.0,
               "output_db": 0.0,
-              "mix": 0.3
+              "mix": 0.3,
+              "dc_block": false
             }
           }
         },
@@ -6480,6 +6509,7 @@
               "mode": "ping_pong",
               "steps": 3.0,
               "feedback": 0.36,
+              "tone_hz": 8500.0,
               "mix": 1.0
             }
           }

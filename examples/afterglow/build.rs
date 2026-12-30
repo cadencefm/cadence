@@ -775,7 +775,7 @@ fn bass_rack() -> RackPatch {
                     gain_db: 0.0,
                     pan: 0.0,
                     spread: 0.06,
-                    dc_block: false,
+                    dc_block: true,
                 }),
             ),
         ],

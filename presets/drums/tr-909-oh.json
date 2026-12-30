@@ -161,7 +161,8 @@
               "type": "out",
               "gain_db": 2.9157567,
               "pan": 0.0,
-              "spread": 0.0
+              "spread": 0.0,
+              "dc_block": false
             }
           }
         ],

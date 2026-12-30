@@ -109,7 +109,8 @@
               "asymmetry": 0.0,
               "tone_hz": 12500.0,
               "output_db": 2.0,
-              "mix": 1.0
+              "mix": 1.0,
+              "dc_block": false
             }
           },
           {
@@ -133,7 +134,8 @@
               "type": "out",
               "gain_db": 8.005756,
               "pan": 0.0,
-              "spread": 0.0
+              "spread": 0.0,
+              "dc_block": false
             }
           }
         ],
