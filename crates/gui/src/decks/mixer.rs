@@ -681,30 +681,20 @@ struct RoutingLink {
     lane: usize,
 }
 
-/// Every route that shows a cable, in strip order.
+/// The cable for every route, in strip order.
 ///
-/// Lanes count silent sends too, so a cable stays at one height while send levels move. A send
-/// that something controls keeps its cable at zero, because it can open at any moment.
+/// A send at zero is still a route, so it keeps its cable and the others keep their height.
 fn routing_links(racks: &[MixerRackView]) -> Vec<RoutingLink> {
     let mut links = Vec::new();
-    let mut lane = 0;
     let mut route = |src: RackRef, dst: RackRef, kind: RoutingLinkKind| {
-        if src == dst {
-            return;
-        }
-        let shown = match kind {
-            RoutingLinkKind::Send { amount, controlled } => controlled || amount > 0.005,
-            RoutingLinkKind::Bus | RoutingLinkKind::Duck => true,
-        };
-        if shown {
+        if src != dst {
             links.push(RoutingLink {
                 src,
                 dst,
                 kind,
-                lane,
+                lane: links.len(),
             });
         }
-        lane += 1;
     };
     for ch in racks {
         if let Some(dst) = ch.output_target {
@@ -2503,7 +2493,7 @@ mod tests {
     }
 
     #[test]
-    fn cables_keep_their_place_while_a_modulated_send_opens_and_closes() {
+    fn cables_keep_their_place_while_a_send_opens_and_closes() {
         let theme = Theme::cadence_dark();
         let strip = |id: u64, role, sends: &[(u64, f32, bool)]| {
             let mut strip = sample_rack(role, 0, 0, 0);
@@ -2549,13 +2539,14 @@ mod tests {
         };
 
         let (throwing, other) = (0, 1);
-        assert_eq!(cables(other, 0.0, true), cables(other, 0.64, true));
-        assert_eq!(cables(other, 0.0, false), cables(other, 0.64, false));
-        assert_eq!(cables(throwing, 0.0, true), cables(throwing, 0.64, true));
-        assert_ne!(
-            cables(throwing, 0.0, false),
-            cables(throwing, 0.64, false),
-            "a send that is off and that nothing moves has no cable"
-        );
+        for controlled in [true, false] {
+            for selected in [throwing, other] {
+                assert_eq!(
+                    cables(selected, 0.0, controlled),
+                    cables(selected, 0.64, controlled),
+                    "strip {selected} selected, send controlled: {controlled}"
+                );
+            }
+        }
     }
 }

@@ -143,7 +143,7 @@ Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Pat
 
 ### 4.3 Mixer `Out` Strip & Routing Gutter
 - **Uniform Sound Rack `Out` strip:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.
-- **Selective routing cables:** Bottom routing gutter draws Bezier cables strictly for the selected or hovered strip (avoiding permanent visual spaghetti across large projects).
+- **Selective routing cables:** Bottom routing gutter draws Bezier cables strictly for the selected or hovered strip (avoiding permanent visual spaghetti across large projects). A send at `0%` keeps its cable and its label, whether the musician or automation set it there, so no cable moves or disappears while levels change.
 - A compact route preview distinguishes direct connections from paths through hidden stages. Indicate omitted inputs and destinations with a count or named endpoint. A clipped wire must never imply that a connection ends at the tile edge. Preserve the selected path while exploring a neighbor.
 
 ### 4.4 Score Clips, Lane Gutter, `Compare` & Inline `Placement` Bar
