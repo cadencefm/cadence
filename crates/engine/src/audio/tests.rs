@@ -1653,6 +1653,14 @@ fn score_along(song: &Project, base: u64, timeline: &[Segment]) -> ScoreWindow {
         .unwrap()
 }
 
+/// A jump that lands at transport step `at`, on song step `to`, from a passage of `leaves` steps.
+fn jump(at: u64, to: u64, leaves: u64) -> Segment {
+    Segment {
+        leaves: Some(leaves),
+        ..Segment::new(at, to, None, EndRule::Loop)
+    }
+}
+
 #[test]
 fn the_song_ends_long_samples_wherever_it_leaves_its_place() {
     use EndRule::{Continue, Loop, Stop};
@@ -1679,6 +1687,12 @@ fn the_song_ends_long_samples_wherever_it_leaves_its_place() {
                 Segment::new(0, 0, None, Loop),
                 Segment::new(32, 2, None, Loop),
             ],
+            true,
+        ),
+        (
+            "jumps to another section",
+            4,
+            vec![Segment::new(0, 0, None, Loop), jump(32, 2, 32)],
             true,
         ),
         (
@@ -1818,8 +1832,8 @@ fn hits_over_within_a_pass() -> Vec<(&'static str, RackPatch, f64, f32)> {
 }
 
 #[test]
-fn a_loop_lets_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
-    // The hit is on the last step of two bars. The loop comes round 125 ms later, and the hit is
+fn loops_and_jumps_let_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
+    // The hit is on the last step of two bars. The song leaves them 125 ms later, and the hit is
     // due again 3.875 s after that.
     let play = |rack: &RackPatch, seconds, gate, timeline: &[Segment]| {
         let song = SourceStage::song(rack.clone(), 2, 31, gate);
@@ -1848,17 +1862,19 @@ fn a_loop_lets_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
             play(&rack, seconds, gate, &section).1 == runs_on,
             "{name} was cut by a section's loop"
         );
-        // Going back to the start by hand is not a loop, however alike the steps look.
+        let jumps = [Segment::new(0, 0, None, EndRule::Loop), jump(32, 0, 32)];
+        assert!(
+            play(&rack, seconds, gate, &jumps).1 == runs_on,
+            "{name} was cut by a jump"
+        );
+        // Going back to the start by hand is neither, however alike the steps look.
         assert!(
             play(&rack, seconds, gate, &cue).1 != runs_on,
-            "{name} rang through a jump"
+            "{name} rang through a cue"
         );
     }
 
-    // A recording a little longer than the pass would still be sounding when it is due again.
     let (_, rack, ..) = hits_over_within_a_pass().remove(0);
-    let (_, runs_on) = play(&rack, 4.1, 1.0, &whole(EndRule::Continue));
-    let (_, loops) = play(&rack, 4.1, 1.0, &whole(EndRule::Loop));
     let peak = |frames: &[[f32; 2]]| {
         frames
             .iter()
@@ -1866,8 +1882,15 @@ fn a_loop_lets_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
             .fold(0.0_f32, |peak, v| peak.max(v.abs()))
     };
     let settled = 24 * SETTLE_MS as usize;
-    assert!(peak(&runs_on[settled..]) > 0.003);
-    assert!(peak(&loops[settled..]) < 0.003);
+    // A recording a little longer than the pass would still be sounding when it is due again. One
+    // that outlasts the bar a jump leaves would play over what follows, however long the song is.
+    let leaves_a_bar = [Segment::new(0, 0, None, EndRule::Loop), jump(32, 0, 16)];
+    for (seconds, timeline) in [(4.1, &whole(EndRule::Loop)[..]), (2.1, &leaves_a_bar)] {
+        let (_, runs_on) = play(&rack, seconds, 1.0, &whole(EndRule::Continue));
+        let (_, leaves) = play(&rack, seconds, 1.0, timeline);
+        assert!(peak(&runs_on[settled..]) > 0.003, "{seconds} s");
+        assert!(peak(&leaves[settled..]) < 0.003, "{seconds} s");
+    }
 }
 
 #[test]

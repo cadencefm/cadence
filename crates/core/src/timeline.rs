@@ -13,6 +13,10 @@ pub struct Segment {
     pub song: u64,
     pub region: Option<(u64, u64)>,
     pub end: EndRule,
+    /// For a jump that waited its turn, how many steps the loop or section it leaves lasts.
+    /// [`Performance::enqueue`](crate::live::Performance::enqueue) works it out. A cue has none,
+    /// because it takes the song away at once.
+    pub leaves: Option<u64>,
 }
 
 impl Segment {
@@ -22,6 +26,7 @@ impl Segment {
             song,
             region,
             end,
+            leaves: None,
         }
     }
 
@@ -71,8 +76,12 @@ impl Segment {
         Some(step)
     }
 
-    /// The length of the loop pass that ends as `transport` begins, if the loop starts over there.
-    pub fn repeats_at(&self, transport: u64, song_length: u64) -> Option<u64> {
+    /// How many steps the passage that ends as `transport` begins lasted, if a loop starts over or
+    /// a jump lands there.
+    pub fn passage_ended_at(&self, transport: u64, song_length: u64) -> Option<u64> {
+        if transport == self.from {
+            return self.leaves;
+        }
         let before = transport.checked_sub(1)?;
         let starts_over = self.pass_end(before, song_length) == Some(transport);
         starts_over.then(|| self.region.map_or(song_length, |(_, length)| length))

@@ -487,6 +487,43 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 }
 
 #[test]
+fn a_queued_jump_carries_the_length_of_what_it_leaves_and_a_middle_click_does_not() {
+    use cadence_app::pointer::{ScoreOp, SongSpot};
+    let playing_in_seed = || {
+        let mut a = demo_app();
+        a.apply(Action::Play { playing: true }).unwrap();
+        a.observe_transport(20, 21, true, false);
+        a
+    };
+    let leaves = |a: &App| a.live().pending_timeline().map(|(_, seg)| seg.leaves);
+
+    let mut a = playing_in_seed();
+    a.press_keys(["Alt+2", "Alt+2"]).unwrap();
+    assert_eq!(leaves(&a), Some(Some(64)), "Seed is four bars");
+    a.observe_transport(33, 34, true, false);
+    assert_eq!(a.live().heard_segment().leaves, Some(64), "once it lands");
+
+    let mut a = playing_in_seed();
+    a.apply(Action::CueBar { bar: 8 }).unwrap();
+    assert_eq!(leaves(&a), Some(Some(64)), "a cued bar");
+
+    let mut a = playing_in_seed();
+    a.apply(Action::SetLoopRegion {
+        start_step: 16,
+        length_steps: 16,
+    })
+    .unwrap();
+    a.press_keys(["Alt+2"]).unwrap();
+    assert_eq!(leaves(&a), Some(Some(16)), "a one-bar loop");
+
+    let mut a = playing_in_seed();
+    a.apply_pointer_op(ScoreOp::PlayFrom(SongSpot::Step(100)))
+        .unwrap();
+    assert_eq!(a.live().heard_segment().song, 100);
+    assert_eq!(a.live().heard_segment().leaves, None, "a middle click");
+}
+
+#[test]
 fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     let mut a = demo_app();
     add_lane_launchable(&mut a, "Lead", "Motif");

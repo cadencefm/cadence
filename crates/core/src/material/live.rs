@@ -511,16 +511,13 @@ impl Project {
             let song_step = segment.song_step(step);
             // Soloed material runs on its own steps, whatever length the song is.
             out.song_steps[at] = if solo_audition {
-                SongStep {
-                    step,
-                    repeats: None,
-                }
+                SongStep { step, ended: None }
             } else {
                 SongStep {
                     step: song_step,
-                    repeats: segment
+                    ended: segment
                         .timeline
-                        .and_then(|tl| tl.repeats_at(step, song.arrangement_steps() as u64)),
+                        .and_then(|tl| tl.passage_ended_at(step, song.arrangement_steps() as u64)),
                 }
             };
             out.step_bpm[at] = if solo_audition {
@@ -977,7 +974,7 @@ mod tests {
             let window = project
                 .compile_live_window(&flags, 8, 2, &segments)
                 .unwrap();
-            at.map(|step| window.song_step(step).map(|at| (at.step, at.repeats)))
+            at.map(|step| window.song_step(step).map(|at| (at.step, at.ended)))
                 .collect::<Vec<_>>()
         };
         let whole = |end| Segment::new(0, 0, None, end);
@@ -1001,6 +998,14 @@ mod tests {
         assert_eq!(
             steps(&[whole(EndRule::Loop), cue], false, 14..18),
             [on(14), on(15), on(0), on(1)]
+        );
+        let jump = Segment {
+            leaves: Some(8),
+            ..cue
+        };
+        assert_eq!(
+            steps(&[whole(EndRule::Loop), jump], false, 14..18),
+            [on(14), on(15), Some((0, Some(8))), on(1)]
         );
         // Soloed material keeps going where the song would have looped.
         assert_eq!(

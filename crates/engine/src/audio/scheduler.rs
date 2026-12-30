@@ -40,10 +40,10 @@ pub(super) enum StepAction {
 /// How the song leaves the place it was playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Departure {
-    /// It stops, or plays on from somewhere else.
+    /// It stops, or the musician plays from somewhere else.
     Away,
-    /// A loop of this many steps starts over.
-    Repeat { steps: u64 },
+    /// A passage of this many steps is over: a loop starts over, or a jump lands.
+    Onward { passage: u64 },
 }
 
 /// A short decimal tempo can be represented by an integer number of
@@ -168,16 +168,15 @@ impl StepScheduler {
         self.clear_pending();
     }
 
-    /// Follow the song to its next step, and say how it got there if that was a jump: a loop, a cue
-    /// or a new place to play from. Comparing steps finds each of them, so none has to announce
-    /// itself.
+    /// Follow the song to its next step, and say how it got there if it didn't carry straight on.
+    /// Comparing steps finds every loop, jump and cue, so none has to announce itself.
     pub(super) fn follow_song(&mut self, song_step: Option<SongStep>) -> Option<Departure> {
         let next = song_step.map(|at| at.step + 1);
         let expected = std::mem::replace(&mut self.next_song_step, next)?;
         let at = song_step.filter(|at| at.step != expected)?;
         Some(
-            at.repeats
-                .map_or(Departure::Away, |steps| Departure::Repeat { steps }),
+            at.ended
+                .map_or(Departure::Away, |passage| Departure::Onward { passage }),
         )
     }
 

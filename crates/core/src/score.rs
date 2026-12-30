@@ -45,8 +45,8 @@ impl LiveWindow {
 pub struct SongStep {
     /// Counts on past the end of a song that continues, and returns to an earlier step at a loop.
     pub step: u64,
-    /// Where a loop starts over, how many steps its pass lasts.
-    pub repeats: Option<u64>,
+    /// Where a loop starts over or a jump lands, how many steps the passage before it lasted.
+    pub ended: Option<u64>,
 }
 
 /// One resolved chord tone attached to a `ScoreEvent`.
@@ -478,7 +478,7 @@ impl ScoreWindow {
         let starts_over = step == 0 && abs_step > 0;
         Some(SongStep {
             step,
-            repeats: starts_over.then_some(self.arrangement_steps() as u64),
+            ended: starts_over.then_some(self.arrangement_steps() as u64),
         })
     }
 

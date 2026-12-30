@@ -522,13 +522,14 @@ impl Engine {
     }
 
     /// The song leaves the place it was playing. The samples it was feeding end there and their
-    /// tails ring. A loop lets a sample ring through when it is over within one pass, as a drum hit
-    /// is, so nothing longer can pile up. Every stop and jump comes through here, whatever made it.
+    /// tails ring. A loop or a jump lets a sample ring through when it is over within the passage
+    /// that ends there, as a drum hit is, so nothing longer can pile up or play over what follows.
+    /// Every stop, jump and cue comes through here, whatever made it.
     fn leave_song_position(&mut self, departure: Departure) {
         let ring_through = match departure {
             Departure::Away => None,
-            Departure::Repeat { steps } => {
-                Some(steps as f64 * step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
+            Departure::Onward { passage } => {
+                Some(passage as f64 * step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
             }
         };
         self.voice_pool
