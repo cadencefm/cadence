@@ -132,10 +132,12 @@ fn a_recorded_bar_lasts_a_bar_and_keeps_its_end_however_late_the_mix_is() {
 
         let bar = 2 * input_rate as usize;
         assert_eq!(take.len(), bar, "{case}");
-        // Past the edge fades, frame `i` is the one the musician played `i` frames into the bar.
-        let ms = input_rate as usize / 1_000;
+        // Frame `i` is the one the musician played `i` frames into the bar, right to both ends. A
+        // trim that reaches back before the recording began finds nothing there.
         let first = (frames[0][0] * 1_048_576.0) as isize + span.latency as isize;
-        for i in [100 * ms, bar / 2, bar - 3 * ms] {
+        let unheard = usize::try_from(-span.latency).unwrap_or(0);
+        assert!(take[..unheard].iter().all(|x| *x == 0.0), "{case}");
+        for i in [unheard, bar / 2, bar - 1] {
             let expected = Session::value((first + i as isize) as usize);
             assert!((take[i] - expected).abs() < 2e-7, "{case}: frame {i}");
         }

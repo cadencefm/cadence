@@ -1,7 +1,8 @@
 use super::*;
 use crate::test_heap::assert_no_heap_operations;
 use cadence_core::dsp::{
-    acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, FEEDBACK_GUARD_CEILING,
+    acid_filter_decay_ms, db_to_lin_f64, filter_magnitude_db, pan_mono_equal_power_f64,
+    OnePoleLowPass, FEEDBACK_GUARD_CEILING,
 };
 use cadence_core::rack::{
     compile_zone_graph, DriveMode, EnvMode, NoiseColor, PatchCable, RackModule, RackPatch,
@@ -1484,7 +1485,7 @@ fn voice_retirement_ignores_upstream_stateful_nodes_and_preserves_post_vca_tails
             &spec(&upstream_zone, &g_up, sr, 136.0),
             start(69, Some(gate_frames)),
         );
-        // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB) + Out DcBlocker settle.
+        // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB), then what the filters hold.
         // Must retire well under 250 ms — never waiting for the 2 s / 12 s timeout!
         let max_frames = (sr * 0.25) as usize;
         let mut active_frames = 0usize;
@@ -2361,7 +2362,7 @@ fn a_reused_voice_rings_for_its_own_decay() {
         }
         frames / sr
     };
-    for sr in [8_000.0_f64, 48_000.0] {
+    for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
         let mut voice = ModularVoice::new_boxed_inactive(sr);
         assert_no_heap_operations(|| {
             voice.begin_trigger_from_zone(&spec(&long_zone, &g_long, sr, 120.0));
@@ -4579,4 +4580,73 @@ fn letting_go_of_a_centered_note_leaves_no_offset_behind() {
     let left = peak_over(&mut voice, &bank, 100);
     assert!(left < held * 1e-4, "{held} then {left}");
     assert!(!voice.active);
+}
+
+#[test]
+fn a_voice_plays_the_low_pass_its_knob_draws_up_to_the_open_top() {
+    const NOTE_HZ: f64 = 12_000.0;
+    let top = LowPassTop::Rack;
+    let level = |sr: f64, source: ModuleKind, filter: Option<ModuleKind>| {
+        let mut modules = vec![
+            module(1, source),
+            module(3, ModuleKind::Out(OutModule::default())),
+        ];
+        let mut cables = vec![PatchCable::new(1, 1, 3, InPort::In, 1.0)];
+        if let Some(filter) = filter {
+            modules.push(module(2, filter));
+            cables = vec![
+                PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            ];
+        }
+        let zone = build_zone(modules, cables);
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+        let heard: Vec<f64> = (0..(sr * 0.5) as usize)
+            .map(|_| f64::from(voice.next_frame(&SampleBank::new(), None)[0]))
+            .collect();
+        dft_power(&heard[heard.len() / 5..], NOTE_HZ, sr)
+    };
+    let sine = ModuleKind::Vco(VcoModule {
+        waveform: Waveform::Sine,
+        pitch_tracking: PitchTracking::Fixed,
+        fixed_hz: NOTE_HZ as f32,
+        ..VcoModule::default()
+    });
+    let noise = |lowpass_hz| {
+        ModuleKind::Noise(NoiseModule {
+            color: NoiseColor::White,
+            lowpass_hz,
+            ..NoiseModule::default()
+        })
+    };
+    for sr in [44_100.0, 48_000.0, 96_000.0] {
+        for cutoff_hz in [6_000.0, 17_000.0, 18_500.0, 19_200.0, top.hz()] {
+            for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
+                let filter = ModuleKind::Filter(FilterModule {
+                    mode,
+                    cutoff_hz,
+                    resonance: 0.0,
+                    drive: 0.0,
+                    key_tracking: 0.0,
+                    vel_amount: 0.0,
+                    mix: 1.0,
+                });
+                let heard = level(sr, sine.clone(), Some(filter)) / level(sr, sine.clone(), None);
+                let drawn = filter_magnitude_db(mode, cutoff_hz, 0.0, top, NOTE_HZ, sr);
+                assert!(
+                    (10.0 * heard.log10() - drawn).abs() < 0.02,
+                    "{mode:?} {sr} {cutoff_hz}: {} heard, {drawn} drawn",
+                    10.0 * heard.log10()
+                );
+            }
+            let heard = level(sr, noise(cutoff_hz), None) / level(sr, noise(top.hz()), None);
+            let drawn = OnePoleLowPass::magnitude_db(cutoff_hz, top, NOTE_HZ, sr);
+            assert!(
+                (10.0 * heard.log10() - drawn).abs() < 0.1,
+                "Noise {sr} {cutoff_hz}: {} heard, {drawn} drawn",
+                10.0 * heard.log10()
+            );
+        }
+    }
 }
