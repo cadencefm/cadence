@@ -97,14 +97,13 @@ impl VoiceModule for SamplerNode {
         let smp = self.target;
         self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
         if ctx.eff_legato {
-            self.current.root_midi = smp.root_midi;
-            self.current.sample_start = smp.sample_start;
-            self.current.sample_end = smp.sample_end;
-            self.current.loop_mode = smp.loop_mode;
-            self.current.loop_start = smp.loop_start;
-            self.current.loop_end = smp.loop_end;
-            self.current.loop_xfade_ms = smp.loop_xfade_ms;
-            self.current.one_shot = smp.one_shot;
+            // Tuning and level glide from where they are. Everything else belongs to the new note.
+            self.current = SamplerParams {
+                coarse_semitones: self.current.coarse_semitones,
+                fine_cents: self.current.fine_cents,
+                level: self.current.level,
+                ..smp
+            };
             self.has_trig_in = ctx.has_trig_in;
             self.releasing = false;
             self.release_gain = 1.0;

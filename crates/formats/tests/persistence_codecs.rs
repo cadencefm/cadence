@@ -1141,6 +1141,7 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         loop_end: 3000,
         loop_xfade_ms: 8.5,
         one_shot: false,
+        anti_alias: false,
         level: 0.85,
         slices: vec![
             SampleSlice::new(100, Some("Hit 1".into())),

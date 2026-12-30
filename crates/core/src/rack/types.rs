@@ -1823,6 +1823,7 @@ impl RackPatch {
                 smp.loop_start = r_start;
                 smp.loop_end = r_end;
                 smp.one_shot = true;
+                smp.anti_alias = source.anti_alias;
                 smp.level = source.level;
                 smp.slices.clear();
             }

@@ -684,6 +684,7 @@ define_module_params! {
     LoopEnd        => ("loop_end",         "Loop End",      OnTrigger,  Frame,                                               Plain),
     LoopXfade      => ("loop_xfade",       "Loop XFade",    Structural, (Linear 0.0, 100.0),                                 Ms),
     OneShot        => ("one_shot",         "One-Shot",      Structural, Boolean,                                             Plain),
+    AntiAlias      => ("anti_alias",       "Anti-Alias",    OnTrigger,  Boolean,                                             Plain),
     // Noise (20..23)
     NoiseColor     => ("noise_color",      "Color",         OnTrigger,  (Choice NoiseColor),                                 Plain),
     HighpassHz     => ("highpass_hz",      "Highpass",      Continuous, (Log 20.0, 18_000.0),                                Hz),
@@ -1052,6 +1053,7 @@ impl ModuleParam {
                 LoopEnd:     "loop_end" | "lpend",
                 LoopXfade:   "xfade" | "loop_xfade",
                 OneShot:     "one_shot" | "oneshot" | "trigger" | "trig",
+                AntiAlias:   "anti_alias" | "antialias" | "anti_aliasing" | "aa",
                 Level:       "level" | "gain",
             },
             Noise => {

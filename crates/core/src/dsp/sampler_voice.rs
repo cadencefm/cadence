@@ -3,11 +3,11 @@
 //! `Forward` looping, and crossfaded `PingPong` looping.
 
 use crate::dsp::math::{sanitize_sample, sanitize_sample_rate};
-use crate::dsp::sample_reader::{SampleReader, Taps, TAPS};
+use crate::dsp::sample_reader::SampleReader;
 use crate::sampler::{SampleData, SampleLoopMode};
 use std::ops::Range;
 
-/// Pure playback window and loop configuration for [`SamplerCursor`].
+/// What a [`SamplerCursor`] plays: the window, its loop, and how it reads between frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerRegion {
     pub sample_start: usize,
@@ -16,6 +16,8 @@ pub struct SamplerRegion {
     pub loop_start: usize,
     pub loop_end: usize,
     pub loop_xfade_ms: f32,
+    /// Remove treble that would fold back as false tones when the recording plays faster.
+    pub anti_alias: bool,
 }
 
 impl Default for SamplerRegion {
@@ -27,6 +29,7 @@ impl Default for SamplerRegion {
             loop_start: 0,
             loop_end: 0,
             loop_xfade_ms: 0.0,
+            anti_alias: true,
         }
     }
 }
@@ -101,7 +104,8 @@ impl Track {
     /// Write what is heard from `first` on. It counts recorded frames past either end of a loop
     /// as if the loop were written out in full.
     #[inline(never)]
-    fn lay_out(self, channel: &[f32], first: isize, heard: &mut Taps) {
+    fn lay_out(self, channel: &[f32], first: isize, heard: &mut [f32]) {
+        let count = heard.len();
         match self {
             Self::Straight => {
                 for (tap, out) in heard.iter_mut().enumerate() {
@@ -123,9 +127,9 @@ impl Track {
                     first
                 };
                 let (mut tap, mut pass) = (0, None);
-                while tap < TAPS {
+                while tap < count {
                     let until = if at < fade_from { fade_from } else { end };
-                    let run = ((until - at) as usize).min(TAPS - tap);
+                    let run = ((until - at) as usize).min(count - tap);
                     let out = &mut heard[tap..tap + run];
                     copy_run(channel, at, out);
                     if at >= fade_from {
@@ -164,7 +168,7 @@ impl Track {
                 let mut rising = along <= span;
                 let mut at = low + if rising { along } else { 2 * span - along };
                 let (mut tap, mut pass) = (0, None);
-                while tap < TAPS {
+                while tap < count {
                     // Frames `from..until` are all plain, or all blend toward one turning point.
                     let (from, until, turn) = if at > high - fade {
                         (high - fade + 1, high + 1, Some(high))
@@ -175,7 +179,7 @@ impl Track {
                     } else {
                         (at, high - fade + 1, None)
                     };
-                    let left = (TAPS - tap) as isize;
+                    let left = (count - tap) as isize;
                     let (from, until) = if rising {
                         (at, until.min(at + left))
                     } else {
@@ -258,10 +262,10 @@ fn fade_run<'a>(run: &mut [f32], partners: impl Iterator<Item = &'a f32>, share:
 
 /// Fill the rest of `heard` with the pass it holds at `from..until`.
 #[inline]
-fn repeat(heard: &mut Taps, from: usize, until: usize) {
+fn repeat(heard: &mut [f32], from: usize, until: usize) {
     let mut written = until;
-    while written < TAPS {
-        let run = (written - from).min(TAPS - written);
+    while written < heard.len() {
+        let run = (written - from).min(heard.len() - written);
         heard.copy_within(from..from + run, written);
         written += run;
     }
@@ -360,9 +364,10 @@ impl SamplerCursor {
 
         let hear = |pos: f64, track: Track| {
             let plain = track.plain(sample.frames);
-            reader.read(sample, pos, step_ratio, plain, |channel, first, heard| {
+            let lay_out = |channel: &[f32], first, heard: &mut [f32]| {
                 track.lay_out(channel, first, heard);
-            })
+            };
+            reader.read(sample, pos, step_ratio, region.anti_alias, plain, lay_out)
         };
 
         match region.loop_mode {
@@ -441,6 +446,8 @@ impl SamplerCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::math::hermite4_f64;
+    use crate::dsp::sample_reader::TAPS;
     use crate::sampler::SampleMetadata;
     use std::path::PathBuf;
 
@@ -507,8 +514,45 @@ mod tests {
     fn a_recording_at_its_own_speed_is_heard_exactly() {
         let wave = noise(400);
         let sample = make_sample(wave.clone(), None, 48_000);
-        let heard = listen(&sample, SamplerRegion::default(), 1.0, 300);
-        assert!(heard.iter().zip(&wave).all(|(y, x)| *y == f64::from(*x)));
+        for anti_alias in [true, false] {
+            let region = SamplerRegion {
+                anti_alias,
+                ..SamplerRegion::default()
+            };
+            let heard = listen(&sample, region, 1.0, 300);
+            assert!(heard.iter().zip(&wave).all(|(y, x)| *y == f64::from(*x)));
+        }
+    }
+
+    #[test]
+    fn without_anti_aliasing_treble_folds_back_through_the_nearest_four_frames() {
+        let raw = SamplerRegion {
+            anti_alias: false,
+            ..SamplerRegion::default()
+        };
+        // An octave up, 17 kHz would be 34 kHz. It is heard at 14 kHz instead, nearly as loud.
+        let heard = listen(&tone(17_000.0, 48_000, 9_000), raw, 2.0, 4_100);
+        assert!(level_db(&heard[100..], 14_000.0) > -1.0);
+
+        let wave = noise(400);
+        let sample = make_sample(wave.clone(), None, 48_000);
+        for (i, y) in listen(&sample, raw, 1.3, 200)
+            .into_iter()
+            .enumerate()
+            .skip(1)
+        {
+            let pos = i as f64 * 1.3;
+            let at = pos as usize;
+            let near = |frame: usize| f64::from(wave[frame]);
+            let curve = hermite4_f64(
+                near(at - 1),
+                near(at),
+                near(at + 1),
+                near(at + 2),
+                pos.fract(),
+            );
+            assert!((y - curve).abs() < 1e-9, "frame {i}: {y} for {curve}");
+        }
     }
 
     #[test]
@@ -544,7 +588,9 @@ mod tests {
     fn a_loop_sounds_like_its_passes_written_out() {
         for (start, len) in [(130, 201), (130, 64), (40, 33), (9, 7), (0, 3), (5, 2)] {
             for fade in [0, 1, len / 8, len / 2] {
-                compare_with_written_out(start, start + len, fade);
+                for anti_alias in [true, false] {
+                    compare_with_written_out(start, start + len, fade, anti_alias);
+                }
             }
         }
     }
@@ -568,7 +614,7 @@ mod tests {
         }
     }
 
-    fn compare_with_written_out(start: usize, end: usize, fade: usize) {
+    fn compare_with_written_out(start: usize, end: usize, fade: usize, anti_alias: bool) {
         let wave = noise(end + 90);
         let blend = |a: f32, b: f32, share: f32| a + share * (b - a);
         let mut forward = wave[..end].to_vec();
@@ -610,12 +656,17 @@ mod tests {
                 loop_start: start,
                 loop_end: end,
                 loop_xfade_ms: fade as f32 / 48.0 + 0.001,
+                anti_alias,
+                ..SamplerRegion::default()
+            };
+            let in_full = SamplerRegion {
+                anti_alias,
                 ..SamplerRegion::default()
             };
             for step_ratio in [0.37, 1.0, 1.31, 2.0, 5.3] {
                 let count = (1_300.0 / step_ratio) as usize;
                 let looped = listen(&sample, region, step_ratio, count);
-                let straight = listen(&written, SamplerRegion::default(), step_ratio, count);
+                let straight = listen(&written, in_full, step_ratio, count);
                 assert_eq!(looped.len(), count);
                 // A blend can reach back over the first pass of a short loop, which has no fade
                 // where the loop begins.
@@ -737,6 +788,7 @@ mod tests {
                 loop_start: 0,
                 loop_end: n,
                 loop_xfade_ms: xfade_ms,
+                ..SamplerRegion::default()
             };
             let mut cursor = SamplerCursor::new(0, true);
             let mut prev =
@@ -776,6 +828,7 @@ mod tests {
             loop_start: 20,
             loop_end: 100,
             loop_xfade_ms: 2.0, // 20 frames
+            ..SamplerRegion::default()
         };
         let mut cursor = SamplerCursor::new(0, true);
         let mut saw_reverse = false;
@@ -819,6 +872,7 @@ mod tests {
             loop_start: 0,
             loop_end: 160,
             loop_xfade_ms: 4.0, // 40 frames
+            ..SamplerRegion::default()
         };
         let mut c1 = SamplerCursor::new(0, true);
         let y0 = c1.step(
@@ -849,6 +903,7 @@ mod tests {
             loop_start: 20,
             loop_end: 160,
             loop_xfade_ms: 4.0,
+            ..SamplerRegion::default()
         };
         let mut c2 = SamplerCursor::new(0, true);
         let mut prev = f64::from(data[0]);

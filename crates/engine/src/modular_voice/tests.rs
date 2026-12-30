@@ -1646,6 +1646,50 @@ fn sampler_voice_reuse_and_non_legato_retarget_preserve_pitch_and_sample_rate_ra
 }
 
 #[test]
+fn each_note_reads_its_sample_with_the_anti_alias_setting_it_starts_with() {
+    let sr = 48_000.0;
+    let zone = |anti_alias| {
+        let sampler = SamplerModule {
+            root_midi: 60,
+            anti_alias,
+            ..SamplerModule::default()
+        };
+        build_zone(
+            vec![
+                RackModule::new(1, "Smp", ModuleKind::Sampler(sampler)),
+                RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+        )
+    };
+    let (clean, raw) = (zone(true), zone(false));
+    let graph = compile_zone_graph(&clean).unwrap();
+    let bank: SampleBank = vec![(
+        module_sample_key(1, clean.id, 1),
+        synthetic_sample(48_000, 48_000, 17_000.0),
+    )];
+    // An octave up, 17 kHz has nowhere to go and folds back to 14 kHz.
+    let folds_back = |voice: &mut ModularVoice| {
+        let heard: Vec<f64> = (0..2_048)
+            .map(|_| f64::from(voice.next_frame(&bank, None)[0]))
+            .collect();
+        dft_power(&heard[512..], 14_000.0, sr) > 1e-5
+    };
+    for legato in [false, true] {
+        let mut voice =
+            ModularVoice::new_boxed(&spec(&clean, &graph, sr, 120.0), start(72, Some(48_000)));
+        assert!(!folds_back(&mut voice));
+        voice.update_continuous_from_zone(&raw, 0.0, 0.0, 120.0);
+        assert!(!folds_back(&mut voice), "changed under a sounding note");
+        voice.retarget_from_zone(&spec(&raw, &graph, sr, 120.0), start(72, None), legato);
+        assert!(
+            folds_back(&mut voice),
+            "legato {legato}: ignored by the next note"
+        );
+    }
+}
+
+#[test]
 fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_resonator_tails() {
     let sr = 48_000.0_f64;
     let empty_bank: SampleBank = Vec::new();
