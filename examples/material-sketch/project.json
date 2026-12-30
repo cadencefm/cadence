@@ -1057,7 +1057,8 @@
               "mode": "ping_pong",
               "steps": 3.0,
               "feedback": 0.3,
-              "mix": 1.0
+              "mix": 1.0,
+              "tone_hz": 8500.0
             }
           }
         }

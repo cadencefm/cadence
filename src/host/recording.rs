@@ -1,9 +1,7 @@
 //! Off-RT host audio capture drainer, round-trip latency compensation, and
 //! atomic 24-bit WAV finalization bridging `AudioRuntime` and `App`.
 use anyhow::Result;
-use cadence_app::{
-    App, CompletedRecording, Outcome, RecordingHostCommand, RecordingMode, RecordingRequest,
-};
+use cadence_app::{App, CompletedRecording, Outcome, RecordingHostCommand, RecordingRequest};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::runtime::{AudioInputStatus, CapturePhase};
 use cadence_engine::audio::{finalize_recording_wav, AudioRuntime};
@@ -11,8 +9,8 @@ use std::time::{Duration, Instant};
 
 /// Upper bound on in-memory recording capture length (15 minutes at any supported sample rate).
 const MAX_RECORDING_SECONDS: usize = 15 * 60;
-/// Maximum time to wait in `CapturePhase::Finishing` for post-punch-out tail frames
-/// before force-sealing (guards against disconnected or silent input streams).
+/// How long to wait for more of the end of a recording before keeping what there is, in case the
+/// input has gone.
 const FINISHING_TIMEOUT: Duration = Duration::from_millis(450);
 const LIVE_PEAK_BINS: usize = 512;
 const INITIAL_PEAK_FRAMES_PER_BIN: usize = 128;
@@ -116,7 +114,7 @@ impl HostRecorder {
         if inp.sample_rate > 0 {
             rec.sample_rate = inp.sample_rate;
         }
-        let sr = rec.sample_rate.max(8_000);
+        let sr = rec.sample_rate;
         let max_frames = (sr as usize).saturating_mul(MAX_RECORDING_SECONDS);
         let prev_len = rec.frames.len();
         let remaining_cap = max_frames.saturating_sub(prev_len);
@@ -158,8 +156,13 @@ impl HostRecorder {
 
         // Guard Finishing phase against disconnected or non-hardware silent input streams.
         let phase_now = if inp.capture_phase == CapturePhase::Finishing {
-            let started = *rec.finishing_since.get_or_insert_with(Instant::now);
-            if inp.status != AudioInputStatus::Running || started.elapsed() >= FINISHING_TIMEOUT {
+            if drained > 0 {
+                rec.finishing_since = Some(Instant::now());
+            }
+            let waiting_since = *rec.finishing_since.get_or_insert_with(Instant::now);
+            if inp.status != AudioInputStatus::Running
+                || waiting_since.elapsed() >= FINISHING_TIMEOUT
+            {
                 audio.force_seal_capture();
                 CapturePhase::Idle
             } else {
@@ -186,7 +189,6 @@ impl HostRecorder {
         };
         let final_snap = audio.snapshot();
         let final_inp = final_snap.input;
-        let final_sr = finished.sample_rate.max(8_000);
         let start_step = finished
             .actual_start_abs_step
             .unwrap_or(finished.request.punch_in_abs_step);
@@ -199,20 +201,10 @@ impl HostRecorder {
             return (true, None);
         }
 
-        let trim_frames = if finished.request.mode == RecordingMode::Free {
-            0
-        } else {
-            final_inp.round_trip_latency_frames(
-                final_snap.health,
-                final_snap.sample_rate,
-                finished.request.latency_trim_ms,
-            )
-        };
-
         match finalize_recording_wav(
             &finished.frames,
-            final_sr,
-            trim_frames,
+            finished.sample_rate,
+            final_inp.capture_span,
             &finished.request.output_path,
         ) {
             Ok(stats) => {
@@ -305,7 +297,8 @@ mod tests {
             .unwrap();
         apply_outcome_with_hooks(&mut app, Some(&mut engine), &cfg_out, &mut hooks).unwrap();
 
-        let chunk = vec![[0.35_f32, -0.35_f32]; 512];
+        // Far more than real time brings, so a slow machine still collects the whole bar.
+        let chunk = vec![[0.35_f32, -0.35_f32]; 4_096];
         engine.inject_input_frames(&chunk, 48_000);
         let _ = app.observe_snapshot(&engine.snapshot());
 
@@ -355,5 +348,7 @@ mod tests {
             lane.placements[0].start_step, 0,
             "step-0 punch-in placement must land at step 0 (Bar 1 Beat 1)"
         );
+        // One bar at 240 BPM is a second, however late the input runs.
+        assert_eq!(app.sample_bank()[0].1.frames, 48_000);
     }
 }

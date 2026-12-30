@@ -5,7 +5,7 @@ use super::{
     TransformOp, ValuePoint, ValueUnit,
 };
 use crate::domain::{NoteGate, Velocity};
-use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
+use crate::mixer::{Duck, EffectDevice, EffectKind, OutParam, Rack, RackRef, RackSend};
 use crate::music::{EndRule, NoteEvent};
 use crate::params::{ParamRef, ValueMode};
 use crate::rack::RackPatch;
@@ -173,7 +173,11 @@ impl Project {
         });
         let mut echo = Rack::return_rack(5, "Echo");
         echo.out.gain = 0.25;
-        echo.chain.push(EffectDevice::delay(1));
+        let mut delay = EffectDevice::delay(1);
+        if let EffectKind::Delay(patch) = &mut delay.kind {
+            patch.tone_hz = 8_500.0;
+        }
+        echo.chain.push(delay);
 
         project.racks = vec![saw, bass_rack, kick, music, echo];
         project.master.out.gain = 0.82;

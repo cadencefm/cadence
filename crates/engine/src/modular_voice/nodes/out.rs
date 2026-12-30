@@ -1,6 +1,6 @@
-//! Terminal zone output voice node with CV gate, Mid/Side spread, DC blocker,
-//! constant-power (`-3.01 dB` center) voice/zone panner, and transparent `+12.04 dBFS`
-//! anti-blowup safety guard (`voice_guard_f64`).
+//! Terminal zone output voice node: CV gate, Mid/Side spread, the DC Block switch and a
+//! constant-power (`-3.01 dB` center) voice/zone panner. Everything it does to the sound is one
+//! of its settings; levels above full scale pass on to the mixer.
 //!
 //! Uses [`pan_mono_equal_power_f64`] intentionally as the voice/zone tier of
 //! `cadence_core::dsp::gain`'s three-tier stereo pan contract, preserving constant
@@ -13,8 +13,7 @@ use super::{
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     db_to_lin_f64, pan_mono_equal_power_f64, sanitize_clamp_f32, sanitize_clamp_f64,
-    smooth_step_f32, stereo_ms_decode_f64, stereo_ms_encode_f64, voice_guard_f64, DcBlocker,
-    ModalResonator,
+    smooth_step_f32, stereo_ms_decode_f64, stereo_ms_encode_f64, DcBlock, ModalResonator,
 };
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, OutModule, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB,
@@ -24,7 +23,7 @@ use cadence_core::rack::{
 pub(in crate::modular_voice) struct OutNode {
     current: OutModule,
     pub target: OutModule,
-    dc_blocker: DcBlocker,
+    dc_block: DcBlock,
     has_cv: bool,
     cached_gain_db_bits: u32,
     cached_gain_lin: f64,
@@ -46,7 +45,7 @@ impl OutNode {
         Self {
             current: params,
             target: params,
-            dc_blocker: DcBlocker::new(sample_rate),
+            dc_block: DcBlock::new(sample_rate),
             has_cv: false,
             cached_gain_db_bits: gain_db.to_bits(),
             cached_gain_lin: db_to_lin_f64(f64::from(gain_db)),
@@ -101,6 +100,9 @@ impl VoiceModule for OutNode {
         if !locks.is_module_locked(module_id, ModuleParam::Spread) {
             self.target.spread = s.spread;
         }
+        if !locks.is_module_locked(module_id, ModuleParam::DcBlock) {
+            self.target.dc_block = s.dc_block;
+        }
     }
 
     #[inline]
@@ -109,11 +111,10 @@ impl VoiceModule for OutNode {
             self.current = self.target;
         }
         if ctx.eff_retarget {
-            self.dc_blocker.set_sample_rate(ctx.sample_rate);
             self.has_cv = ctx.has_cv;
             return;
         }
-        self.dc_blocker = DcBlocker::new(ctx.sample_rate);
+        self.dc_block = DcBlock::new(ctx.sample_rate);
         self.has_cv = ctx.has_cv;
     }
 
@@ -132,15 +133,16 @@ impl VoiceModule for OutNode {
         if self.has_cv {
             sig = [sig[0] * inputs.cv_stereo[0], sig[1] * inputs.cv_stereo[1]];
         }
-        if ctx.use_fallback_gate {
-            sig = [sig[0] * ctx.fallback_env, sig[1] * ctx.fallback_env];
-        }
         let spread = sanitize_clamp_f64(f64::from(out_p.spread), 0.0, 1.0, 0.0);
         if spread > 0.0 {
             let [mid, side] = stereo_ms_encode_f64(sig);
             sig = stereo_ms_decode_f64(mid, side * (1.0 + spread));
         }
-        let centered = self.dc_blocker.process_stereo(sig);
+        // Fading what is already centered leaves no offset behind to settle.
+        let mut centered = self.dc_block.process(sig, self.target.dc_block);
+        if ctx.out_fade != 1.0 {
+            centered = centered.map(|v| v * ctx.out_fade);
+        }
         let gain_db = sanitize_clamp_f32(out_p.gain_db, OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB, 0.0);
         let gain_db_bits = gain_db.to_bits();
         if gain_db_bits != self.cached_gain_db_bits {
@@ -160,14 +162,11 @@ impl VoiceModule for OutNode {
             self.cached_pan = pan_mono_equal_power_f64(eff_pan);
         }
         let [pl, pr] = self.cached_pan;
-        [
-            voice_guard_f64(centered[0] * gain * pl),
-            voice_guard_f64(centered[1] * gain * pr),
-        ]
+        [centered[0] * gain * pl, centered[1] * gain * pr]
     }
 
     #[inline]
     fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
-        self.dc_blocker.quiet_for_voice_retire()
+        self.dc_block.quiet()
     }
 }

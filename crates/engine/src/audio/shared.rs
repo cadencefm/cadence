@@ -12,7 +12,8 @@ use cadence_core::runtime::{
 };
 use std::ptr;
 use std::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize,
+    Ordering,
 };
 use std::sync::{Arc, Mutex};
 
@@ -59,7 +60,7 @@ pub(super) fn pack_transport_intent(intent: TransportIntent) -> u64 {
         TransportIntent::Play { playing } => 1 | (u64::from(playing) << 2),
         TransportIntent::Seek { step } => 2 | ((step & TRANSPORT_STEP_MASK) << 2),
         TransportIntent::Reset { step } => 3 | ((step & TRANSPORT_STEP_MASK) << 2),
-        TransportIntent::FadeSources => 0,
+        TransportIntent::FadeSources { or_rings } => u64::from(or_rings) << 2,
     }
 }
 
@@ -74,7 +75,9 @@ pub(super) fn unpack_transport_intent(bits: u64) -> TransportIntent {
         3 => TransportIntent::Reset {
             step: (bits >> 2) & TRANSPORT_STEP_MASK,
         },
-        _ => TransportIntent::FadeSources,
+        _ => TransportIntent::FadeSources {
+            or_rings: bits & 4 != 0,
+        },
     }
 }
 
@@ -608,6 +611,8 @@ pub(super) struct SharedControlPlane {
     pub(super) capture_quantized: AtomicBool,
     pub(super) capture_has_punch_out: AtomicBool,
     pub(super) capture_tail_frames: AtomicU32,
+    pub(super) capture_latency_trim_ms: AtomicU32,
+    pub(super) capture_opened_frame: AtomicU64,
     pub(super) capture_punch_in_step: AtomicU64,
     pub(super) capture_punch_out_step: AtomicU64,
     pub(super) input_generation: AtomicU64,
@@ -683,6 +688,8 @@ pub(super) struct SharedOutputRt {
     pub(super) pdc_latency_frames: AtomicU32,
     pub(super) capture_start_step: AtomicU64,
     pub(super) capture_end_step: AtomicU64,
+    pub(super) capture_latency_frames: AtomicI32,
+    pub(super) capture_length_frames: AtomicU64,
 }
 
 /// Input-RT written status and live hardware input metering.
@@ -818,6 +825,8 @@ impl Shared {
                 capture_quantized: AtomicBool::new(true),
                 capture_has_punch_out: AtomicBool::new(false),
                 capture_tail_frames: AtomicU32::new(0),
+                capture_latency_trim_ms: AtomicU32::new(0),
+                capture_opened_frame: AtomicU64::new(0),
                 capture_punch_in_step: AtomicU64::new(0),
                 capture_punch_out_step: AtomicU64::new(0),
                 input_generation: AtomicU64::new(0),
@@ -878,6 +887,8 @@ impl Shared {
                 pdc_latency_frames: AtomicU32::new(0),
                 capture_start_step: AtomicU64::new(0),
                 capture_end_step: AtomicU64::new(0),
+                capture_latency_frames: AtomicI32::new(0),
+                capture_length_frames: AtomicU64::new(0),
             },
             tap_spsc: SharedSpscCursors::new(),
             input: SharedInputRt {
@@ -994,9 +1005,10 @@ impl Shared {
                 self.input_monitor_mode.load(Ordering::Relaxed),
             ),
             monitoring: self.input.monitoring_active.load(Ordering::Acquire),
-            capture_phase: CapturePhase::from_u8(self.capture_phase.load(Ordering::Acquire)),
+            capture_phase: self.capture_phase(),
             capture_start_step: self.output.capture_start_step.load(Ordering::Acquire),
             capture_end_step: self.output.capture_end_step.load(Ordering::Acquire),
+            capture_span: self.capture_span(),
             captured_frames: self.capture_spsc.tx.frames_written.load(Ordering::Acquire),
             dropped_frames: self.capture_spsc.tx.dropped.load(Ordering::Relaxed),
         }

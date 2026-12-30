@@ -313,6 +313,7 @@ fn reverb_delay_eq_chorus_and_drive_chains_process_audio_cleanly() {
         depth: 0.6,
         width: 1.0,
         mix: 0.5,
+        tone_hz: 18_000.0,
     });
     let mut drive = EffectDevice::drive(13);
     drive.kind = EffectKind::Drive(DrivePatch {
@@ -863,15 +864,11 @@ fn bus_to_bus_chained_routing_pdc_and_mute_solo_ancestry() {
 pub(crate) fn check_transparent_drive(
     mut check: impl FnMut(cadence_core::rack::DriveModule, bool),
 ) {
-    use cadence_core::dsp::{DRIVE_MAX_TONE_HZ, DRIVE_MIN_TONE_HZ};
+    use cadence_core::dsp::{TONE_MAX_HZ, TONE_MIN_HZ};
     use cadence_core::rack::{DriveMode, DriveModule};
 
     for mode in DriveMode::ALL {
-        for (tone_hz, asymmetry) in [
-            (DRIVE_MIN_TONE_HZ, -1.0),
-            (7500.0, 0.0),
-            (DRIVE_MAX_TONE_HZ, 1.0),
-        ] {
+        for (tone_hz, asymmetry) in [(TONE_MIN_HZ, -1.0), (7500.0, 0.0), (TONE_MAX_HZ, 1.0)] {
             let mut patch = DriveModule {
                 mode,
                 tone_hz,
@@ -879,6 +876,7 @@ pub(crate) fn check_transparent_drive(
                 drive: 0.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             };
             for mix in [1.0, 0.5, 0.125, 0.0] {
                 patch.mix = mix;
@@ -960,6 +958,7 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
         steps: 1.0,
         feedback: 0.5,
         mix: 1.0,
+        tone_hz: 18_000.0,
     });
     let mut drive = EffectDevice::drive(202);
     drive.kind = EffectKind::Drive(DrivePatch {
@@ -969,6 +968,7 @@ fn delay_stereo_and_drive_modes_process_and_automate_with_zero_rt_allocations() 
         tone_hz: 9_000.0,
         output_db: 0.0,
         mix: 1.0,
+        dc_block: false,
     });
     score.rack_mut(1).unwrap().chain = vec![drive, delay];
     crate::test_fixtures::automate(
@@ -1775,6 +1775,7 @@ fn muted_rack_preserves_input_metering_drains_chain_and_wakes_cleanly() {
                 steps: 0.5,
                 feedback: 0.5,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             }),
         },
         EffectDevice {
@@ -1872,6 +1873,7 @@ fn silent_rack_sleeping_preserves_delay_reverb_limiter_tails_and_gr_stats() {
                 steps: 0.5, // 62.5 ms @ 120 BPM (~3000 frames @ 48 kHz)
                 feedback: 0.6,
                 mix: 0.5,
+                tone_hz: 18_000.0,
             }),
         },
         EffectDevice {
@@ -1976,6 +1978,7 @@ fn adopt_prepared_replaces_live_effect_on_non_boundary_fresh_preparation() {
             steps: 0.5, // ~3000 frames @ 48 kHz, 120 BPM
             feedback: 0.6,
             mix: 1.0,
+            tone_hz: 18_000.0,
         }),
     }];
 

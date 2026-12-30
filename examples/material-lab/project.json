@@ -600,7 +600,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.2
+                  "spread": 0.2,
+                  "dc_block": true
                 }
               }
             ],
@@ -928,7 +929,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -1244,7 +1246,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -1515,7 +1518,8 @@
                   "type": "out",
                   "gain_db": 0.0,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -1646,6 +1650,7 @@
               "mode": "ping_pong",
               "steps": 3.0,
               "feedback": 0.38,
+              "tone_hz": 8500.0,
               "mix": 1.0
             }
           }

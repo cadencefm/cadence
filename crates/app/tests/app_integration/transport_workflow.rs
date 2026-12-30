@@ -610,16 +610,19 @@ fn shift_space_pauses_in_place_and_ends_everything_that_sounds() {
             out.transport,
             [
                 TransportIntent::Play { playing: false },
-                TransportIntent::FadeSources
+                TransportIntent::FadeSources { or_rings: false }
             ]
         );
         assert!(!app.playing());
         assert!(app.held_midi_notes().is_empty());
         assert_eq!((app.transport_step(), app.transport_next()), place);
 
-        // Again while paused, it silences whatever was played since and stays paused.
+        // Again while paused, it ends whatever was played since, or a rack that still rings.
         let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
-        assert_eq!(out.transport, [TransportIntent::FadeSources]);
+        assert_eq!(
+            out.transport,
+            [TransportIntent::FadeSources { or_rings: true }]
+        );
         assert!(!app.playing());
 
         app.press_keys(["Space"]).unwrap();
@@ -643,7 +646,10 @@ fn shift_space_leaves_an_audition_to_fade_with_everything_else() {
         out.audition.is_none(),
         "stopping it separately cuts its tail"
     );
-    assert_eq!(out.transport, [TransportIntent::FadeSources]);
+    assert_eq!(
+        out.transport,
+        [TransportIntent::FadeSources { or_rings: true }]
+    );
 }
 
 #[test]
@@ -681,14 +687,18 @@ fn shift_space_pauses_and_never_plays_with_a_panel_open() {
             out.transport,
             [
                 TransportIntent::Play { playing: false },
-                TransportIntent::FadeSources
+                TransportIntent::FadeSources { or_rings: false }
             ],
             "{name}"
         );
 
         let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
         assert!(!app.playing(), "{name}");
-        assert_eq!(out.transport, [TransportIntent::FadeSources], "{name}");
+        assert_eq!(
+            out.transport,
+            [TransportIntent::FadeSources { or_rings: true }],
+            "{name}"
+        );
         assert_eq!(app.mode_name(), panel, "{name} stays open");
     }
 }

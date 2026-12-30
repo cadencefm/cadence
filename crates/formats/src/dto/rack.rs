@@ -103,8 +103,8 @@ fn default_filter_res() -> f32 {
 fn default_drive_amount() -> f32 {
     DriveModule::default().drive
 }
-fn default_drive_tone() -> f32 {
-    DriveModule::default().tone_hz
+fn default_tone() -> f32 {
+    cadence_core::dsp::TONE_MAX_HZ
 }
 fn default_lofi_bits() -> f32 {
     12.0
@@ -617,12 +617,14 @@ pub struct DriveModuleDto {
     pub drive: f32,
     #[serde(default)]
     pub asymmetry: f32,
-    #[serde(default = "default_drive_tone")]
+    #[serde(default = "default_tone")]
     pub tone_hz: f32,
     #[serde(default)]
     pub output_db: f32,
     #[serde(default = "default_one")]
     pub mix: f32,
+    #[serde(default)]
+    pub dc_block: bool,
 }
 
 impl From<DriveModule> for DriveModuleDto {
@@ -634,6 +636,7 @@ impl From<DriveModule> for DriveModuleDto {
             tone_hz: m.tone_hz,
             output_db: m.output_db,
             mix: m.mix,
+            dc_block: m.dc_block,
         }
     }
 }
@@ -647,6 +650,7 @@ impl From<DriveModuleDto> for DriveModule {
             tone_hz: dto.tone_hz,
             output_db: dto.output_db,
             mix: dto.mix,
+            dc_block: dto.dc_block,
         }
     }
 }
@@ -750,6 +754,8 @@ pub struct OutModuleDto {
     pub pan: f32,
     #[serde(default)]
     pub spread: f32,
+    #[serde(default)]
+    pub dc_block: bool,
 }
 
 impl From<OutModule> for OutModuleDto {
@@ -758,6 +764,7 @@ impl From<OutModule> for OutModuleDto {
             gain_db: m.gain_db,
             pan: m.pan,
             spread: m.spread,
+            dc_block: m.dc_block,
         }
     }
 }
@@ -768,6 +775,7 @@ impl From<OutModuleDto> for OutModule {
             gain_db: dto.gain_db,
             pan: dto.pan,
             spread: dto.spread,
+            dc_block: dto.dc_block,
         }
     }
 }
@@ -988,6 +996,8 @@ pub struct DelayPatchDto {
     pub mode: ChoiceDto<DelayMode>,
     pub steps: f32,
     pub feedback: f32,
+    #[serde(default = "default_tone")]
+    pub tone_hz: f32,
     pub mix: f32,
 }
 
@@ -997,6 +1007,7 @@ impl From<DelayPatch> for DelayPatchDto {
             mode: p.mode.into(),
             steps: p.steps,
             feedback: p.feedback,
+            tone_hz: p.tone_hz,
             mix: p.mix,
         }
     }
@@ -1008,6 +1019,7 @@ impl From<DelayPatchDto> for DelayPatch {
             mode: dto.mode.into_inner(),
             steps: dto.steps,
             feedback: dto.feedback,
+            tone_hz: dto.tone_hz,
             mix: dto.mix,
         }
     }
@@ -1056,6 +1068,8 @@ pub struct ChorusPatchDto {
     pub rate_hz: f32,
     pub depth: f32,
     pub width: f32,
+    #[serde(default = "default_tone")]
+    pub tone_hz: f32,
     pub mix: f32,
 }
 
@@ -1065,6 +1079,7 @@ impl From<ChorusPatch> for ChorusPatchDto {
             rate_hz: p.rate_hz,
             depth: p.depth,
             width: p.width,
+            tone_hz: p.tone_hz,
             mix: p.mix,
         }
     }
@@ -1076,6 +1091,7 @@ impl From<ChorusPatchDto> for ChorusPatch {
             rate_hz: dto.rate_hz,
             depth: dto.depth,
             width: dto.width,
+            tone_hz: dto.tone_hz,
             mix: dto.mix,
         }
     }
@@ -1090,6 +1106,8 @@ pub struct DrivePatchDto {
     pub tone_hz: f32,
     pub output_db: f32,
     pub mix: f32,
+    #[serde(default)]
+    pub dc_block: bool,
 }
 
 impl From<DrivePatch> for DrivePatchDto {
@@ -1101,6 +1119,7 @@ impl From<DrivePatch> for DrivePatchDto {
             tone_hz: p.tone_hz,
             output_db: p.output_db,
             mix: p.mix,
+            dc_block: p.dc_block,
         }
     }
 }
@@ -1114,6 +1133,7 @@ impl From<DrivePatchDto> for DrivePatch {
             tone_hz: dto.tone_hz,
             output_db: dto.output_db,
             mix: dto.mix,
+            dc_block: dto.dc_block,
         }
     }
 }

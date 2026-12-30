@@ -553,9 +553,6 @@ impl Default for DcBlocker {
 
 impl DcBlocker {
     pub const CUTOFF_HZ: f64 = 12.0;
-    /// `-96.5 dBFS` voice-retirement floor (below 16-bit LSB) so stopped voices release in
-    /// `< 85 ms` instead of holding active polyphony slots ~214 ms down to `1e-7`.
-    pub const VOICE_RETIRE_FLOOR_F64: f64 = 1.5e-5;
 
     pub fn new(sample_rate: f64) -> Self {
         let mut blocker = Self {
@@ -611,18 +608,47 @@ impl DcBlocker {
         self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
             && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
     }
+}
 
-    /// Whether both channels have settled below [`Self::VOICE_RETIRE_FLOOR_F64`] (`1.5e-5`)
-    /// for retiring stopped modular voices without lingering 200+ ms on the 12 Hz pole.
+/// An offset is a slow thing. Moving one faster than this is heard as a click.
+pub(super) const DC_BLOCK_SWITCH_MS: f32 = 5.0;
+
+/// The DC Block switch on `Out`. Off, the sound passes untouched, with any offset it carries. On,
+/// a [`DcBlocker`] centers it. Switching either way moves the offset smoothly.
+#[derive(Clone, Copy, Debug)]
+pub struct DcBlock {
+    blocker: DcBlocker,
+    switch: BypassFader,
+}
+
+impl DcBlock {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            blocker: DcBlocker::new(sample_rate),
+            switch: BypassFader::over(DC_BLOCK_SWITCH_MS, sample_rate),
+        }
+    }
+
     #[inline]
-    pub fn quiet_for_voice_retire(&self) -> bool {
-        self.x1
-            .iter()
-            .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
-            && self
-                .y1
-                .iter()
-                .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
+    pub fn process(&mut self, input: [f64; 2], on: bool) -> [f64; 2] {
+        match self.switch.step(!on) {
+            BypassStep::Idle => input,
+            BypassStep::SettledBypass => {
+                // A blocker that starts from rest passes its first frame through, so switching on
+                // again begins where the sound is.
+                self.blocker.reset();
+                self.switch.mark_idle();
+                input
+            }
+            BypassStep::Active(amount) => {
+                mix_stereo_f64(input, self.blocker.process_stereo(input), amount)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.blocker.quiet()
     }
 }
 
@@ -1033,5 +1059,37 @@ mod tests {
         assert!(!hpf.quiet());
         hpf.reset();
         assert!(hpf.quiet());
+    }
+
+    #[test]
+    fn dc_block_off_is_untouched_and_switching_moves_the_offset_without_a_step() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut block = DcBlock::new(sr);
+            let frame = |i: usize| {
+                let x = 0.4 + 0.3 * (TAU * 220.0 * i as f64 / sr).sin();
+                [x, -x]
+            };
+            let half = (sr / 2.0) as usize;
+            for i in 0..half {
+                assert_eq!(block.process(frame(i), false), frame(i));
+            }
+            assert!(block.quiet());
+            // The offset leaves, and comes back, no faster than the sound itself moves.
+            let mut last = block.process(frame(half), false)[0];
+            let mut offset = [0.0; 2];
+            for (n, on) in [true, false].into_iter().enumerate() {
+                for i in half * (n + 1) + 1..=half * (n + 2) {
+                    let [y, mirrored] = block.process(frame(i), on);
+                    assert_eq!(y, -mirrored);
+                    assert!((y - last).abs() < 600.0 / sr, "{sr} {i}: {last} -> {y}");
+                    last = y;
+                    if i > half * (n + 2) - (sr / 10.0) as usize {
+                        offset[n] += y / (sr / 10.0);
+                    }
+                }
+            }
+            assert!(offset[0].abs() < 1e-3, "{sr}: {offset:?}");
+            assert!((offset[1] - 0.4).abs() < 1e-3, "{sr}: {offset:?}");
+        }
     }
 }

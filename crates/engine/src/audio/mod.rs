@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod capacity;
+mod capture;
 mod engine;
 mod input;
 pub mod render;

@@ -64,6 +64,7 @@
 {"id": "step-64", "action": {"op": "add_effect", "rack": {"kind": "rack", "id": 54}, "kind": "delay"}}
 {"id": "step-65", "action": {"op": "set_param", "address": {"kind": "effect", "device": 55, "param": "time"}, "value": 3.0}}
 {"id": "step-66", "action": {"op": "set_param", "address": {"kind": "effect", "device": 55, "param": "feedback"}, "value": 0.24}}
+{"id": "step-66-tone", "action": {"op": "set_param", "address": {"kind": "effect", "device": 55, "param": "tone"}, "value": 8500.0}}
 {"id": "step-67", "action": {"op": "set_rack_send", "rack": 12, "target": 52, "amount": 0.14}}
 {"id": "step-68", "action": {"op": "set_rack_send", "rack": 13, "target": 52, "amount": 0.12}}
 {"id": "step-69", "action": {"op": "set_rack_send", "rack": 14, "target": 52, "amount": 0.15}}

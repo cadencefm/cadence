@@ -3,7 +3,7 @@
 //! shared by `cadence-engine` and `cadence-app` UI visualizers.
 
 use crate::dsp::math::{
-    mix_stereo_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate,
+    mix_stereo_f64, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, smoothstep_f32,
     TAIL_SILENCE_FLOOR_F64,
 };
 
@@ -15,7 +15,7 @@ pub const LOFI_MAX_BITS: f32 = 24.0;
 pub const LOFI_BYPASS_BITS: f32 = 23.95;
 /// Minimum sample-rate hold clock frequency (Hz).
 pub const LOFI_MIN_RATE_HZ: f32 = 500.0;
-/// Maximum sample-rate hold clock frequency (Hz).
+/// The top of the clock (Hz), where nothing is held at any session rate.
 pub const LOFI_MAX_RATE_HZ: f32 = 48_000.0;
 
 const LOFI_BYPASS_BITS_F64: f64 = 23.95;
@@ -110,9 +110,17 @@ impl LoFiProcessor {
         self.held.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
     }
 
+    /// The last kilohertz of the clock eases from holding samples to leaving them alone, so a
+    /// sweep to the top never steps.
+    #[inline]
+    fn clean_amount(rate_hz: f32) -> f64 {
+        const BAND_HZ: f32 = 1_000.0;
+        f64::from(smoothstep_f32(1.0 - (LOFI_MAX_RATE_HZ - rate_hz) / BAND_HZ))
+    }
+
     /// Process one stereo frame at `f64` precision.
     ///
-    /// - Sample-rate hold is bypassed when `rate_hz >= sample_rate`.
+    /// - Sample-rate hold is bypassed at [`LOFI_MAX_RATE_HZ`], and when `rate_hz >= sample_rate`.
     /// - Bit quantization is bypassed when `bits >= 23.95`.
     /// - `mix` blends linearly between dry input (`0.0`) and lo-fi processed output (`1.0`).
     #[inline]
@@ -130,12 +138,13 @@ impl LoFiProcessor {
             1.0
         };
 
-        let rate = if rate_hz.is_finite() {
+        let rate = if rate_hz < LOFI_MAX_RATE_HZ {
             f64::from(rate_hz).max(f64::from(LOFI_MIN_RATE_HZ))
         } else {
             self.sample_rate
         };
 
+        let clean = Self::clean_amount(rate_hz);
         let decimated = if rate >= self.sample_rate - 1e-6 {
             self.held = dry;
             self.phase = 0.0;
@@ -154,7 +163,7 @@ impl LoFiProcessor {
                     self.held = dry;
                 }
             }
-            self.held
+            mix_stereo_f64(self.held, dry, clean)
         };
 
         if m <= 0.0 {
@@ -273,19 +282,23 @@ mod tests {
             }
         }
 
-        // At 96 kHz, 47_998 Hz and 47_999 Hz must decimate smoothly without a sudden bypass jump.
-        let mut p_below = LoFiProcessor::new(96_000.0);
-        let mut p_edge = LoFiProcessor::new(96_000.0);
-        let mut diff_energy = 0.0_f64;
-        for i in 0..64 {
-            let x = (i as f64) * 0.01;
-            let a = p_below.process_mono(x, 24.0, 47_998.0, 1.0);
-            let b = p_edge.process_mono(x, 24.0, 47_999.0, 1.0);
-            diff_energy += (a - b).abs();
+        // In a faster session the clock still opens fully, and a sweep to the top has no jump.
+        let ramp = |rate_hz: f32| -> Vec<f64> {
+            let mut proc = LoFiProcessor::new(96_000.0);
+            (0..64)
+                .map(|i| proc.process_mono(f64::from(i) * 0.01, 24.0, rate_hz, 1.0))
+                .collect()
+        };
+        let dry: Vec<f64> = (0..64).map(|i| f64::from(i) * 0.01).collect();
+        assert_eq!(ramp(LOFI_MAX_RATE_HZ), dry);
+        assert_ne!(ramp(44_100.0), dry);
+        let mut last = ramp(47_990.0);
+        for hz in 47_991..=48_000 {
+            let next = ramp(hz as f32);
+            for (a, b) in last.iter().zip(&next) {
+                assert!((a - b).abs() < 1e-5, "{hz}: {a} -> {b}");
+            }
+            last = next;
         }
-        assert!(
-            diff_energy < 1e-6,
-            "96 kHz clock sweep across 47_999 Hz must not jump to bypass: diff_energy={diff_energy}"
-        );
     }
 }

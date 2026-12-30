@@ -2790,7 +2790,8 @@
                   "asymmetry": 0.35,
                   "tone_hz": 14000.0,
                   "output_db": 1.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -2800,7 +2801,8 @@
                   "type": "out",
                   "gain_db": 2.6257567,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3015,7 +3017,8 @@
                   "asymmetry": 0.0,
                   "tone_hz": 11000.0,
                   "output_db": 0.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -3025,7 +3028,8 @@
                   "type": "out",
                   "gain_db": 2.9757566,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3256,7 +3260,8 @@
                   "asymmetry": 0.12,
                   "tone_hz": 6200.0,
                   "output_db": 0.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -3266,7 +3271,8 @@
                   "type": "out",
                   "gain_db": 6.555757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3497,7 +3503,8 @@
                   "asymmetry": 0.12,
                   "tone_hz": 7200.0,
                   "output_db": 0.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -3507,7 +3514,8 @@
                   "type": "out",
                   "gain_db": 6.085757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3738,7 +3746,8 @@
                   "asymmetry": 0.12,
                   "tone_hz": 8200.0,
                   "output_db": 0.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -3748,7 +3757,8 @@
                   "type": "out",
                   "gain_db": 5.905757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -3962,7 +3972,8 @@
                   "asymmetry": -0.22,
                   "tone_hz": 13500.0,
                   "output_db": 0.5,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -3972,7 +3983,8 @@
                   "type": "out",
                   "gain_db": 4.615757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -4201,7 +4213,8 @@
                   "type": "out",
                   "gain_db": 1.4657568,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -4401,7 +4414,8 @@
                   "asymmetry": 0.0,
                   "tone_hz": 12500.0,
                   "output_db": 2.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -4425,7 +4439,8 @@
                   "type": "out",
                   "gain_db": 8.005756,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -4705,7 +4720,8 @@
                   "type": "out",
                   "gain_db": 4.255757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -5017,7 +5033,8 @@
                   "type": "out",
                   "gain_db": 7.3957567,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -5294,7 +5311,8 @@
                   "type": "out",
                   "gain_db": 2.9157567,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -5711,7 +5729,8 @@
                   "asymmetry": 0.18,
                   "tone_hz": 3800.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -5721,7 +5740,8 @@
                   "type": "out",
                   "gain_db": 5.235757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -5944,7 +5964,8 @@
                   "asymmetry": 0.1,
                   "tone_hz": 11500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -5954,7 +5975,8 @@
                   "type": "out",
                   "gain_db": 4.055757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6164,7 +6186,8 @@
                   "type": "out",
                   "gain_db": 4.035757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6350,7 +6373,8 @@
                   "type": "out",
                   "gain_db": 3.9757566,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6536,7 +6560,8 @@
                   "type": "out",
                   "gain_db": 3.5257568,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6700,7 +6725,8 @@
                   "asymmetry": -0.28,
                   "tone_hz": 13500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -6724,7 +6750,8 @@
                   "type": "out",
                   "gain_db": 1.9557568,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -6975,7 +7002,8 @@
                   "type": "out",
                   "gain_db": 8.405757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -7181,7 +7209,8 @@
                   "asymmetry": 0.0,
                   "tone_hz": 5500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -7191,7 +7220,8 @@
                   "type": "out",
                   "gain_db": 10.055757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -7427,7 +7457,8 @@
                   "type": "out",
                   "gain_db": 0.60575676,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -7650,7 +7681,8 @@
                   "asymmetry": 0.06,
                   "tone_hz": 17500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -7754,7 +7786,8 @@
                   "type": "out",
                   "gain_db": 7.775757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8072,7 +8105,8 @@
                   "asymmetry": 0.0,
                   "tone_hz": 16800.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -8082,7 +8116,8 @@
                   "type": "out",
                   "gain_db": 8.355757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8266,7 +8301,8 @@
                   "asymmetry": 0.04,
                   "tone_hz": 6500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -8276,7 +8312,8 @@
                   "type": "out",
                   "gain_db": 3.925757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8412,7 +8449,8 @@
                   "asymmetry": 0.04,
                   "tone_hz": 6500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -8422,7 +8460,8 @@
                   "type": "out",
                   "gain_db": 4.025757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8558,7 +8597,8 @@
                   "asymmetry": 0.04,
                   "tone_hz": 6500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -8568,7 +8608,8 @@
                   "type": "out",
                   "gain_db": 4.065757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8687,7 +8728,8 @@
                   "asymmetry": 0.0,
                   "tone_hz": 8500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -8697,7 +8739,8 @@
                   "type": "out",
                   "gain_db": 5.345757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -8812,7 +8855,8 @@
                   "type": "out",
                   "gain_db": 6.345757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -9191,7 +9235,8 @@
                   "asymmetry": 0.08,
                   "tone_hz": 8600.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -9201,7 +9246,8 @@
                   "type": "out",
                   "gain_db": 5.675757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -9392,7 +9438,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 1150.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -9446,7 +9492,8 @@
                   "asymmetry": 0.05,
                   "tone_hz": 16000.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -9456,7 +9503,8 @@
                   "type": "out",
                   "gain_db": 3.2757568,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -9700,7 +9748,8 @@
                   "type": "out",
                   "gain_db": 3.675757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -9920,7 +9969,8 @@
                   "type": "out",
                   "gain_db": 3.175757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -10140,7 +10190,8 @@
                   "type": "out",
                   "gain_db": 3.175757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -10359,7 +10410,8 @@
                   "asymmetry": 0.1,
                   "tone_hz": 14500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -10369,7 +10421,8 @@
                   "type": "out",
                   "gain_db": 3.675757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -10554,7 +10607,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 7200.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.95
                 }
               },
@@ -10619,7 +10672,8 @@
                   "type": "out",
                   "gain_db": 6.275757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -10731,7 +10785,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 480.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -10825,7 +10879,8 @@
                   "asymmetry": 0.05,
                   "tone_hz": 14500.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -10835,7 +10890,8 @@
                   "type": "out",
                   "gain_db": 7.075757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -10955,7 +11011,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 1800.0,
-                  "lowpass_hz": 19000.0,
+                  "lowpass_hz": 18500.0,
                   "level": 1.0
                 }
               },
@@ -11062,7 +11118,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 6800.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.88
                 }
               },
@@ -11116,7 +11172,8 @@
                   "asymmetry": 0.04,
                   "tone_hz": 17200.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -11126,7 +11183,8 @@
                   "type": "out",
                   "gain_db": 7.4757566,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -11262,7 +11320,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 2200.0,
-                  "lowpass_hz": 18500.0,
+                  "lowpass_hz": 18300.0,
                   "level": 1.0
                 }
               },
@@ -11369,7 +11427,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 7600.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.85
                 }
               },
@@ -11423,7 +11481,8 @@
                   "asymmetry": 0.03,
                   "tone_hz": 17600.0,
                   "output_db": 0.0,
-                  "mix": 1.0
+                  "mix": 1.0,
+                  "dc_block": false
                 }
               },
               {
@@ -11433,7 +11492,8 @@
                   "type": "out",
                   "gain_db": 8.325757,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -11642,7 +11702,7 @@
                   "type": "noise",
                   "color": "white",
                   "highpass_hz": 6800.0,
-                  "lowpass_hz": 19500.0,
+                  "lowpass_hz": 18800.0,
                   "level": 0.95
                 }
               },
@@ -11750,7 +11810,8 @@
                   "type": "out",
                   "gain_db": 6.6257567,
                   "pan": 0.0,
-                  "spread": 0.0
+                  "spread": 0.0,
+                  "dc_block": false
                 }
               }
             ],
@@ -12092,6 +12153,7 @@
               "mode": "ping_pong",
               "steps": 3.0,
               "feedback": 0.24,
+              "tone_hz": 8500.0,
               "mix": 1.0
             }
           }

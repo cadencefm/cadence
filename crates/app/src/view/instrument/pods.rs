@@ -971,7 +971,7 @@ fn effect_param_pod_slot(kind: &EffectKind, param: EffectParam) -> (&'static str
             _ => ("TIMING & FEEDBACK", 0),
         },
         EffectKind::Chorus(_) => match param {
-            EffectParam::Width | EffectParam::Mix => ("STEREO & MIX", 1),
+            EffectParam::Width | EffectParam::Tone | EffectParam::Mix => ("TONE & MIX", 1),
             _ => ("MODULATION", 0),
         },
         EffectKind::Reverb(_) => match param {

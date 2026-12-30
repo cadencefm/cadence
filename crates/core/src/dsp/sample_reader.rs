@@ -25,6 +25,52 @@ const WINDOW_BETA: f64 = 7.5;
 /// One value for each frame in a blend: its weight, or what one channel recorded there.
 type Taps = [f32; TAPS];
 
+/// How the frames around the play head are heard.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Heard {
+    /// As recorded, so they are read in place.
+    Recorded,
+    /// All inside one crossfade, so they are blended with their partners.
+    Faded(Fade),
+    /// Across the edge of a crossfade or the end of a pass, so they are written out first.
+    LaidOut,
+}
+
+/// A crossfade between the frames of a run and their partners elsewhere in the recording.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fade {
+    /// The first recorded frame that the run blends with.
+    pub partners: isize,
+    /// The partners are heard backwards: the first frame of the run blends with the last one.
+    pub mirrored: bool,
+    /// How much of its partner the first frame takes, and how much more each one after it.
+    pub share: f32,
+    pub step: f32,
+}
+
+impl Fade {
+    /// Blend a run with its partners, given in recorded order.
+    #[inline]
+    pub(super) fn apply(self, run: &mut [f32], partners: &[f32]) {
+        // A mirrored run turns around to meet its partners in order, and back again afterwards.
+        if self.mirrored {
+            run.reverse();
+        }
+        let last = run.len().saturating_sub(1) as u16;
+        for (i, (out, partner)) in run.iter_mut().zip(partners).enumerate() {
+            let at = if self.mirrored {
+                last - i as u16
+            } else {
+                i as u16
+            };
+            *out += (self.share + f32::from(at) * self.step) * (partner - *out);
+        }
+        if self.mirrored {
+            run.reverse();
+        }
+    }
+}
+
 /// The weights every voice reads recordings through.
 #[derive(Debug)]
 pub struct SampleReader {
@@ -52,9 +98,9 @@ impl SampleReader {
         }
     }
 
-    /// Read `sample` at `pos`. Frames inside `plain` are heard as recorded and read in place. When
-    /// a blend reaches past them, `lay_out` writes the frames one channel is heard in, starting
-    /// from the frame it is given.
+    /// Read `sample` at `pos`. `heard` says how the frames in a range are heard. Where that takes
+    /// more than one step, `lay_out` writes the frames one channel is heard in, starting from the
+    /// frame it is given.
     ///
     /// Without `anti_alias`, a curve through the four nearest frames is read instead. It is
     /// duller between frames and lets treble fold back, which gives pitched samples their grit.
@@ -65,15 +111,15 @@ impl SampleReader {
         pos: f64,
         step_ratio: f64,
         anti_alias: bool,
-        plain: Range<usize>,
+        heard: impl Fn(Range<isize>) -> Heard,
         lay_out: impl Fn(&[f32], isize, &mut [f32]),
     ) -> [f64; 2] {
         if anti_alias {
-            read_around(sample, pos, plain, lay_out, |taps, between| {
+            read_around(sample, pos, heard, lay_out, |taps, between| {
                 self.blend(taps, between, step_ratio)
             })
         } else {
-            read_around(sample, pos, plain, lay_out, curve)
+            read_around(sample, pos, heard, lay_out, curve)
         }
     }
 
@@ -97,20 +143,46 @@ impl SampleReader {
 fn read_around<const N: usize>(
     sample: &SampleData,
     pos: f64,
-    plain: Range<usize>,
+    heard: impl Fn(Range<isize>) -> Heard,
     lay_out: impl Fn(&[f32], isize, &mut [f32]),
     blend: impl Fn([&[f32; N]; 2], f64) -> [f64; 2],
 ) -> [f64; 2] {
     let base = pos.floor();
     let between = pos - base;
     let first = base as isize - lead(N) as isize;
-    if first >= plain.start as isize && first + N as isize <= plain.end as isize {
+    let in_place = |first: isize| {
         let right = sample.right.as_deref().unwrap_or(&sample.left);
-        if let (Some(left), Some(right)) = (in_place(&sample.left, first), in_place(right, first)) {
-            return blend([left, right], between);
+        Some([frames_at(&sample.left, first)?, frames_at(right, first)?])
+    };
+    match heard(first..first + N as isize) {
+        Heard::Recorded => {
+            if let Some(taps) = in_place(first) {
+                return blend(taps, between);
+            }
         }
+        Heard::Faded(fade) => {
+            if let (Some(taps), Some(partners)) = (in_place(first), in_place(fade.partners)) {
+                return read_faded(taps, partners, fade, between, blend);
+            }
+        }
+        Heard::LaidOut => {}
     }
     read_laid_out(sample, first, between, lay_out, blend)
+}
+
+/// Kept apart, like [`read_laid_out`], so that reading in place never pays for its space.
+#[inline(never)]
+fn read_faded<const N: usize>(
+    taps: [&[f32; N]; 2],
+    partners: [&[f32; N]; 2],
+    fade: Fade,
+    between: f64,
+    blend: impl Fn([&[f32; N]; 2], f64) -> [f64; 2],
+) -> [f64; 2] {
+    let [mut left, mut right] = taps.map(|taps| *taps);
+    fade.apply(&mut left, partners[0]);
+    fade.apply(&mut right, partners[1]);
+    blend([&left, &right], between)
 }
 
 /// Kept apart so that reading in place never pays for the space the frames are laid out in.
@@ -168,8 +240,8 @@ fn eights(taps: &Taps) -> impl Iterator<Item = &[f32; 8]> {
 }
 
 #[inline]
-fn in_place<const N: usize>(channel: &[f32], first: isize) -> Option<&[f32; N]> {
-    channel.get(first as usize..)?.first_chunk()
+fn frames_at<const N: usize>(channel: &[f32], first: isize) -> Option<&[f32; N]> {
+    channel.get(usize::try_from(first).ok()?..)?.first_chunk()
 }
 
 /// The first step at or above `step_ratio`, so its cutoff is never too high. Steps are even

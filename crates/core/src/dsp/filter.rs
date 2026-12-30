@@ -3,13 +3,14 @@
 //! exact complex frequency responses (including parallel dry/wet mix), and
 //! Cadence's rhythmic stereo `RhythmicFilter` insert processor.
 
-use crate::dsp::biquad::{prewarped_freq_ratio, DcBlocker, TptOnePoleLpf};
+use crate::dsp::biquad::{prewarped_freq_ratio, TptOnePoleLpf};
 use crate::dsp::env::RhythmicEnv;
 use crate::dsp::math::{
     clamp_freq_hz, control_stride_last_tick, control_stride_mask, flush_denormal_f64,
-    lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame,
-    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep,
-    LogSmoother, Smoother, LIN_FLOOR_F64, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F64,
+    lin_to_db_f64, mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64,
+    sanitize_frame, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, smoothstep_f32,
+    BypassFader, BypassStep, LogSmoother, Smoother, BYPASS_FADE_MS, LIN_FLOOR_F64,
+    NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F64,
 };
 use crate::dsp::saturate::SoftClipCoeffs;
 use crate::filter_patterns::CompiledFilterPattern;
@@ -131,6 +132,122 @@ pub fn filter_velocity_mod(
     }
 }
 
+/// The top of a low-pass knob, where the filter is open: what goes in comes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LowPassTop {
+    /// An effect in a chain.
+    Effect,
+    /// The rack's own Cutoff and the modules in its voices.
+    Rack,
+}
+
+impl LowPassTop {
+    pub const fn hz(self) -> f32 {
+        match self {
+            Self::Effect => 18_000.0,
+            Self::Rack => 20_000.0,
+        }
+    }
+}
+
+const OPENING_BAND_HZ: f64 = 2_000.0;
+/// A resonant peak belongs to the filter however high it is set, so it keeps the filter closed.
+const CLOSED_RESONANCE: f32 = 0.16;
+
+/// How far a clean low-pass has opened, from `0` (its full rolloff) to `1` (exactly flat). It is
+/// open from the top of its knob. Over the 2 kHz below, the rolloff eases away, so a slow sweep
+/// there never steps. [`Opening`] keeps a fast one from stepping.
+#[inline]
+fn low_pass_opening(cutoff_hz: f64, resonance: f32, top: LowPassTop, sample_rate: f64) -> f64 {
+    let top = clamp_freq_hz(f64::from(top.hz()), 20.0, sample_rate, 20.0);
+    let cutoff_hz = clamp_freq_hz(cutoff_hz, 20.0, sample_rate, 20.0);
+    let resonance = sanitize_clamp_f32(resonance, 0.0, 1.0, 0.0);
+    if cutoff_hz <= top - OPENING_BAND_HZ || resonance >= CLOSED_RESONANCE {
+        return 0.0;
+    }
+    let high = 1.0 - smoothstep_f32(((top - cutoff_hz) / OPENING_BAND_HZ) as f32);
+    f64::from(high) * f64::from(1.0 - smoothstep_f32(resonance / CLOSED_RESONANCE))
+}
+
+/// How far a low-pass that is playing has opened. A cutoff can cross the whole opening band between
+/// two frames, so the opening follows it no faster than a bypass fades.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Opening {
+    top: LowPassTop,
+    now: f64,
+    target: f64,
+    step: f64,
+    fresh: bool,
+}
+
+impl Opening {
+    pub(super) fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32, top: LowPassTop) -> Self {
+        let now = low_pass_opening(cutoff_hz, resonance, top, sample_rate);
+        Self {
+            top,
+            now,
+            target: now,
+            step: 1_000.0 / (sanitize_sample_rate(sample_rate) * f64::from(BYPASS_FADE_MS)),
+            fresh: false,
+        }
+    }
+
+    /// Follow a new cutoff or resonance.
+    #[inline]
+    pub(super) fn aim(&mut self, sample_rate: f64, cutoff_hz: f64, resonance: f32) {
+        self.target = low_pass_opening(cutoff_hz, resonance, self.top, sample_rate);
+        if self.fresh {
+            self.now = self.target;
+        }
+    }
+
+    /// Start a new sound: until its first frame, a setting applies at once.
+    #[inline]
+    pub(super) fn restart(&mut self) {
+        self.now = self.target;
+        self.fresh = true;
+    }
+
+    #[inline]
+    pub(super) fn next(&mut self) -> f64 {
+        self.advance(1)
+    }
+
+    #[inline]
+    pub(super) fn advance(&mut self, frames: usize) -> f64 {
+        self.fresh = false;
+        if self.now != self.target {
+            let reach = self.step * frames as f64;
+            self.now = self.target.clamp(self.now - reach, self.now + reach);
+        }
+        self.now
+    }
+
+    #[inline]
+    pub(super) fn current(&self) -> f64 {
+        self.now
+    }
+
+    #[inline]
+    pub(super) fn is_open(&self) -> bool {
+        self.now == 1.0
+    }
+
+    #[inline]
+    pub(super) fn is_settled(&self) -> bool {
+        self.now == self.target
+    }
+}
+
+/// With opening h, the normalized analog numerator is 1 + k h s + h² s².
+/// At zero resonance the response is ((1 + h s) / (1 + s))². Moving
+/// both zeros toward the poles avoids a cancellation notch near Nyquist.
+#[inline]
+fn open_two_pole(input: f64, low: f64, band: f64, k: f64, h: f64) -> f64 {
+    let dry = h * h;
+    dry * input + (1.0 - dry) * low + k * h * (1.0 - h) * band
+}
+
 /// Precomputed 2-pole TPT/ZDF State Variable Filter coefficients.
 #[derive(Clone, Copy, Debug)]
 pub struct SvfCoeffs {
@@ -138,6 +255,8 @@ pub struct SvfCoeffs {
     pub a2: f64,
     pub a3: f64,
     pub k: f64,
+    /// How far the low-pass output has opened.
+    pub(super) opening: f64,
 }
 
 impl SvfCoeffs {
@@ -165,6 +284,7 @@ impl SvfCoeffs {
             a2,
             a3: g * a2,
             k,
+            opening: 0.0,
         }
     }
 }
@@ -192,6 +312,11 @@ impl Svf {
         self.ic1[ch] = flush_denormal_f64(2.0 * band - self.ic1[ch]);
         self.ic2[ch] = flush_denormal_f64(2.0 * low - self.ic2[ch]);
         let high = x - coeff.k * band - low;
+        let low = if coeff.opening == 0.0 {
+            low
+        } else {
+            open_two_pole(x, low, band, coeff.k, coeff.opening)
+        };
         (low, band, high)
     }
 
@@ -335,12 +460,205 @@ impl AcidLadder {
     }
 }
 
+/// A `6 dB/oct` low-pass that is exactly flat at the top of its knob. The Filter's
+/// [`FilterMode::LowPass6`] and the Noise module share it.
+#[derive(Clone, Copy, Debug)]
+pub struct OnePoleLowPass {
+    pole: TptOnePoleLpf,
+    opening: Opening,
+}
+
+impl OnePoleLowPass {
+    pub fn new(sample_rate: f64, cutoff_hz: f64, top: LowPassTop) -> Self {
+        let mut opening = Opening::new(sample_rate, cutoff_hz, 0.0, top);
+        opening.restart();
+        Self {
+            pole: TptOnePoleLpf::new(sample_rate, cutoff_hz),
+            opening,
+        }
+    }
+
+    /// The settled response, for the displays.
+    pub fn magnitude_db(cutoff_hz: f32, top: LowPassTop, freq_hz: f64, sample_rate: f64) -> f64 {
+        let (re, im) = one_pole_lpf_transfer(cutoff_hz, top, freq_hz, sample_rate);
+        lin_to_db_f64(re.hypot(im))
+    }
+
+    #[inline]
+    pub fn set_cutoff(&mut self, sample_rate: f64, cutoff_hz: f64) {
+        self.pole.set_cutoff(sample_rate, cutoff_hz);
+        self.opening.aim(sample_rate, cutoff_hz, 0.0);
+    }
+
+    #[inline]
+    pub fn process_mono(&mut self, input: f64) -> f64 {
+        let low = self.pole.process_mono(input);
+        match self.opening.next() {
+            1.0 => input,
+            open => low + (input - low) * open,
+        }
+    }
+
+    #[inline]
+    pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
+        mix_stereo_f64(self.pole.process_stereo(input), input, self.opening.next())
+    }
+
+    /// Pass `frames` of silence.
+    #[inline]
+    pub(super) fn advance_silent(&mut self, frames: usize) {
+        self.opening.advance(frames);
+    }
+
+    pub fn reset(&mut self) {
+        self.pole.reset();
+        self.opening.restart();
+    }
+
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.pole.quiet()
+    }
+}
+
+/// The circuits behind [`FilterMode`], tuned and run together. The Filter insert and the voice
+/// Filter module share it. [`FilterMode::AcidLowPass`] is a ladder with its own color at any
+/// cutoff; the other low-passes are exactly flat at the top of the knob.
+#[derive(Clone, Copy, Debug)]
+pub struct FilterCircuit {
+    svf: Svf,
+    acid: AcidLadder,
+    one_pole: OnePoleLowPass,
+    svf_coeffs: SvfCoeffs,
+    svf_opening: Opening,
+    acid_coeffs: AcidCoeffs,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Topology {
+    Svf,
+    Ladder,
+    OnePole,
+}
+
+impl Topology {
+    #[inline]
+    fn of(mode: FilterMode) -> Self {
+        match mode {
+            FilterMode::AcidLowPass => Self::Ladder,
+            FilterMode::LowPass6 => Self::OnePole,
+            FilterMode::LowPass | FilterMode::BandPass | FilterMode::HighPass => Self::Svf,
+        }
+    }
+}
+
+impl FilterCircuit {
+    /// The clean low-passes are open at `top`.
+    pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32, top: LowPassTop) -> Self {
+        let mut svf_opening = Opening::new(sample_rate, cutoff_hz, resonance, top);
+        svf_opening.restart();
+        Self {
+            svf: Svf::default(),
+            acid: AcidLadder::default(),
+            one_pole: OnePoleLowPass::new(sample_rate, cutoff_hz, top),
+            svf_coeffs: SvfCoeffs::new(sample_rate, cutoff_hz, resonance),
+            svf_opening,
+            acid_coeffs: AcidCoeffs::new(sample_rate, cutoff_hz, resonance),
+        }
+    }
+
+    /// Tune the circuit that `mode` runs. The others keep their settings.
+    #[inline]
+    pub fn tune(&mut self, mode: FilterMode, sample_rate: f64, cutoff_hz: f64, resonance: f32) {
+        match Topology::of(mode) {
+            Topology::Ladder => {
+                self.acid_coeffs = AcidCoeffs::new(sample_rate, cutoff_hz, resonance);
+            }
+            Topology::OnePole => self.one_pole.set_cutoff(sample_rate, cutoff_hz),
+            Topology::Svf => {
+                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
+                self.svf_opening.aim(sample_rate, cutoff_hz, resonance);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn process(&mut self, mode: FilterMode, input: [f64; 2]) -> [f64; 2] {
+        match Topology::of(mode) {
+            Topology::Ladder => self.acid.process_stereo(input, self.acid_coeffs),
+            Topology::OnePole => self.one_pole.process_stereo(input),
+            Topology::Svf => {
+                self.svf_coeffs.opening = self.svf_opening.next();
+                self.svf.process_stereo(input, self.svf_coeffs, mode)
+            }
+        }
+    }
+
+    /// Pass `frames` of silence through a circuit that has gone quiet.
+    #[inline]
+    fn advance_silent(&mut self, frames: usize) {
+        self.one_pole.advance_silent(frames);
+        self.svf_opening.advance(frames);
+    }
+
+    /// Run two modes at once, for a crossfade between them.
+    #[inline]
+    fn process_both(
+        &mut self,
+        from: FilterMode,
+        to: FilterMode,
+        input: [f64; 2],
+    ) -> ([f64; 2], [f64; 2]) {
+        if Topology::of(from) != Topology::of(to) {
+            return (self.process(from, input), self.process(to, input));
+        }
+        if Topology::of(to) != Topology::Svf {
+            let out = self.process(to, input);
+            return (out, out);
+        }
+        // One circuit gives both outputs, so it advances once.
+        self.svf_coeffs.opening = self.svf_opening.next();
+        let (low, band, high) = self.svf.process_stereo_all(input, self.svf_coeffs);
+        let pick =
+            |mode| std::array::from_fn(|ch| Svf::select_mode(mode, low[ch], band[ch], high[ch]));
+        (pick(from), pick(to))
+    }
+
+    /// Clear the circuit `to` runs, unless `from` was already running it.
+    fn enter(&mut self, from: FilterMode, to: FilterMode) {
+        if Topology::of(from) == Topology::of(to) {
+            return;
+        }
+        match Topology::of(to) {
+            Topology::Ladder => self.acid.reset(),
+            Topology::OnePole => self.one_pole.reset(),
+            Topology::Svf => {
+                self.svf.reset();
+                self.svf_opening.restart();
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.svf.reset();
+        self.svf_opening.restart();
+        self.acid.reset();
+        self.one_pole.reset();
+    }
+
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()
+    }
+}
+
 /// Exact complex transfer function `H(jω) = (re, im)` of the TPT/ZDF State Variable Filter.
 #[inline]
 pub fn svf_transfer(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    top: LowPassTop,
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
@@ -349,11 +667,17 @@ pub fn svf_transfer(
     let d_re = 1.0 - u * u;
     let d_im = k * u;
     let denom_sq = (d_re * d_re + d_im * d_im).max(1e-24);
+    let band = (u * d_im / denom_sq, u * d_re / denom_sq);
     match mode {
         FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => {
-            (d_re / denom_sq, -d_im / denom_sq)
+            let low = (d_re / denom_sq, -d_im / denom_sq);
+            let h = low_pass_opening(f64::from(cutoff_hz), resonance, top, sample_rate);
+            (
+                open_two_pole(1.0, low.0, band.0, k, h),
+                open_two_pole(0.0, low.1, band.1, k, h),
+            )
         }
-        FilterMode::BandPass => (u * d_im / denom_sq, u * d_re / denom_sq),
+        FilterMode::BandPass => band,
         FilterMode::HighPass => (-u * u * d_re / denom_sq, u * u * d_im / denom_sq),
     }
 }
@@ -361,10 +685,16 @@ pub fn svf_transfer(
 /// Exact complex transfer function `H(jω) = (re, im)` of the bilinear/TPT 1-pole
 /// `6 dB/oct` low-pass filter (`H(s) = 1 / (1 + s/ωc)`).
 #[inline]
-pub fn one_pole_lpf_transfer(cutoff_hz: f32, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
+pub fn one_pole_lpf_transfer(
+    cutoff_hz: f32,
+    top: LowPassTop,
+    freq_hz: f64,
+    sample_rate: f64,
+) -> (f64, f64) {
     let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
     let denom = (1.0 + u * u).max(1e-24);
-    (1.0 / denom, -u / denom)
+    let h = low_pass_opening(f64::from(cutoff_hz), 0.0, top, sample_rate);
+    (h + (1.0 - h) / denom, -(1.0 - h) * u / denom)
 }
 
 /// Exact small-signal complex transfer function `H(jω) = (re, im)` of the 4-pole
@@ -394,13 +724,14 @@ pub fn filter_transfer(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    top: LowPassTop,
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
     match mode {
         FilterMode::AcidLowPass => acid_ladder_transfer(cutoff_hz, resonance, freq_hz, sample_rate),
-        FilterMode::LowPass6 => one_pole_lpf_transfer(cutoff_hz, freq_hz, sample_rate),
-        _ => svf_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate),
+        FilterMode::LowPass6 => one_pole_lpf_transfer(cutoff_hz, top, freq_hz, sample_rate),
+        _ => svf_transfer(mode, cutoff_hz, resonance, top, freq_hz, sample_rate),
     }
 }
 
@@ -410,10 +741,11 @@ pub fn filter_magnitude(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    top: LowPassTop,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
-    let (re, im) = filter_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate);
+    let (re, im) = filter_transfer(mode, cutoff_hz, resonance, top, freq_hz, sample_rate);
     re.hypot(im)
 }
 
@@ -423,6 +755,7 @@ pub fn filter_magnitude_db(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    top: LowPassTop,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
@@ -430,6 +763,7 @@ pub fn filter_magnitude_db(
         mode,
         cutoff_hz,
         resonance,
+        top,
         freq_hz,
         sample_rate,
     ))
@@ -442,19 +776,20 @@ pub fn filter_mix_magnitude_db(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    top: LowPassTop,
     mix: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
     let m = sanitize_clamp_f64(f64::from(mix), 0.0, 1.0, 1.0);
-    let (h_re, h_im) = filter_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate);
+    let (h_re, h_im) = filter_transfer(mode, cutoff_hz, resonance, top, freq_hz, sample_rate);
     let re = (1.0 - m) + m * h_re;
     let im = m * h_im;
     lin_to_db_f64(re.hypot(im))
 }
 
 /// Stereo resonant multi-mode rhythmic filter insert processor composing
-/// [`Svf`], [`AcidLadder`], [`RhythmicEnv`], [`SoftClipCoeffs`], [`DcBlocker`],
+/// [`FilterCircuit`], [`RhythmicEnv`], [`SoftClipCoeffs`],
 /// smooth parameter slewing, and click-free mode & bypass crossfades. Zero heap allocations.
 pub struct RhythmicFilter {
     sample_rate: f64,
@@ -469,12 +804,7 @@ pub struct RhythmicFilter {
     bypass: BypassFader,
     env: RhythmicEnv,
     env_amount_ln2: f64,
-    svf: Svf,
-    acid: AcidLadder,
-    one_pole: TptOnePoleLpf,
-    dc_blocker: DcBlocker,
-    svf_coeffs: SvfCoeffs,
-    acid_coeffs: AcidCoeffs,
+    circuit: FilterCircuit,
     cached_drive_bits: u64,
     cached_drive_coeffs: SoftClipCoeffs,
     cached_coeff_key: (u64, u64, u64, FilterMode, FilterMode, bool),
@@ -505,12 +835,7 @@ impl RhythmicFilter {
             bypass: BypassFader::new(sr),
             env: RhythmicEnv::new(sr),
             env_amount_ln2: 0.0,
-            svf: Svf::default(),
-            acid: AcidLadder::default(),
-            one_pole: TptOnePoleLpf::new(sr, init_fc),
-            dc_blocker: DcBlocker::new(sr),
-            svf_coeffs: SvfCoeffs::new(sr, init_fc, default.resonance),
-            acid_coeffs: AcidCoeffs::new(sr, init_fc, default.resonance),
+            circuit: FilterCircuit::new(sr, init_fc, default.resonance, LowPassTop::Effect),
             cached_drive_bits: init_drive.to_bits(),
             cached_drive_coeffs: SoftClipCoeffs::new(init_drive),
             cached_coeff_key: (
@@ -548,10 +873,7 @@ impl RhythmicFilter {
     }
 
     pub fn reset(&mut self) {
-        self.svf.reset();
-        self.acid.reset();
-        self.one_pole.reset();
-        self.dc_blocker.reset();
+        self.circuit.reset();
         self.env.reset();
         self.cutoff.snap_to_target();
         self.resonance.snap(self.resonance.target());
@@ -647,18 +969,7 @@ impl RhythmicFilter {
             self.recompute_coefficients_inner(self.env.current(), true);
         } else {
             if patch.mode != self.mode {
-                let topo = |m: FilterMode| match m {
-                    FilterMode::AcidLowPass => 1u8,
-                    FilterMode::LowPass6 => 2u8,
-                    _ => 0u8,
-                };
-                if topo(self.mode) != topo(patch.mode) {
-                    match topo(patch.mode) {
-                        1 => self.acid.reset(),
-                        2 => self.one_pole.reset(),
-                        _ => self.svf.reset(),
-                    }
-                }
+                self.circuit.enter(self.mode, patch.mode);
                 self.prev_mode = self.mode;
                 self.mode = patch.mode;
                 self.mode_xfade.snap(0.0);
@@ -725,21 +1036,10 @@ impl RhythmicFilter {
             clamp_freq_hz(base_fc * env_mod.exp(), 20.0, self.sample_rate, 1_000.0)
         };
         let res = res_f64 as f32;
-        let is_svf = |m: FilterMode| !matches!(m, FilterMode::AcidLowPass | FilterMode::LowPass6);
-        let need_acid = self.mode == FilterMode::AcidLowPass
-            || (fading && self.prev_mode == FilterMode::AcidLowPass);
-        let need_one_pole =
-            self.mode == FilterMode::LowPass6 || (fading && self.prev_mode == FilterMode::LowPass6);
-        let need_svf = is_svf(self.mode) || (fading && is_svf(self.prev_mode));
-        if need_acid {
-            self.acid_coeffs = AcidCoeffs::new(self.sample_rate, fc, res);
+        if fading {
+            self.circuit.tune(self.prev_mode, self.sample_rate, fc, res);
         }
-        if need_one_pole {
-            self.one_pole.set_cutoff(self.sample_rate, fc);
-        }
-        if need_svf {
-            self.svf_coeffs = SvfCoeffs::new(self.sample_rate, fc, res);
-        }
+        self.circuit.tune(self.mode, self.sample_rate, fc, res);
     }
 
     #[inline]
@@ -774,6 +1074,7 @@ impl RhythmicFilter {
         } else {
             self.advance_smoothers_and_env(frames);
         }
+        self.circuit.advance_silent(frames);
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
         let drv = self.drive.current();
         let drv_bits = drv.to_bits();
@@ -793,10 +1094,7 @@ impl RhythmicFilter {
                 return dry;
             }
             BypassStep::SettledBypass => {
-                self.svf.reset();
-                self.acid.reset();
-                self.one_pole.reset();
-                self.dc_blocker.reset();
+                self.circuit.reset();
                 self.bypass.mark_idle();
                 self.advance_silent_frames(1, true);
                 return dry;
@@ -836,45 +1134,12 @@ impl RhythmicFilter {
             dry64
         };
 
-        let filtered = if m_xf >= 1.0 - LIN_FLOOR_F64 {
-            match self.mode {
-                FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-                FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-                mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
-            }
+        let wet = if m_xf >= 1.0 - LIN_FLOOR_F64 {
+            self.circuit.process(self.mode, driven)
         } else {
-            let is_svf =
-                |m: FilterMode| !matches!(m, FilterMode::AcidLowPass | FilterMode::LowPass6);
-            let (prev_out, next_out) = if is_svf(self.prev_mode) && is_svf(self.mode) {
-                // Both SVF modes: single topology step, crossfade outputs seamlessly.
-                let (low, band, high) = self.svf.process_stereo_all(driven, self.svf_coeffs);
-                let pick = |m: FilterMode| match m {
-                    FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => low,
-                    FilterMode::BandPass => band,
-                    FilterMode::HighPass => high,
-                };
-                (pick(self.prev_mode), pick(self.mode))
-            } else {
-                // Cross-topology fade (SVF <-> AcidLadder <-> OnePoleLpf): each topology runs independently.
-                let mut run_mode = |m: FilterMode| match m {
-                    FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-                    FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-                    other => self.svf.process_stereo(driven, self.svf_coeffs, other),
-                };
-                (run_mode(self.prev_mode), run_mode(self.mode))
-            };
-            let inv = 1.0 - m_xf;
-            [
-                prev_out[0] * inv + next_out[0] * m_xf,
-                prev_out[1] * inv + next_out[1] * m_xf,
-            ]
+            let (prev, next) = self.circuit.process_both(self.prev_mode, self.mode, driven);
+            mix_stereo_f64(prev, next, m_xf)
         };
-
-        let dc_free = self.dc_blocker.process_stereo(filtered);
-        let wet = [
-            sanitize_sample_f64(dc_free[0]),
-            sanitize_sample_f64(dc_free[1]),
-        ];
         let out = mix_stereo_f64(dry64, wet, mix * bypass_w);
         [
             sanitize_sample(out[0] as f32),
@@ -902,12 +1167,7 @@ impl crate::dsp::StereoEffect for RhythmicFilter {
 
     #[inline]
     fn is_quiet(&self, bypassed: bool) -> bool {
-        self.bypass.is_settled_for(bypassed)
-            && (bypassed
-                || (self.svf.quiet()
-                    && self.acid.quiet()
-                    && self.one_pole.quiet()
-                    && self.dc_blocker.quiet()))
+        self.bypass.is_settled_for(bypassed) && (bypassed || self.circuit.quiet())
     }
 
     #[inline]
@@ -960,7 +1220,8 @@ mod tests {
                 let cutoff = 1_000.0_f32;
                 let res = 0.65_f32;
                 for freq in [250.0, 1_000.0, 3_500.0] {
-                    let predicted = filter_magnitude_db(mode, cutoff, res, freq, sr);
+                    let predicted =
+                        filter_magnitude_db(mode, cutoff, res, LowPassTop::Effect, freq, sr);
                     let measured = measure_svf_or_acid_db(mode, cutoff, res, freq, sr);
                     assert!(
                         (predicted - measured).abs() < 0.5,
@@ -976,12 +1237,35 @@ mod tests {
         let sr = 48_000.0;
         // At mix = 0.0, response must be flat 0 dB everywhere.
         for freq in [100.0, 1_000.0, 8_000.0] {
-            let db = filter_mix_magnitude_db(FilterMode::LowPass, 500.0, 0.5, 0.0, freq, sr);
+            let db = filter_mix_magnitude_db(
+                FilterMode::LowPass,
+                500.0,
+                0.5,
+                LowPassTop::Effect,
+                0.0,
+                freq,
+                sr,
+            );
             assert!(db.abs() < 1e-6, "mix=0 should be 0 dB, got {db}");
         }
         // At mix = 1.0, must match filter_magnitude_db exactly.
-        let full = filter_mix_magnitude_db(FilterMode::AcidLowPass, 800.0, 0.7, 1.0, 800.0, sr);
-        let base = filter_magnitude_db(FilterMode::AcidLowPass, 800.0, 0.7, 800.0, sr);
+        let full = filter_mix_magnitude_db(
+            FilterMode::AcidLowPass,
+            800.0,
+            0.7,
+            LowPassTop::Effect,
+            1.0,
+            800.0,
+            sr,
+        );
+        let base = filter_magnitude_db(
+            FilterMode::AcidLowPass,
+            800.0,
+            0.7,
+            LowPassTop::Effect,
+            800.0,
+            sr,
+        );
         assert!((full - base).abs() < 1e-6);
 
         // At mix = 0.5, verify against actual RhythmicFilter DSP!
@@ -1009,7 +1293,15 @@ mod tests {
             }
         }
         let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
-        let predicted_db = filter_mix_magnitude_db(FilterMode::LowPass, 800.0, 0.3, 0.5, freq, sr);
+        let predicted_db = filter_mix_magnitude_db(
+            FilterMode::LowPass,
+            800.0,
+            0.3,
+            LowPassTop::Effect,
+            0.5,
+            freq,
+            sr,
+        );
         assert!(
             (measured_db - predicted_db).abs() < 0.5,
             "parallel mix: measured={measured_db:.2} dB vs predicted={predicted_db:.2} dB"
@@ -1131,7 +1423,7 @@ mod tests {
         let fc = 1_000.0_f32;
         // Exact SPOT parity between `filter_transfer(LowPass6)` and `TptOnePoleLpf::magnitude`.
         for &f in &[50.0, 250.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0] {
-            let m_filt = filter_magnitude(FilterMode::LowPass6, fc, 0.8, f, sr);
+            let m_filt = filter_magnitude(FilterMode::LowPass6, fc, 0.8, LowPassTop::Effect, f, sr);
             let m_1p = TptOnePoleLpf::magnitude(f64::from(fc), f, sr);
             assert!(
                 (m_filt - m_1p).abs() < 1e-12,
@@ -1139,10 +1431,31 @@ mod tests {
             );
         }
         // -3.01 dB at cutoff, ~-6 dB/oct gentler than 2-pole LowPass (-12 dB/oct) at 4*fc.
-        let at_fc_db = filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, 1_000.0, sr);
+        let at_fc_db = filter_magnitude_db(
+            FilterMode::LowPass6,
+            fc,
+            0.0,
+            LowPassTop::Effect,
+            1_000.0,
+            sr,
+        );
         assert!((at_fc_db + 3.0103).abs() < 0.05, "at_fc_db={at_fc_db}");
-        let lp6_4k = filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, 4_000.0, sr);
-        let lp12_4k = filter_magnitude_db(FilterMode::LowPass, fc, 0.0, 4_000.0, sr);
+        let lp6_4k = filter_magnitude_db(
+            FilterMode::LowPass6,
+            fc,
+            0.0,
+            LowPassTop::Effect,
+            4_000.0,
+            sr,
+        );
+        let lp12_4k = filter_magnitude_db(
+            FilterMode::LowPass,
+            fc,
+            0.0,
+            LowPassTop::Effect,
+            4_000.0,
+            sr,
+        );
         assert!(
             lp6_4k > lp12_4k + 9.0,
             "1-pole LP 6dB must be much gentler at 4*fc than 2-pole LP: lp6={lp6_4k:.2} lp12={lp12_4k:.2}"
@@ -1189,10 +1502,18 @@ mod tests {
                 FilterMode::AcidLowPass,
                 FilterMode::LowPass6,
             ] {
-                let (re, im) = filter_transfer(mode, f32::NAN, f32::NAN, f64::NAN, sr);
+                let (re, im) =
+                    filter_transfer(mode, f32::NAN, f32::NAN, LowPassTop::Effect, f64::NAN, sr);
                 assert!(re.is_finite() && im.is_finite(), "sr={sr} mode={mode:?}");
-                let mag_db =
-                    filter_mix_magnitude_db(mode, f32::NAN, f32::NAN, f32::NAN, 1_000.0, sr);
+                let mag_db = filter_mix_magnitude_db(
+                    mode,
+                    f32::NAN,
+                    f32::NAN,
+                    LowPassTop::Effect,
+                    f32::NAN,
+                    1_000.0,
+                    sr,
+                );
                 assert!(mag_db.is_finite(), "sr={sr} mode={mode:?}");
             }
 
@@ -1251,7 +1572,14 @@ mod tests {
                 "sr={sr}: expected unclipped resonant peak > 4.5, got {peak}"
             );
             let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
-            let expected_db = filter_magnitude_db(FilterMode::LowPass, 1_000.0, 0.95, 1_000.0, sr);
+            let expected_db = filter_magnitude_db(
+                FilterMode::LowPass,
+                1_000.0,
+                0.95,
+                LowPassTop::Effect,
+                1_000.0,
+                sr,
+            );
             assert!(
                 (measured_db - expected_db).abs() < 0.5,
                 "sr={sr}: resonant gain measured={measured_db:.2} dB vs predicted={expected_db:.2} dB"
@@ -1344,6 +1672,134 @@ mod tests {
                 let _ = rf.process([0.1, -0.1], false);
             }
             assert_eq!(rf.coeff_recomputes(), settled_count);
+        }
+    }
+
+    #[test]
+    fn an_open_low_pass_leaves_the_sound_alone_and_opens_without_a_notch() {
+        let rates = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
+        for (sr, top) in rates
+            .into_iter()
+            .flat_map(|sr| [(sr, LowPassTop::Effect), (sr, LowPassTop::Rack)])
+        {
+            for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
+                let mut circuit = FilterCircuit::new(sr, f64::from(top.hz()), 0.0, top);
+                for i in 0..4_800 {
+                    let x = (TAU * 9_000.0 * f64::from(i) / sr).sin();
+                    let frame = [0.3 + x, 0.3 - x];
+                    let out = circuit.process(mode, frame);
+                    for ch in 0..2 {
+                        assert!((out[ch] - frame[ch]).abs() < 1e-12, "{mode:?} {sr}");
+                    }
+                }
+                // Opening further never makes any note quieter.
+                for freq in [1_000.0, 8_000.0, 16_000.0, sr * 0.49] {
+                    let mut last = f64::NEG_INFINITY;
+                    for hz in (15_500..=top.hz() as u32).step_by(10) {
+                        let db = filter_magnitude_db(mode, hz as f32, 0.0, top, freq, sr);
+                        assert!(db >= last - 1e-9 && db <= 1e-9, "{mode:?} {sr} {hz} {freq}");
+                        last = db;
+                    }
+                    assert_eq!(last, 0.0);
+                }
+            }
+            // A resonant peak stays however high it is set.
+            let peak = filter_magnitude_db(FilterMode::LowPass, 18_000.0, 0.9, top, 18_000.0, sr);
+            assert!(peak > 12.0, "{sr}: {peak}");
+        }
+    }
+
+    /// The loudest thing above 6 kHz while `filter` plays a low note and its cutoff glides to a new
+    /// setting. It sets off as the note crosses zero, where a filter's lag makes the largest step.
+    fn tick_db(sr: f64, [from, to]: [f64; 2], mut filter: impl FnMut(f64, f64) -> f64) -> f64 {
+        let above = SvfCoeffs::with_damping(sr, 6_000.0, std::f64::consts::SQRT_2);
+        let mut listen = [Svf::default(); 2];
+        let mut cutoff = LogSmoother::new(from, 20.0);
+        let glide = one_pole_coeff_ms(4.0, sr);
+        let turn = (sr * 0.25) as usize;
+        let mut loudest = 0.0_f64;
+        for i in 0..2 * turn {
+            if i == turn {
+                cutoff.set_target(to);
+            }
+            let note = 0.5 * (TAU * 100.0 * i as f64 / sr).sin();
+            let mut y = filter(cutoff.step(glide), note);
+            for pole in &mut listen {
+                y = pole.process_mono(y, above, FilterMode::HighPass);
+            }
+            if i > turn / 2 {
+                loudest = loudest.max(y.abs());
+            }
+        }
+        lin_to_db_f64(loudest)
+    }
+
+    #[test]
+    fn a_low_pass_leaves_and_reaches_its_top_without_a_tick() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            for top in [LowPassTop::Effect, LowPassTop::Rack] {
+                let open = f64::from(top.hz());
+                for hz in [[open, 1_000.0], [1_000.0, open]] {
+                    for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
+                        let mut circuit = FilterCircuit::new(sr, hz[0], 0.0, top);
+                        let tick = tick_db(sr, hz, |hz, x| {
+                            circuit.tune(mode, sr, hz, 0.0);
+                            circuit.process(mode, [x; 2])[0]
+                        });
+                        assert!(tick < -85.0, "{mode:?} {sr} {hz:?}: {tick:.1} dB");
+                    }
+                    let mut low = OnePoleLowPass::new(sr, hz[0], top);
+                    let tick = tick_db(sr, hz, |hz, x| {
+                        low.set_cutoff(sr, hz);
+                        low.process_mono(x)
+                    });
+                    assert!(tick < -85.0, "one pole {sr} {hz:?}: {tick:.1} dB");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_sound_starts_at_its_own_cutoff() {
+        let (sr, top) = (48_000.0, LowPassTop::Rack);
+        for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
+            let mut moved = FilterCircuit::new(sr, f64::from(top.hz()), 0.0, top);
+            moved.tune(mode, sr, 1_000.0, 0.0);
+            let mut cleared = FilterCircuit::new(sr, f64::from(top.hz()), 0.0, top);
+            for _ in 0..480 {
+                cleared.process(mode, [0.7, -0.7]);
+            }
+            cleared.reset();
+            cleared.tune(mode, sr, 1_000.0, 0.0);
+            let mut there = FilterCircuit::new(sr, 1_000.0, 0.0, top);
+            for i in 0..480 {
+                let x = (TAU * 5_000.0 * f64::from(i) / sr).cos();
+                let expected = there.process(mode, [x, -x]);
+                assert_eq!(moved.process(mode, [x, -x]), expected, "{mode:?} {i}");
+                assert_eq!(cleared.process(mode, [x, -x]), expected, "{mode:?} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_filter_insert_passes_an_offset_and_is_exact_when_open() {
+        let mut insert = RhythmicFilter::new(48_000.0);
+        insert.set_parameters(FilterPatch {
+            mode: FilterMode::LowPass,
+            cutoff_hz: LowPassTop::Effect.hz(),
+            resonance: 0.0,
+            drive: 0.0,
+            mix: 1.0,
+            env_amount: 0.0,
+            ..FilterPatch::default()
+        });
+        for i in 0..48_000 {
+            let x = 0.25 + 0.5 * (TAU * 12_000.5 * f64::from(i) / 48_000.0).sin() as f32;
+            let [l, r] = insert.process([x, -x], false);
+            assert!(
+                (l - x).abs() < 1e-6 && (r + x).abs() < 1e-6,
+                "{i}: {x} -> {l}"
+            );
         }
     }
 }

@@ -762,7 +762,14 @@ fn acid_303_rack() -> RackPatch {
                     ..EnvModule::default()
                 }),
             ),
-            RackModule::new(6, "Out", ModuleKind::Out(OutModule::default())),
+            RackModule::new(
+                6,
+                "Out",
+                ModuleKind::Out(OutModule {
+                    dc_block: true,
+                    ..OutModule::default()
+                }),
+            ),
         ],
         cables: vec![
             PatchCable::new(1, 1, ACID_FILTER_MOD, InPort::In, 1.0),
@@ -982,6 +989,7 @@ fn gate_pad_rack() -> RackPatch {
                     gain_db: 0.0,
                     pan: 0.0,
                     spread: 0.76,
+                    dc_block: false,
                 }),
             ),
         ],
@@ -1085,6 +1093,7 @@ pub fn build() -> Result<Project> {
                 tone_hz: 14_500.0,
                 output_db: 0.0,
                 mix: 0.48,
+                dc_block: false,
             }),
         ),
     ];
@@ -1149,6 +1158,7 @@ pub fn build() -> Result<Project> {
                 steps: 3.0,
                 feedback: 0.38,
                 mix: 1.0,
+                tone_hz: 8_500.0,
             }),
         ),
         fx(
@@ -1176,6 +1186,7 @@ pub fn build() -> Result<Project> {
             steps: 6.0,
             feedback: 0.36,
             mix: 1.0,
+            tone_hz: 8_500.0,
         }),
     )];
 
@@ -1269,6 +1280,7 @@ pub fn build() -> Result<Project> {
                 tone_hz: 2600.0,
                 output_db: 0.0,
                 mix: 0.56,
+                dc_block: false,
             }),
         ),
         fx(
@@ -1299,6 +1311,7 @@ pub fn build() -> Result<Project> {
                 tone_hz: 3900.0,
                 output_db: -2.4,
                 mix: 0.56,
+                dc_block: false,
             }),
         ),
         fx(
@@ -1338,6 +1351,7 @@ pub fn build() -> Result<Project> {
                 depth: 0.46,
                 width: 0.86,
                 mix: 0.44,
+                tone_hz: 8_500.0,
             }),
         ),
         fx(
@@ -1392,6 +1406,7 @@ pub fn build() -> Result<Project> {
                 depth: 0.60,
                 width: 0.94,
                 mix: 0.48,
+                tone_hz: 8_500.0,
             }),
         ),
     ];
@@ -1423,6 +1438,7 @@ pub fn build() -> Result<Project> {
                 tone_hz: 16_800.0,
                 output_db: 0.0,
                 mix: 0.28,
+                dc_block: false,
             }),
         ),
         fx(

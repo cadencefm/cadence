@@ -26,6 +26,8 @@ pub struct CompiledOp {
     pub in_cable_start: u16,
     /// Count of incoming cables targeting this slot.
     pub in_cable_len: u16,
+    /// Whether an audio path leads from here to `Out`. Everything else only modulates.
+    pub reaches_out: bool,
 }
 
 /// Compiled patch cable in topological slot coordinates, grouped by destination `to_slot`.
@@ -279,6 +281,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
             column: kind.column(),
             in_cable_start: start as u16,
             in_cable_len: (cable_cursor - start) as u16,
+            reaches_out: false,
         });
     }
 
@@ -286,16 +289,16 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         .with_context(|| format!("Zone '{}' is missing its required Out module", zone.name))?;
 
     // Reverse BFS over InPort::In cables from `out_slot` to identify modules on the audio path.
-    let mut on_audio_chain = vec![false; n];
-    on_audio_chain[usize::from(out_slot)] = true;
+    ops[usize::from(out_slot)].reaches_out = true;
     let mut queue = vec![out_slot];
     while let Some(dst) = queue.pop() {
-        let op = &ops[usize::from(dst)];
+        let op = ops[usize::from(dst)];
         let slice = &compiled_cables
             [usize::from(op.in_cable_start)..usize::from(op.in_cable_start + op.in_cable_len)];
         for c in slice {
-            if c.to_port == InPort::In && !on_audio_chain[usize::from(c.from_slot)] {
-                on_audio_chain[usize::from(c.from_slot)] = true;
+            let from = &mut ops[usize::from(c.from_slot)];
+            if c.to_port == InPort::In && !from.reaches_out {
+                from.reaches_out = true;
                 queue.push(c.from_slot);
             }
         }
@@ -314,7 +317,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         let dst = usize::from(c.to_slot);
         let src = usize::from(c.from_slot);
         if c.to_port == InPort::Cv
-            && on_audio_chain[dst]
+            && ops[dst].reaches_out
             && !slot_bypassed(dst)
             && !slot_bypassed(src)
             && matches!(ops[dst].kind, ModuleKindTag::Vca | ModuleKindTag::Out)
@@ -353,7 +356,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
 
     let mut is_env_gated_vca = vec![false; n];
     for slot in 0..n {
-        if on_audio_chain[slot]
+        if ops[slot].reaches_out
             && !slot_bypassed(slot)
             && ops[slot].kind == ModuleKindTag::Vca
             && slot_cv_strictly_lifetime(slot)
@@ -430,7 +433,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         }
     }
     let audio_sources: Box<[AudioSource]> = (0..n)
-        .filter(|&slot| on_audio_chain[slot] && ops[slot].kind.is_source())
+        .filter(|&slot| ops[slot].reaches_out && ops[slot].kind.is_source())
         .map(|slot| AudioSource {
             slot: slot as u8,
             enveloped: !bare[slot],

@@ -106,15 +106,22 @@ impl App {
     }
 
     /// Pause where the song is and end every source that is sounding, however it was started. Their
-    /// tails ring on. When the song is already paused, only the sources end.
+    /// tails ring on. When the song is already paused, only the sources end, or once none is left,
+    /// whatever still rings inside the racks.
     pub(crate) fn pause_and_fade(&mut self) -> Result<Outcome> {
         let mut out = self.release_all_notes();
         self.forget_preview_audition();
-        self.set_status("Paused · tails ring out");
-        if self.session().performance().playing {
+        let pauses = self.session().performance().playing;
+        if pauses {
             out.merge(self.apply_play(false)?);
         }
-        out.transport.push(TransportIntent::FadeSources);
+        self.set_status(if pauses {
+            "Paused · tails ring out"
+        } else {
+            "Fading what still sounds"
+        });
+        out.transport
+            .push(TransportIntent::FadeSources { or_rings: !pauses });
         Ok(out)
     }
 

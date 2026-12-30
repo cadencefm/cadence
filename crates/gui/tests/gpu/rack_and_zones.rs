@@ -142,6 +142,7 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
                     tone_hz: 9500.0,
                     output_db: -1.5,
                     mix: 0.85,
+                    dc_block: false,
                 }),
             ),
             RackModule::new(
@@ -184,6 +185,7 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
                     gain_db: -1.2,
                     pan: -0.15,
                     spread: 0.35,
+                    dc_block: false,
                 }),
             ),
         ],
@@ -963,6 +965,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
                         tone_hz: 7200.0,
                         output_db: -1.0,
                         mix: 0.70,
+                        dc_block: false,
                     }),
                 },
             ];

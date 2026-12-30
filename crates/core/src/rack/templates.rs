@@ -2,6 +2,7 @@
 //! `default_kit`, `blank_modular`) and the `acid_303` Rack builder.
 
 use crate::dsp::env::EnvMode;
+use crate::dsp::LowPassTop;
 use crate::params::ZoneParam;
 use crate::rack::modules::{
     EnvModule, FilterModule, ModuleKind, NoiseModule, OutModule, SamplerModule, VcaModule,
@@ -107,7 +108,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 2, ModuleParam::Cutoff, "Cutoff"),
@@ -125,7 +126,8 @@ impl RackPatch {
     }
 
     /// Bare neutral single-zone Sampler Rack:
-    /// `Sampler -> Filter (LP12 @ 18.5 kHz) -> VCA -> Out`, `Amp Env -> VCA.Cv`.
+    /// `Sampler -> Filter (LP12, fully open) -> VCA -> Out`, `Amp Env -> VCA.Cv`. The open filter
+    /// passes the sample untouched until someone closes it.
     pub fn default_sampler() -> Self {
         let zone = RackZone {
             id: 1,
@@ -148,8 +150,8 @@ impl RackPatch {
                     "Filter",
                     ModuleKind::Filter(FilterModule {
                         mode: FilterMode::LowPass,
-                        cutoff_hz: 18_500.0,
-                        resonance: 0.08,
+                        cutoff_hz: LowPassTop::Rack.hz(),
+                        resonance: 0.0,
                         drive: 0.0,
                         key_tracking: 0.0,
                         vel_amount: 0.0,
@@ -188,7 +190,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::RootMidi, "Root"),
@@ -213,7 +215,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: Vec::new(),
         }
@@ -404,7 +406,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::FixedHz, "BD Tune"),
@@ -448,7 +450,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: Vec::new(),
         }
@@ -549,7 +551,7 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             tune_semitones: 0.0,
-            cutoff_hz: 20_000.0,
+            cutoff_hz: LowPassTop::Rack.hz(),
             resonance: 0.0,
             panel_pins: vec![
                 PanelPin::module(1, 1, ModuleParam::Waveform, "Wave"),

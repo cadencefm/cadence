@@ -17,6 +17,7 @@
 {"id": "lead-filter-resonance", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 4, "param": "resonance"}, "value": 0.14}}
 {"id": "lead-filter-drive", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 4, "param": "drive"}, "value": 0.14}}
 {"id": "lead-sub-level", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 3, "param": "level"}, "value": 0.16}}
+{"id": "lead-dc-block", "action": {"op": "set_param", "address": {"kind": "module", "rack": 4, "zone": 1, "module": 9, "param": "dc_block"}, "value": 1.0}}
 {"id": "lead-lane", "action": {"op": "create_lane", "name": "Lead", "rack": 4}}
 {"id": "lead-place-1", "action": {"op": "place_node", "lane": 5, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}}
 {"id": "lead-place-2", "action": {"op": "place_node", "lane": 5, "node": 3, "start_step": 64, "length_steps": 64, "phase": "song"}}
@@ -41,6 +42,7 @@
 {"id": "echo-delay", "action": {"op": "add_effect", "rack": {"kind": "rack", "id": 22}, "kind": "delay"}}
 {"id": "echo-time", "action": {"op": "set_param", "address": {"kind": "effect", "device": 23, "param": "time"}, "value": 3.0}}
 {"id": "echo-feedback", "action": {"op": "set_param", "address": {"kind": "effect", "device": 23, "param": "feedback"}, "value": 0.38}}
+{"id": "echo-tone", "action": {"op": "set_param", "address": {"kind": "effect", "device": 23, "param": "tone"}, "value": 8500.0}}
 {"id": "send-lead-echo", "action": {"op": "set_rack_send", "rack": 4, "target": 22, "amount": 0.28}}
 {"id": "trim-echo", "action": {"op": "set_param", "address": {"kind": "out", "rack": {"kind": "rack", "id": 22}, "param": "gain"}, "value": 0.68}}
 {"id": "space-return", "action": {"op": "create_rack", "name": "Space", "role": "return"}}

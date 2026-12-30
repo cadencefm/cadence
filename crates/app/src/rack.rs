@@ -933,8 +933,8 @@ mod tests {
     use cadence_core::presets::RackPreset;
     use cadence_core::rack::{
         module_sample_key, DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule,
-        ModuleKind, NoiseModule, OutModule, PanelPin, PatchCable, RackModule, RackPatch,
-        RackTemplate, ResonatorModule, SamplerModule, VcaModule, VcoModule,
+        ModuleKind, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, RackModule,
+        RackPatch, RackTemplate, ResonatorModule, SamplerModule, VcaModule, VcoModule,
     };
     use cadence_core::runtime::AudioSnapshot;
     use cadence_core::sampler::SampleLoopMode;
@@ -1686,6 +1686,61 @@ mod tests {
         assert!(app
             .rack_sample(module_sample_key(new_rack.id, new_z.id, new_smp.id))
             .is_some());
+    }
+
+    #[test]
+    fn the_noise_display_draws_the_filters_the_module_plays() {
+        use cadence_core::dsp::{norm_to_log, LowPassTop, OnePoleLowPass, TptOnePoleHpf};
+        let (highpass_hz, lowpass_hz) = (200.0_f32, 2_000.0_f32);
+        let mut voice = RackPatch::default_synth();
+        voice.zones[0].modules.push(RackModule::new(
+            40,
+            "Noise",
+            ModuleKind::Noise(NoiseModule {
+                color: NoiseColor::White,
+                highpass_hz,
+                lowpass_hz,
+                ..NoiseModule::default()
+            }),
+        ));
+        let slot = voice.zones[0].modules.len();
+        let mut project = Project::demo();
+        let id = project.voice_racks().next().unwrap().id;
+        project.apply(Edit::UpdateRackVoice { id, voice }).unwrap();
+        let mut app = App::new_in_memory(project, "noise.json".into()).unwrap();
+        app.open_rack(RackRef::Rack(id)).unwrap();
+        app.set_rack_panel_slot(slot);
+        let ModuleVisualView::Noise {
+            band_curve,
+            freq_high_hz,
+            ..
+        } = voice_rack_view(&app).visual
+        else {
+            panic!("slot {slot} shows the noise module");
+        };
+
+        let rate = 48_000.0;
+        let last = band_curve.len() - 1;
+        for i in (0..=last).step_by(5) {
+            let hz = f64::from(norm_to_log(i as f32 / last as f32, 20.0, freq_high_hz));
+            let mut low = OnePoleLowPass::new(rate, f64::from(lowpass_hz), LowPassTop::Rack);
+            let mut high = TptOnePoleHpf::new(rate, f64::from(highpass_hz));
+            let (mut re, mut im) = (0.0, 0.0);
+            for n in 0..96_000_i32 {
+                let angle = std::f64::consts::TAU * hz * f64::from(n) / rate;
+                let y = low.process_mono(high.process_mono(angle.sin()));
+                if n >= 48_000 {
+                    re += y * angle.sin();
+                    im += y * angle.cos();
+                }
+            }
+            let played = 20.0 * (re.hypot(im) / 24_000.0).log10();
+            assert!(
+                (played - f64::from(band_curve[i])).abs() < 0.25,
+                "{hz:.0} Hz plays at {played:.2} dB and is drawn at {:.2} dB",
+                band_curve[i]
+            );
+        }
     }
 
     #[test]

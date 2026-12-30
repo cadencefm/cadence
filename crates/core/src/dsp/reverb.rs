@@ -7,11 +7,11 @@
 //! Automated `size` changes smoothly crossfade between coprime delay sets with zero
 //! clicks. All storage is allocated once in `Reverb::new`; zero RT allocations.
 
-use crate::dsp::biquad::TptOnePoleLpf;
 use crate::dsp::delay::MonoDelayLine;
+use crate::dsp::filter::{LowPassTop, OnePoleLowPass};
 use crate::dsp::gain::stereo_ms_width_uncorrelated;
 use crate::dsp::math::{
-    clamp_freq_hz, control_stride_last_tick, control_stride_mask, hann_fade_in, log_to_norm,
+    clamp_freq_hz, control_stride_last_tick, control_stride_mask, db_to_lin_f64, hann_fade_in,
     mix_stereo_f32, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample_rate,
     BypassFader, BypassStep, LogSmoother, Smoother, NYQUIST_SAFE_RATIO, TAIL_SILENCE_FLOOR_F32,
 };
@@ -26,6 +26,7 @@ const LEFT: [f32; LINES] = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0];
 const RIGHT: [f32; LINES] = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
 const NORM: f32 = std::f32::consts::FRAC_1_SQRT_2 * 0.5;
 const ALLPASS_GAIN: f32 = 0.6;
+const DAMPING_TOP: LowPassTop = LowPassTop::Effect;
 
 /// Exact perceptual RT60 decay amplitude envelope (`10^(-3 * t / decay_seconds)`),
 /// reaching `-60 dB` (`0.001`) at `t_sec == decay_seconds`.
@@ -46,25 +47,34 @@ pub fn reverb_rt60_envelope(decay_seconds: f32, t_sec: f32) -> f32 {
         .clamp(0.0, 1.0) as f32
 }
 
-/// High-frequency damped RT60 envelope for UI reverb tail curves.
-#[inline]
-pub fn reverb_hf_rt60_envelope(decay_seconds: f32, damping_hz: f32, t_sec: f32) -> f32 {
-    if !t_sec.is_finite() || t_sec <= 0.0 {
-        return 1.0;
+/// The pitch whose decay [`reverb_hf_rt60_envelope`] follows.
+const HIGH_NOTE_HZ: f64 = 8_000.0;
+
+/// How 8 kHz dies away in the tail. It passes the Damping filter once each time round, so it fades
+/// faster the more Damping takes and the smaller the space is.
+pub fn reverb_hf_rt60_envelope(patch: &ReverbPatch, t_sec: f32, sample_rate: f64) -> f32 {
+    let whole = reverb_rt60_envelope(patch.decay_seconds, t_sec);
+    if whole == 1.0 {
+        return whole;
     }
-    let (damp_lo, damp_hi) = EffectParam::Damping.range();
-    let (dec_lo, dec_hi) = EffectParam::Decay.range();
-    let damp_norm = f64::from(log_to_norm(damping_hz, damp_lo, damp_hi));
-    let hf_mult = 1.0 + 3.0 * (1.0 - damp_norm);
-    let decay = sanitize_clamp_f64(
-        f64::from(decay_seconds),
-        f64::from(dec_lo),
-        f64::from(dec_hi),
-        f64::from(ReverbPatch::default().decay_seconds),
+    let rate = sanitize_sample_rate(sample_rate);
+    let lengths = fdn_lengths(patch.size, rate, usize::MAX);
+    let mean_length = lengths.iter().sum::<usize>() as f64 / LINES as f64;
+    let trips = f64::from(t_sec) * rate / mean_length;
+    let damped = OnePoleLowPass::magnitude_db(patch.damping_hz, DAMPING_TOP, HIGH_NOTE_HZ, rate);
+    (f64::from(whole) * db_to_lin_f64(damped * trips)) as f32
+}
+
+/// Integer-prime delay lengths for a `size` between `0` and `1`.
+fn fdn_lengths(size: f32, sample_rate: f64, max_len: usize) -> [usize; LINES] {
+    let (lo, hi) = EffectParam::Size.range();
+    let size = sanitize_clamp_f64(
+        f64::from(size),
+        f64::from(lo),
+        f64::from(hi),
+        f64::from(ReverbPatch::default().size),
     );
-    10.0_f64
-        .powf(-3.0 * hf_mult * f64::from(t_sec) / decay)
-        .clamp(0.0, 1.0) as f32
+    coprime_scaled_lengths(BASE_FDN_48K, 0.65 + 1.35 * size, sample_rate, max_len)
 }
 
 #[inline]
@@ -127,7 +137,7 @@ fn coprime_scaled_lengths<const N: usize>(
 }
 
 /// Stereo 8×8 Hadamard FDN reverb with 4 integer-prime Schroeder diffusers,
-/// coprime-integer FDN delay lengths, [`TptOnePoleLpf`] damping, smooth
+/// coprime-integer FDN delay lengths, [`OnePoleLowPass`] damping, smooth
 /// predelay/mix/width/size transitions, and click-free bypass crossfade.
 pub struct Reverb {
     sample_rate: f64,
@@ -135,7 +145,7 @@ pub struct Reverb {
     predelay: [MonoDelayLine; 2],
     diffuser: [MonoDelayLine; 4],
     diffuser_lengths: [usize; 4],
-    damping_lpf: [TptOnePoleLpf; LINES],
+    damping_lpf: [OnePoleLowPass; LINES],
     lengths_a: [usize; LINES],
     lengths_b: [usize; LINES],
     target_lengths: [usize; LINES],
@@ -179,12 +189,7 @@ impl Reverb {
             sr,
             f64::from(default.damping_hz),
         );
-        let initial_lengths = coprime_scaled_lengths(
-            BASE_FDN_48K,
-            0.65 + 1.35 * f64::from(default.size),
-            sr,
-            line_cap,
-        );
+        let initial_lengths = fdn_lengths(default.size, sr, line_cap);
         let xfade_frames = (sr * Self::SIZE_XFADE_SEC).max(16.0);
         let mut effect = Self {
             sample_rate: sr,
@@ -192,7 +197,7 @@ impl Reverb {
             predelay: std::array::from_fn(|_| MonoDelayLine::new(predelay_cap)),
             diffuser: std::array::from_fn(|_| MonoDelayLine::new(diff_cap)),
             diffuser_lengths,
-            damping_lpf: std::array::from_fn(|_| TptOnePoleLpf::new(sr, init_damp)),
+            damping_lpf: std::array::from_fn(|_| OnePoleLowPass::new(sr, init_damp, DAMPING_TOP)),
             lengths_a: initial_lengths,
             lengths_b: initial_lengths,
             target_lengths: initial_lengths,
@@ -340,9 +345,8 @@ impl Reverb {
         }
         self.target = sanitized;
 
-        let scale = 0.65 + 1.35 * size;
         let line_cap = self.lines[0].capacity();
-        let new_lengths = coprime_scaled_lengths(BASE_FDN_48K, scale, self.sample_rate, line_cap);
+        let new_lengths = fdn_lengths(sanitized.size, self.sample_rate, line_cap);
         self.target_lengths = new_lengths;
 
         let mut target_fb = [0.0_f64; LINES];
@@ -412,6 +416,9 @@ impl Reverb {
             }
         } else {
             self.damping_hz.advance_silent(self.damping_coeff, frames);
+        }
+        for lpf in &mut self.damping_lpf {
+            lpf.advance_silent(frames);
         }
         self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
         self.predelay_frames.advance_silent(frames);
@@ -534,7 +541,7 @@ impl Reverb {
 
         if !self.tail_quiet && feed_silent {
             if max_tail_abs < TAIL_SILENCE_FLOOR_F32
-                && self.damping_lpf.iter().all(TptOnePoleLpf::quiet)
+                && self.damping_lpf.iter().all(OnePoleLowPass::quiet)
             {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let max_predelay = predelay_frames.max(self.predelay_frames.target());
@@ -724,6 +731,76 @@ mod tests {
                 stereo_diff > 1e-5,
                 "sr={sr}: reverb must produce stereo width"
             );
+        }
+    }
+
+    /// How fast the tail loses level around `hz`, in decibels a second.
+    fn decay_rate(patch: ReverbPatch, hz: f64, sr: f64) -> f64 {
+        use crate::dsp::filter::{Svf, SvfCoeffs};
+        use crate::rack::FilterMode;
+        let mut verb = Reverb::new(sr);
+        verb.set_parameters(patch);
+        let mut band = [Svf::default(); 3];
+        let coeffs = SvfCoeffs::with_damping(sr, hz, 0.2);
+        let span = (sr * 0.05) as usize;
+        let mut levels = Vec::new();
+        for block in 0..60 {
+            let mut energy = 0.0;
+            for i in 0..span {
+                let hit = f32::from(u8::from(block == 0 && i == 0));
+                let mut y = f64::from(verb.process([hit, 0.0], false)[0]);
+                for pass in &mut band {
+                    y = pass.process_mono(y, coeffs, FilterMode::BandPass);
+                }
+                energy += y * y;
+            }
+            levels.push(10.0 * (energy / span as f64).log10());
+        }
+        // Fit a line from once the space has filled until it is 45 dB down.
+        let start = 5;
+        let end = (start + 3..levels.len())
+            .find(|&i| levels[i] < levels[start] - 45.0)
+            .unwrap_or(levels.len() - 1);
+        let n = (end - start + 1) as f64;
+        let x_mean = (start + end) as f64 / 2.0;
+        let y_mean = levels[start..=end].iter().sum::<f64>() / n;
+        let (mut xy, mut xx) = (0.0, 0.0);
+        for (i, y) in levels.iter().enumerate().take(end + 1).skip(start) {
+            let x = i as f64 - x_mean;
+            xy += x * (y - y_mean);
+            xx += x * x;
+        }
+        -xy / xx / 0.05
+    }
+
+    #[test]
+    fn highs_die_away_as_the_display_says_and_ring_in_full_with_damping_open() {
+        for sr in [44_100.0, 48_000.0, 96_000.0] {
+            for (size, damping_hz) in [
+                (0.3, 8_000.0),
+                (0.5, 5_000.0),
+                (0.8, 10_000.0),
+                (0.5, DAMPING_TOP.hz()),
+            ] {
+                let patch = ReverbPatch {
+                    size,
+                    decay_seconds: 3.0,
+                    damping_hz,
+                    predelay_ms: 0.0,
+                    mix: 1.0,
+                    width: 1.0,
+                };
+                let heard = decay_rate(patch, HIGH_NOTE_HZ, sr);
+                let quarter = f64::from(reverb_hf_rt60_envelope(&patch, 0.25, sr));
+                let drawn = -80.0 * quarter.log10();
+                if damping_hz == DAMPING_TOP.hz() {
+                    assert!((heard - 20.0).abs() < 0.5, "{sr}: {heard:.2} dB a second");
+                }
+                assert!(
+                    (heard / drawn - 1.0).abs() < 0.12,
+                    "{sr} size {size} damping {damping_hz}: {heard:.1} heard, {drawn:.1} drawn"
+                );
+            }
         }
     }
 

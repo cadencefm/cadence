@@ -189,7 +189,7 @@ impl CapturePhase {
 }
 
 /// Transport-synchronized capture gate specification sent when arming audio recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureArmSpec {
     /// When `true`, wait for transport to reach `punch_in_step` before opening capture;
     /// when `false`, begin capturing immediately regardless of transport playback state.
@@ -198,8 +198,18 @@ pub struct CaptureArmSpec {
     pub punch_in_step: u64,
     /// Optional automatic punch-out step (e.g. loop end or fixed bar count).
     pub punch_out_step: Option<u64>,
-    /// Extra input frames captured after punch-out to compensate for round-trip buffer latency.
-    pub tail_frames: u32,
+    /// The musician's own correction to the measured round trip, in milliseconds.
+    pub latency_trim_ms: f32,
+}
+
+/// Which of the collected frames belong to a recording, at the input's own rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureSpan {
+    /// How late the input runs behind the song. The recording starts this many frames in, or with
+    /// this much silence when negative.
+    pub latency: i32,
+    /// The exact length, when the song chose the end. Otherwise it lasts until the last frame.
+    pub length: Option<u64>,
 }
 
 /// Lock-free live audio input metering, monitoring, and capture gate telemetry
@@ -222,6 +232,7 @@ pub struct AudioInputTelemetry {
     pub capture_phase: CapturePhase,
     pub capture_start_step: u64,
     pub capture_end_step: u64,
+    pub capture_span: CaptureSpan,
     pub captured_frames: u64,
     pub dropped_frames: u64,
 }
@@ -258,12 +269,12 @@ impl AudioInputTelemetry {
         output_health: AudioHealth,
         output_sample_rate: u32,
         trim_ms: f32,
-    ) -> isize {
+    ) -> i32 {
         let Some(ms) = self.round_trip_latency_ms(output_health, output_sample_rate, trim_ms)
         else {
             return 0;
         };
-        (f64::from(ms) * f64::from(self.sample_rate) / 1000.0).round() as isize
+        (f64::from(ms) * f64::from(self.sample_rate) / 1000.0).round() as i32
     }
 }
 
@@ -478,7 +489,10 @@ pub enum TransportIntent {
         step: u64,
     },
     /// End every sounding source and let its tails ring. Playback and position stay as they are.
-    FadeSources,
+    /// With `or_rings`, when no source is left to end, fade what they left ringing in the racks.
+    FadeSources {
+        or_rings: bool,
+    },
 }
 
 /// A rack-local control signal. Silence is a valid sample, distinct from a missing or bypassed source.
@@ -1258,7 +1272,7 @@ mod tests {
 
             let expected_total_frames = (f64::from(input_buf + output_buf + pdc_frames)
                 + f64::from(trim_ms) * f64::from(sr) / 1000.0)
-                .round() as isize;
+                .round() as i32;
             assert_eq!(
                 tel.round_trip_latency_frames(health_with_pdc, sr, trim_ms),
                 expected_total_frames,

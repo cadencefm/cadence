@@ -35,7 +35,7 @@ cargo run --release -- --project examples/shared-ground/project.json \
 
 ## The build, step by step
 
-[build.jsonl](build.jsonl) contains 107 typed actions. Each step has an ID that matches the ranges below.
+[build.jsonl](build.jsonl) contains 108 typed actions. Each step has an ID that matches the ranges below.
 
 1. **Song context & shared material (`step-01`–`step-18`):** sets title, 122 BPM, D4 minor, `loop`, Song Harmony (`Progression`), and Song Feel (`16%`), then defines shared named nodes `Lift`, `Motif`, `Answer`, `ChorusHook` (`Variation` over `Motif`), `ChordCell`, `FilterContour`, and `PanScatter`.
 2. **Shared 909 Kit & section voices (`step-19`–`step-35`):** `placed_lane` creates `Kick` (`tr-909-synth`, local voice `feel: 16%`), shares that kit across `Hats` (wrapped in inline `Chance 85%`) and `Clap`, adds `Bass` (`sub-bass`, `-24 st`) and `Lead` (`pulse-lead`, `+12 st`, `Every 4` + `Control("Cutoff")` chains + Jam launchables).

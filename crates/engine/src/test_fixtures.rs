@@ -491,6 +491,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             tone_hz: 5_200.0,
             output_db: -2.0,
             mix: 0.75,
+            dc_block: false,
         }),
     });
     rk_bass.chain.push(EffectDevice {
@@ -532,6 +533,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             depth: 0.65,
             width: 0.95,
             mix: 0.65,
+            tone_hz: 18_000.0,
         }),
     });
     rk_air.chain.push(EffectDevice {
@@ -571,6 +573,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             steps: 1.0,
             feedback: 0.4,
             mix: 0.5,
+            tone_hz: 18_000.0,
         }),
     });
     rk_muted.chain.push(EffectDevice {
@@ -637,6 +640,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
             steps: 1.5,
             feedback: 0.5,
             mix: 1.0,
+            tone_hz: 18_000.0,
         }),
     });
 

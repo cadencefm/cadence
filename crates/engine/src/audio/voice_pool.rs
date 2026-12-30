@@ -6,7 +6,7 @@ use super::voices::{HeldNotes, Voice, VoiceOrigin};
 use super::*;
 use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
 use cadence_core::dsp::{
-    db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
+    db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, LowPassTop, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::mixer::{MAX_RACKS, MAX_VOICE_RACKS};
 use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
@@ -351,11 +351,22 @@ impl VoicePool {
         }
     }
 
-    /// End every source that is sounding, however it was started. What it feeds rings on.
-    pub(super) fn end_sources(&mut self) {
+    /// End every source that is sounding, however it was started. What it feeds rings on. With
+    /// `or_rings`, when that ring is all there is, fade it: a patch that feeds itself may never
+    /// fall silent.
+    pub(super) fn end_sources(&mut self, or_rings: bool) {
+        let only_rings = or_rings
+            && self.active_voices[..self.active_voice_count]
+                .iter()
+                .filter_map(|&slot| self.voices.get(usize::from(slot)))
+                .all(|voice| voice.modular.sources_ended());
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
-                voice.end_sources();
+                if only_rings {
+                    voice.end_ring();
+                } else {
+                    voice.end_sources();
+                }
             }
         }
         self.held_notes.fill(HeldNotes::default());
@@ -636,7 +647,7 @@ impl VoicePool {
             rack_gain_db: 0.0,
             rack_pan: 0.0,
             rack_tune: 0.0,
-            rack_cutoff_hz: 20_000.0,
+            rack_cutoff_hz: LowPassTop::Rack.hz(),
             rack_resonance: 0.0,
             zone_gain_db: 0.0,
             zone_pan: 0.0,
@@ -693,7 +704,7 @@ impl VoicePool {
                     is_preview: true,
                 });
                 voice.modular.finalize_trigger(start, false, false);
-                voice.snap_rack_bus(1.0, 0.0, 20_000.0, 0.0, sr);
+                voice.snap_rack_bus(1.0, 0.0, LowPassTop::Rack.hz(), 0.0, sr);
                 self.activate_preview_voice(slot, zone.id, u32::MAX);
             }
             AuditionKind::Rack {
@@ -1634,7 +1645,7 @@ fn resolve_trigger_rack_bus(
                 gain_db: 0.0,
                 pan: 0.0,
                 tune: 0.0,
-                cutoff: 20_000.0,
+                cutoff: LowPassTop::Rack.hz(),
                 resonance: 0.0,
             },
             RackBusState::from_rack,

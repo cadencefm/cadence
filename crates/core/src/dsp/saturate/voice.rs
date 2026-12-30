@@ -1,10 +1,8 @@
 //! Per-voice Drive controls. The voice clock smooths dB and advances
 //! logarithmic Tone at its control rate. CV reaches the shaper at audio rate.
-use super::{
-    DriveCircuit, DriveFrame, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB,
-    DRIVE_MIN_TONE_HZ,
-};
+use super::{DriveCircuit, DriveFrame, DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB};
 use crate::dsp::math::{db_to_lin_f64, sanitize_clamp_f32, smooth_step_f32, LogSmoother};
+use crate::dsp::tone::{TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::rack::DriveModule;
 
 /// One voice's Drive signal and controls. Module bypass belongs to the voice graph.
@@ -22,8 +20,8 @@ impl VoiceDrive {
     pub fn new(patch: DriveModule, sample_rate: f64) -> Self {
         let tone = LogSmoother::new_clamped(
             f64::from(patch.tone_hz),
-            f64::from(DRIVE_MIN_TONE_HZ),
-            f64::from(DRIVE_MAX_TONE_HZ),
+            f64::from(TONE_MIN_HZ),
+            f64::from(TONE_MAX_HZ),
         );
         Self {
             target: patch,
@@ -99,6 +97,7 @@ impl VoiceDrive {
             mode: current.mode,
             gain: self.gain,
             mix: f64::from(current.mix),
+            dc_block: self.target.dc_block,
         };
         self.circuit.process(input, frame, cv)
     }

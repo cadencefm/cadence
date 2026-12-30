@@ -27,6 +27,7 @@ use super::{
     bundled_preset_catalog, clamp_bpm, sanitize_title, RBS_STEPS_PER_BAR as STEPS_PER_BAR,
 };
 use anyhow::{Context, Result};
+use cadence_core::dsp::TONE_MAX_HZ;
 use cadence_core::material::{
     Lane, Launchable, Node, PhaseMode, Placement, Project, MAX_GLOBAL_MODULATIONS,
     MAX_LANE_LAUNCHABLES, MAX_NODES, MAX_PLACEMENTS, SWING_AMOUNT, VERSION,
@@ -468,6 +469,7 @@ impl RbsSong {
             steps: rbs_delay_steps(init_delay[1], init_delay[2]),
             feedback: rbs_delay_feedback(init_delay[3]),
             mix: 1.0,
+            tone_hz: TONE_MAX_HZ,
         });
         echo_rack.chain.push(delay_dev);
 
@@ -538,6 +540,7 @@ impl RbsSong {
                     tone_hz: rbs_dist_tone_hz(shp0),
                     output_db: rbs_dist_output_db(drive0),
                     mix: if active_at_0 { 1.0 } else { 0.0 },
+                    dc_block: false,
                 });
                 rack.chain.push(drv);
                 drive_dev_ids[c] = Some(did);

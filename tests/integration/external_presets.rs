@@ -748,8 +748,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         }
     });
 
-    // A print repeats one capture. Live noise and overlapping tails can vary
-    // between strikes. Compare the groove's peak and energy at each rate.
+    // A print repeats one capture, while live noise differs on every strike. Compare the energy of
+    // the whole groove, and the peak of the kick that opens it, which repeats.
     let parity_pairs: &[(&str, &str)] = if cfg!(debug_assertions) {
         &[("tr-808", "tr-808-synth")]
     } else {
@@ -767,10 +767,12 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
                 s.spawn(move || {
                     let render_at = |id: &str, sr: u32| -> (f64, f64) {
                         let (score, bank) = &kit_banks[id];
-                        let rep = render_measure_report(score, bank.clone(), 1, sr).unwrap();
+                        let groove = render_measure_report(score, bank.clone(), 1, sr).unwrap();
+                        let (kick, _) =
+                            render_schedule_pcm(&[(0, score)], 0, 2, bank.clone(), sr).unwrap();
                         (
-                            rep.output.peak[0].max(rep.output.peak[1]),
-                            rep.output.rms[0].max(rep.output.rms[1]),
+                            kick.output.peak[0].max(kick.output.peak[1]),
+                            groove.output.rms[0].max(groove.output.rms[1]),
                         )
                     };
                     let mut s44_rms = 0.0_f64;
@@ -783,8 +785,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
                         let rms_diff_db = cadence_core::dsp::lin_to_db((s_rms / b_rms) as f32).abs();
                         let peak_diff_db = cadence_core::dsp::lin_to_db((s_peak / b_peak) as f32).abs();
                         assert!(
-                            rms_diff_db < 0.6 && peak_diff_db < 1.5,
-                            "{synth_id} must match {baked_id} playback level @ {sr} Hz (baked peak={b_peak:.4}/rms={b_rms:.4}, synth peak={s_peak:.4}/rms={s_rms:.4}, dRMS={rms_diff_db:.2} dB, dPeak={peak_diff_db:.2} dB)"
+                            rms_diff_db < 0.6 && peak_diff_db < 0.5,
+                            "{synth_id} must match {baked_id} playback level @ {sr} Hz (baked kick peak={b_peak:.4}/groove rms={b_rms:.4}, synth kick peak={s_peak:.4}/groove rms={s_rms:.4}, dRMS={rms_diff_db:.2} dB, dPeak={peak_diff_db:.2} dB)"
                         );
                     }
                     let (_, s96_rms) = render_at(synth_id, 96_000);

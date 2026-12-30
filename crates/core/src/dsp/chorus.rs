@@ -1,21 +1,21 @@
 //! Stereo quadrature-LFO BBD-style [`Chorus`] insert processor.
 //!
 //! Uses a true `(1.0 - mix) * dry + mix * wet` crossfade, smoothed `rate` /
-//! `depth` / `width` / `mix`, cubic Hermite delay interpolation, [`TptOnePoleLpf`]
-//! warmth with denormal flushing, and click-free bypass crossfade.
+//! `depth` / `width` / `mix`, cubic Hermite delay interpolation, a Tone control that is
+//! flat unless it is turned down, and click-free bypass crossfade.
 
-use crate::dsp::biquad::TptOnePoleLpf;
 use crate::dsp::delay::DelayLine;
 use crate::dsp::math::{
-    mix_stereo_f64, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64, sanitize_sample_rate,
-    BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
+    mix_stereo_f64, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
+    sanitize_sample_rate, BypassFader, BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::dsp::osc::phase_wrap;
+use crate::dsp::tone::{Tone, ToneGlide, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::mixer::{ChorusPatch, EffectParam};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 const MAX_CHORUS_SECONDS: f64 = 0.064;
-const BBD_TONE_HZ: f64 = 8_500.0;
 
 /// Evaluate primary stereo quadrature LFO channels `(L, R)` at normalized cycle `phase_cycles`
 /// and stereo spread `width ∈ [0.0, 1.0]` (0° mono -> 90° quadrature wide).
@@ -83,7 +83,8 @@ pub struct Chorus {
     width: Smoother,
     mix: Smoother,
     bypass: BypassFader,
-    tone_lpf: TptOnePoleLpf,
+    tone: Tone,
+    tone_hz: ToneGlide,
     last_patch: ChorusPatch,
     drain_frames: u32,
     tail_silent_frames: u32,
@@ -97,6 +98,7 @@ impl Chorus {
         let cap = ((sr * MAX_CHORUS_SECONDS).ceil() as usize).max(256);
         let drain_frames = ((sr * 0.017).ceil() as u32).saturating_add(4);
         let default = ChorusPatch::default();
+        let tone_hz = ToneGlide::new(default.tone_hz, sr);
         let mut ch = Self {
             sample_rate: sr,
             line: DelayLine::new(cap),
@@ -106,7 +108,8 @@ impl Chorus {
             width: Smoother::new(f64::from(default.width), 5.0, sr),
             mix: Smoother::new(f64::from(default.mix), 5.0, sr),
             bypass: BypassFader::new(sr),
-            tone_lpf: TptOnePoleLpf::new(sr, BBD_TONE_HZ),
+            tone: Tone::new(tone_hz.current(), sr),
+            tone_hz,
             last_patch: default,
             drain_frames,
             tail_silent_frames: 0,
@@ -125,7 +128,8 @@ impl Chorus {
     pub fn reset(&mut self) {
         self.line.reset();
         self.lfo.reset();
-        self.tone_lpf.reset();
+        self.tone.clear();
+        self.tone.tune(self.tone_hz.finish(), self.sample_rate);
         self.rate_hz.snap(self.rate_hz.target());
         self.depth.snap(self.depth.target());
         self.width.snap(self.width.target());
@@ -171,6 +175,7 @@ impl Chorus {
             depth: depth as f32,
             width: width as f32,
             mix: mix as f32,
+            tone_hz: sanitize_clamp_f32(patch.tone_hz, TONE_MIN_HZ, TONE_MAX_HZ, def.tone_hz),
         };
         if self.has_processed && sanitized == self.last_patch {
             return;
@@ -181,11 +186,14 @@ impl Chorus {
             self.depth.snap(depth);
             self.width.snap(width);
             self.mix.snap(mix);
+            self.tone
+                .tune(self.tone_hz.snap(sanitized.tone_hz), self.sample_rate);
         } else {
             self.rate_hz.set_target(rate);
             self.depth.set_target(depth);
             self.width.set_target(width);
             self.mix.set_target(mix);
+            self.tone_hz.set_target(sanitized.tone_hz);
         }
     }
 
@@ -199,6 +207,9 @@ impl Chorus {
         self.depth.advance_silent(frames);
         self.width.advance_silent(frames);
         self.mix.advance_silent(frames);
+        if let Some(hz) = self.tone_hz.advance_silent(frames) {
+            self.tone.tune(hz, self.sample_rate);
+        }
         if bypassed {
             self.rate_hz.advance_silent(frames);
         } else if self.rate_hz.current() == self.rate_hz.target() {
@@ -229,7 +240,7 @@ impl Chorus {
             BypassStep::SettledBypass => {
                 // O(1) validity reset prevents stale bursts when un-bypassed later.
                 self.line.reset();
-                self.tone_lpf.reset();
+                self.tone.clear();
                 self.tail_silent_frames = 0;
                 self.tail_quiet = true;
                 self.bypass.mark_idle();
@@ -250,6 +261,9 @@ impl Chorus {
         let depth = self.depth.next();
         let width = self.width.next();
         let mix = self.mix.next();
+        if let Some(hz) = self.tone_hz.step() {
+            self.tone.tune(hz, self.sample_rate);
+        }
         let (v1, v2) = self.lfo.next(rate, width);
 
         let base_ms = 7.5;
@@ -269,16 +283,16 @@ impl Chorus {
             * f64::from(
                 self.line.read_cubic_channel(d_r1, 1) + self.line.read_cubic_channel(d_r2, 1),
             );
-        let toned = self.tone_lpf.process_stereo([wet_l, wet_r]);
+        let toned = self.tone.process([wet_l, wet_r]);
         if !self.tail_quiet && dry_silent {
             if toned[0].abs() < TAIL_SILENCE_FLOOR_F64
                 && toned[1].abs() < TAIL_SILENCE_FLOOR_F64
-                && self.tone_lpf.quiet()
+                && self.tone.quiet()
             {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 if self.tail_silent_frames >= self.drain_frames {
                     self.line.reset();
-                    self.tone_lpf.reset();
+                    self.tone.clear();
                     self.tail_silent_frames = 0;
                     self.tail_quiet = true;
                 }
@@ -340,6 +354,7 @@ mod tests {
                 depth: 0.5,
                 width: 1.0,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             });
             let first = ch.process([1.0, 1.0], false);
             assert!(
@@ -355,6 +370,7 @@ mod tests {
                     depth: 0.25,
                     width: 0.5,
                     mix: test_mix,
+                    tone_hz: 18_000.0,
                 });
                 let warmup = (sr * 0.2) as usize;
                 let measure = (sr * 0.25) as usize;
@@ -387,6 +403,7 @@ mod tests {
             depth: 0.7,
             width: 1.0,
             mix: 0.6,
+            tone_hz: 18_000.0,
         });
         let mut diff_energy = 0.0_f64;
         for i in 0..8000 {
@@ -409,6 +426,7 @@ mod tests {
                 depth: 0.6,
                 width: 1.0,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             });
             for _ in 0..512 {
                 let _ = ch.process([0.9, -0.9], false);
@@ -435,6 +453,7 @@ mod tests {
                 depth: f32::NAN,
                 width: f32::NAN,
                 mix: f32::NAN,
+                tone_hz: 18_000.0,
             });
             let y = ch.process([0.5, -0.5], false);
             assert!(y[0].is_finite() && y[1].is_finite());

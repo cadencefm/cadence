@@ -32,11 +32,11 @@ The **Quick** panel gathers controls for performance. Press `Q` there to balance
 | **Env** | Try an ADSR for sustained playing or Hold/Decay for percussion. |
 | **LFO** | Try free-running motion or sync a division to the song. |
 | **Filter** | Set a cutoff and resonance. Compare low-pass, high-pass, band-pass and acid responses. |
-| **Drive** | Compare tape, clipping and folding at matched output levels. A CV cable can raise Drive from zero or pull it back to a clean signal. Tone starts fully open and rolls off highs in the driven part as you turn it down. |
+| **Drive** | Compare tape, clipping and folding at matched output levels. A CV cable can raise Drive from zero or pull it back to a clean signal. Tone starts fully open and rolls off highs in the driven part as you turn it down. Asymmetry leans the wave to one side, which thickens it and moves it off center. [**DC Block**](#sounds-that-sit-off-center) brings it back. |
 | **LoFi** | Reduce bit depth or clock rate for different kinds of grit. |
 | **Resonator** | Excite a string, bar, membrane or plate with a short noise burst. |
 | **VCA** | Control the amplitude of an audio path with a second signal. |
-| **Out** | Set the zone’s final level, stereo placement and spread. Every zone needs an Out. |
+| **Out** | Set the zone’s final level, stereo placement and spread. Every zone needs an Out. It adds no color of its own. Turn on [**DC Block**](#sounds-that-sit-off-center) when a sound sits off center. |
 
 The rack low-pass sits after each zone’s modules. Set **Cutoff** to 20 kHz and **Resonance** to zero to hear the unfiltered rack output. As you open the last 2 kHz of the sweep, low resonance lets the high end return gradually. Raise resonance to keep the filter character at the top of the dial.
 
@@ -48,7 +48,13 @@ Open **Patchbay** on the same voice. The cables are connections within the selec
 
 For a simple pluck, route a VCO through a Filter and a VCA to Out. Connect an envelope to the VCA’s CV input. Shorten the decay and play a note. Send the envelope to Filter CV as well and raise the amount gradually. The attack now brightens as it gets louder.
 
-An LFO or envelope **module** works inside its voice zone. A rack-level modulator can affect the combined sound after the voices meet. See [Connecting a source](05-macros-and-modulation.md#connect-a-source) for the difference. Feedback connections marked `z-1` pass through a one-sample delay. Start with a small amount and listen for increasing level before adding more.
+An LFO or envelope **module** works inside its voice zone. A rack-level modulator can affect the combined sound after the voices meet. See [Connecting a source](05-macros-and-modulation.md#connect-a-source) for the difference. Feedback connections marked `z-1` pass through a one-sample delay. Start with a small amount and listen for increasing level before adding more. A loop with more gain than loss settles into a loud, saturated drone. The feedback cable starts to bend at +12 dBFS and holds the return to +18 dBFS. Everything outside the loop keeps its level.
+
+### Sounds that sit off center
+
+Lean a Drive with Asymmetry, bias a VCA or ring two oscillators at the same pitch, and the wave no longer swings evenly around zero. That offset is part of the patch. It pushes the next Drive harder on one side, and it can hold a filter or VCA open when you patch it to CV. Cadence leaves it alone.
+
+An offset has no pitch, but it uses up level and can thump when a note starts or stops. If you hear a thump or lose headroom, turn on **DC Block** on the Drive that causes it. It centers what Drive adds and leaves the clean sound under it alone. **DC Block** on Out centers the whole zone, whatever caused the offset, with a gentle roll-off below 20 Hz. Leave that one off for a kick or sub you want untouched all the way down.
 
 ## Zones
 

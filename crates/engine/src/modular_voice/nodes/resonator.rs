@@ -58,13 +58,6 @@ impl ResonatorNode {
         }
     }
 
-    /// Maximum of the current smoothed decay and sanitized target decay in milliseconds
-    /// for post-gate resonator tail sizing (handles legato and continuous decay changes).
-    #[inline]
-    pub(in crate::modular_voice) fn max_tail_decay_ms(&self) -> f64 {
-        self.decay.current().max(self.decay.target())
-    }
-
     #[cfg(test)]
     pub(in crate::modular_voice) fn applied_f0_hz(&self) -> f64 {
         self.applied_f0_hz

@@ -19,8 +19,6 @@ pub const NOISE_REF_SAMPLE_RATE: f64 = 44_100.0;
 
 /// High-pass cutoff threshold (Hz) below which noise-shaper HPF is bypassed cleanly.
 pub const NOISE_HPF_BYPASS_HZ: f64 = 20.5;
-/// Low-pass cutoff threshold (Hz) above which noise-shaper LPF is bypassed cleanly.
-pub const NOISE_LPF_BYPASS_HZ: f64 = 19_900.0;
 /// Ideal `-3.0103 dB/octave` (`-10 * log10(2)`) pink-noise spectral tilt slope.
 pub const PINK_TILT_DB_PER_OCTAVE: f64 = -3.010_299_956_639_812;
 /// Reference frequency (Hz) where [`pink_tilt_db`] anchors at `0.0 dB`.

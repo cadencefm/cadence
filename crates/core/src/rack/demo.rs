@@ -129,6 +129,7 @@ impl RackPatch {
                         gain_db: 0.0,
                         pan: 0.0,
                         spread: 0.2,
+                        dc_block: false,
                     }),
                 ),
             ],

@@ -1,8 +1,8 @@
 use super::*;
 use crate::test_heap::assert_no_heap_operations;
 use cadence_core::dsp::{
-    acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, VOICE_GUARD_CEILING,
-    VOICE_GUARD_KNEE,
+    acid_filter_decay_ms, db_to_lin_f64, filter_magnitude_db, pan_mono_equal_power_f64,
+    OnePoleLowPass, FEEDBACK_GUARD_CEILING,
 };
 use cadence_core::rack::{
     compile_zone_graph, DriveMode, EnvMode, NoiseColor, PatchCable, RackModule, RackPatch,
@@ -272,8 +272,8 @@ fn feedback_z1_self_fm_and_resonant_drive_loop_remain_stable_and_finite() {
             assert!(
                 f[0].is_finite()
                     && f[1].is_finite()
-                    && f[0].abs() < VOICE_GUARD_CEILING as f32
-                    && f[1].abs() < VOICE_GUARD_CEILING as f32
+                    && f[0].abs() < FEEDBACK_GUARD_CEILING as f32
+                    && f[1].abs() < FEEDBACK_GUARD_CEILING as f32
             );
         }
         v.force_release();
@@ -838,7 +838,7 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
     );
 
     // 3. Drive module with HardClip + positive asymmetry (moderate drive so positive rail clips
-    // asymmetrically against the unclipped negative half-cycle) generates strong 2nd harmonic & zero DC!
+    // asymmetrically against the unclipped negative half-cycle) generates strong 2nd harmonic and an offset. DC Block on Out centers it.
     let drv_zone = build_zone(
         vec![
             RackModule::new(
@@ -862,6 +862,7 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
                     tone_hz: 16_000.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             ),
             RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
@@ -878,16 +879,24 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
         d.asymmetry = 0.0;
     }
     let mut vsym = ModularVoice::new_boxed(&spec(&sym_zone, &gd, sr, 120.0), start(60, None));
+    let mut centered_zone = drv_zone.clone();
+    if let ModuleKind::Out(ref mut out) = centered_zone.modules[2].kind {
+        out.dc_block = true;
+    }
+    let mut vcentered =
+        ModularVoice::new_boxed(&spec(&centered_zone, &gd, sr, 120.0), start(60, None));
     let mut drv_buf = Vec::with_capacity(4800);
     let mut sym_buf = Vec::with_capacity(4800);
-    let mut dc = 0.0;
+    let (mut dc, mut centered_dc) = (0.0, 0.0);
     for i in 0..14_400 {
         let f = vd.next_frame(&bank, None);
         let sym = vsym.next_frame(&bank, None);
+        let centered = vcentered.next_frame(&bank, None);
         if i >= 9600 {
             drv_buf.push(f64::from(f[0]));
             sym_buf.push(f64::from(sym[0]));
             dc += f64::from(f[0]);
+            centered_dc += f64::from(centered[0]);
         }
     }
     let h1 = dft_power(&drv_buf, 200.0, sr);
@@ -898,8 +907,8 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
         "asymmetric HardClip must create strong 2nd harmonic vs symmetric: h1={h1}, h2={h2}, h2_sym={h2_sym}"
     );
     assert!(
-        (dc / 4800.0).abs() < 2e-3,
-        "Drive + Out DcBlocker must remove DC: {dc}"
+        (dc / 4800.0).abs() > 0.03 && (centered_dc / 4800.0).abs() < 2e-3,
+        "the offset stays until DC Block removes it: {dc} {centered_dc}"
     );
 }
 
@@ -1203,7 +1212,7 @@ fn extreme_parameters_and_un_enveloped_zones_stay_finite_and_terminate_across_sa
         assert!(!voice.is_active(), "voice latched at sr={sr}");
     }
 
-    // Raw un-enveloped [VCO -> Out] zone must release cleanly via fallback gate on note_off().
+    // Raw un-enveloped [VCO -> Out] zone must fade out on note_off().
     let raw_zone = build_zone(
         vec![
             RackModule::new(1, "VCO", ModuleKind::Vco(VcoModule::default())),
@@ -1476,7 +1485,7 @@ fn voice_retirement_ignores_upstream_stateful_nodes_and_preserves_post_vca_tails
             &spec(&upstream_zone, &g_up, sr, 136.0),
             start(69, Some(gate_frames)),
         );
-        // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB) + Out DcBlocker settle.
+        // Gate (30 ms) + release (25 ms to -60 dB => ~55 ms to -120 dB), then what the filters hold.
         // Must retire well under 250 ms — never waiting for the 2 s / 12 s timeout!
         let max_frames = (sr * 0.25) as usize;
         let mut active_frames = 0usize;
@@ -1877,7 +1886,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
         "quiet post-VCA resonator must remain active while modal bank is still ringing"
     );
 
-    // 4. Legato retarget raising post-VCA resonator decay from 50 ms to 4000 ms must extend tail_frames.
+    // 4. A slide that raises the resonator's decay from 50 ms to 4 s rings for the longer time.
     let mut z_legato = z_quiet.clone();
     if let ModuleKind::Resonator(r) = &mut z_legato.modules[3].kind {
         r.decay_ms = 50.0;
@@ -1906,7 +1915,7 @@ fn voice_retirement_preserves_sampler_env_predelay_lfo_chopped_quiet_and_legato_
     }
     assert!(
         v_leg.is_active(),
-        "legato retarget increasing post-VCA resonator decay to 4000 ms must outlive 2.0 s default tail cap"
+        "the plate still rings 2.3 s after sliding to a 4 s decay"
     );
 
     // 5. VoiceDrive and NoiseNode legato retarget across a sample-rate change refreshes filter coeffs.
@@ -2056,7 +2065,7 @@ fn active_parallel_drive_preserves_the_high_register_across_sample_rates() {
     let patch = DriveModule {
         mode: DriveMode::Tape,
         drive: 0.1,
-        tone_hz: cadence_core::dsp::DRIVE_MAX_TONE_HZ,
+        tone_hz: cadence_core::dsp::TONE_MAX_HZ,
         mix: 0.5,
         ..DriveModule::default()
     };
@@ -2295,7 +2304,7 @@ fn resonator_high_pitch_cv_clamps_to_max_hz_without_recompute_thrash() {
 }
 
 #[test]
-fn pooled_resonator_voice_reuse_clears_prior_long_decay_tail_budget() {
+fn a_reused_voice_rings_for_its_own_decay() {
     let bank: SampleBank = Vec::new();
     let make_res_zone = |decay_ms: f32, brightness: f32| {
         build_zone(
@@ -2343,53 +2352,40 @@ fn pooled_resonator_voice_reuse_clears_prior_long_decay_tail_budget() {
     let g_long = compile_zone_graph(&long_zone).unwrap();
     let g_short = compile_zone_graph(&short_zone).unwrap();
 
-    for sr in [44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
+    // Seconds until the voice has fallen silent, up to `limit`.
+    let lasts = |voice: &mut ModularVoice, sr: f64, limit: f64| {
+        let mut frames = 0.0;
+        while voice.is_active() && frames < sr * limit {
+            let f = voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+            frames += 1.0;
+        }
+        frames / sr
+    };
+    for sr in [8_000.0_f64, 44_100.0, 48_000.0, 96_000.0] {
         let mut voice = ModularVoice::new_boxed_inactive(sr);
-        let default_tail = (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32;
-        let max_tail = (sr * MAX_RESONATOR_TAIL_SEC) as u32;
-
         assert_no_heap_operations(|| {
-            // 1. Trigger 8000 ms bright Plate resonator: tail_frames must cover bright RT60 (> 20 s).
             voice.begin_trigger_from_zone(&spec(&long_zone, &g_long, sr, 120.0));
             voice.finalize_trigger(start(60, Some(480)), false, false);
-            assert!(
-                voice.tail_frames > (sr * 20.0) as u32 && voice.tail_frames <= max_tail,
-                "sr={sr}: 8000 ms resonator expected > 20 s tail budget, got {}",
-                voice.tail_frames
-            );
-            for _ in 0..256 {
-                let f = voice.next_frame(&bank, None);
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-
-            // 2. Reuse inactive pooled slot for fresh 50 ms resonator: must NOT inherit 8000 ms tail!
-            voice.deactivate();
-            voice.begin_trigger_from_zone(&spec(&short_zone, &g_short, sr, 120.0));
-            voice.finalize_trigger(start(60, Some(480)), false, false);
-            assert_eq!(
-                voice.tail_frames, default_tail,
-                "sr={sr}: fresh 50 ms pooled slot inherited stale long tail_frames"
-            );
-
-            // 3. Re-trigger 8000 ms, then non-legato retarget while active to 50 ms: must snap tail!
-            voice.begin_trigger_from_zone(&spec(&long_zone, &g_long, sr, 120.0));
-            voice.finalize_trigger(start(60, Some(480)), false, false);
-            assert!(voice.tail_frames > (sr * 20.0) as u32);
+            assert_eq!(lasts(&mut voice, sr, 4.0), 4.0, "{sr}: the long plate");
+            // Take the ringing voice over, then a free one.
             voice.retarget_from_zone(
                 &spec(&short_zone, &g_short, sr, 120.0),
                 start(62, Some(480)),
                 false,
             );
-            assert_eq!(
-                voice.tail_frames, default_tail,
-                "sr={sr}: non-legato retarget to 50 ms inherited stale long tail_frames"
-            );
+            let taken_over = lasts(&mut voice, sr, 2.0);
+            voice.deactivate();
+            voice.begin_trigger_from_zone(&spec(&short_zone, &g_short, sr, 120.0));
+            voice.finalize_trigger(start(60, Some(480)), false, false);
+            let free = lasts(&mut voice, sr, 2.0);
+            assert!(taken_over < 1.0 && free < 1.0, "{sr}: {taken_over} {free}");
         });
     }
 }
 
 #[test]
-fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
+fn a_ring_lasts_as_long_as_it_sounds_and_ends_when_told() {
     let bank: SampleBank = Vec::new();
     let short_zone = build_zone(
         vec![
@@ -2430,47 +2426,8 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
         ],
     );
     let graph = compile_zone_graph(&short_zone).unwrap();
-    let norm_4000 = ModuleParam::ResonatorDecay
-        .normalize_with_frames(4_000.0, 0)
-        .unwrap();
 
-    // 1. Across 44.1 / 48 / 96 / 192 kHz, raising ResonatorDecay post-trigger extends tail_frames
-    //    when entering tail countdown, with zero heap allocations.
-    for sr in [44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
-        let mut voice =
-            ModularVoice::new_boxed(&spec(&short_zone, &graph, sr, 120.0), start(60, Some(480)));
-        let default_tail = (sr * DEFAULT_TAIL_TIMEOUT_SEC) as u32;
-        assert_eq!(voice.tail_frames, default_tail);
-
-        assert_no_heap_operations(|| {
-            // Run 2 ms (StrikeEnv still active), then raise ResonatorDecay to 4000 ms.
-            let pre_frames = (sr * 0.002) as usize;
-            for _ in 0..pre_frames {
-                let f = voice.next_frame(&bank, None);
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-            voice.apply_continuous_module_param(4, ModuleParam::ResonatorDecay, norm_4000);
-
-            // Run 50 ms so StrikeEnv completes and enters tail countdown.
-            let enter_frames = (sr * 0.050) as usize;
-            for _ in 0..enter_frames {
-                let f = voice.next_frame(&bank, None);
-                assert!(f[0].is_finite() && f[1].is_finite());
-            }
-        });
-        assert!(
-            voice.is_active(),
-            "sr={sr}: voice should remain active during modulated 4000 ms tail"
-        );
-        assert!(
-            voice.tail_frames > (sr * 10.0) as u32,
-            "sr={sr}: tail_frames did not extend for post-trigger 4000 ms decay (got {})",
-            voice.tail_frames
-        );
-    }
-
-    // 2. End-to-end ringout check past 2.3 s (exceeding 2.0 s default cap) when decay is raised
-    //    BOTH before and AFTER StrikeEnv finishes!
+    // 1. Raise the plate's decay after the strike is over. It rings for the longer time.
     let sr = 48_000.0_f64;
     let mut long_zone = short_zone.clone();
     if let ModuleKind::Resonator(ref mut res) = long_zone.modules[3].kind {
@@ -2486,8 +2443,8 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
             assert!(f[0].is_finite() && f[1].is_finite());
         }
         assert!(
-            voice_after_tail.tail_elapsed_frames > 0,
-            "expected voice to have entered tail countdown before modulation"
+            voice_after_tail.sources_ended(),
+            "only the plate still sounds"
         );
         voice_after_tail.update_continuous_from_zone(&long_zone, 0.0, 0.0, 120.0);
 
@@ -2503,83 +2460,65 @@ fn post_trigger_upward_resonator_decay_modulation_preserves_tail_zero_alloc() {
     });
     assert!(
         voice_after_tail.is_active() && late_peak > 1e-4,
-        "post-tail upward ResonatorDecay modulation must outlive 2.0 s cap (active={}, late_peak={late_peak})",
+        "the plate should still ring after 2.3 s (active={}, late_peak={late_peak})",
         voice_after_tail.is_active()
     );
 
-    // 3. Even if continuous modulation repeatedly wiggles ResonatorDecay on a stuck feedback loop,
-    //    tail_elapsed_frames caps total tail duration cleanly at MAX_RESONATOR_TAIL_SEC.
+    // 2. A filter and a drive that feed each other never fall silent. They ring until they are
+    //    faded, and fading them takes no jump.
     let stuck_sr = 8_000.0_f64;
-    let stuck_zone = build_zone(
-        vec![
-            RackModule::new(1, "Strike", ModuleKind::Noise(NoiseModule::default())),
-            RackModule::new(2, "StrikeVca", ModuleKind::Vca(VcaModule::default())),
-            RackModule::new(
-                3,
-                "StrikeEnv",
-                ModuleKind::Env(EnvModule {
-                    mode: EnvMode::HoldDecay,
-                    attack_ms: 0.5,
-                    hold_ms: 0.0,
-                    decay_ms: 10.0,
-                    sustain: 0.0,
-                    release_ms: 10.0,
-                    trigger_mode: TriggerMode::OneShot,
-                    ..EnvModule::default()
-                }),
-            ),
-            RackModule::new(
-                4,
-                "Plate",
-                ModuleKind::Resonator(ResonatorModule {
-                    mode: ResonatorMode::Plate,
-                    decay_ms: 8_000.0,
-                    brightness: 1.0,
-                    mix: 1.0,
-                    ..ResonatorModule::default()
-                }),
-            ),
-            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
-        ],
-        vec![
-            PatchCable::new(1, 1, 2, InPort::In, 1.0),
-            PatchCable::new(2, 3, 2, InPort::Cv, 1.0),
-            PatchCable::new(3, 2, 4, InPort::In, 1.0),
-            PatchCable::new(4, 4, 4, InPort::In, 2.0), // Ungated self-oscillating feedback!
-            PatchCable::new(5, 4, 5, InPort::In, 1.0),
-        ],
-    );
+    let mut stuck_zone = short_zone.clone();
+    stuck_zone.modules[3].kind = ModuleKind::Filter(FilterModule {
+        mode: FilterMode::LowPass,
+        cutoff_hz: 900.0,
+        resonance: 0.6,
+        ..FilterModule::default()
+    });
+    stuck_zone.modules.push(RackModule::new(
+        6,
+        "Feed",
+        ModuleKind::Drive(DriveModule {
+            drive: 0.4,
+            ..DriveModule::default()
+        }),
+    ));
+    stuck_zone.cables.extend([
+        PatchCable::new(5, 4, 6, InPort::In, 1.0),
+        PatchCable::new(6, 6, 4, InPort::In, 2.0),
+    ]);
     let g_stuck = compile_zone_graph(&stuck_zone).unwrap();
     let mut v_stuck = ModularVoice::new_boxed(
         &spec(&stuck_zone, &g_stuck, stuck_sr, 120.0),
         start(60, Some(80)),
     );
-    let norm_8000 = ModuleParam::ResonatorDecay
-        .normalize_with_frames(8_000.0, 0)
-        .unwrap();
-    let norm_7500 = ModuleParam::ResonatorDecay
-        .normalize_with_frames(7_500.0, 0)
-        .unwrap();
-    let max_frames = (stuck_sr * (MAX_RESONATOR_TAIL_SEC + 0.5)) as usize;
-    for i in 0..max_frames {
-        if !v_stuck.is_active() {
-            break;
+    let mut last = [0.0_f32; 2];
+    assert_no_heap_operations(|| {
+        for i in 0..(stuck_sr * 30.0) as usize {
+            last = v_stuck.next_frame(&bank, None);
+            assert!(last[0].is_finite() && last[1].is_finite());
+            assert!(v_stuck.is_active(), "stopped by itself after {i} frames");
         }
-        if i % 256 == 0 {
-            let norm = if (i / 256) % 2 == 0 {
-                norm_8000
-            } else {
-                norm_7500
-            };
-            v_stuck.apply_continuous_module_param(4, ModuleParam::ResonatorDecay, norm);
+        // Ending its sources changes nothing, because they are long over.
+        v_stuck.end_sources();
+        let mut peaks = [0.0_f32; 2];
+        for peak in &mut peaks {
+            for _ in 0..(stuck_sr * 0.5) as usize {
+                let f = v_stuck.next_frame(&bank, None);
+                *peak = peak.max(f[0].abs());
+            }
         }
-        let f = v_stuck.next_frame(&bank, None);
-        assert!(f[0].is_finite() && f[1].is_finite());
-    }
-    assert!(
-        !v_stuck.is_active(),
-        "ungated feedback resonator with continuous decay modulation must terminate by MAX_RESONATOR_TAIL_SEC"
-    );
+        assert!(v_stuck.is_active() && (peaks[1] / peaks[0] - 1.0).abs() < 0.1);
+
+        v_stuck.end_ring();
+        let mut frames = 0;
+        while v_stuck.is_active() && frames < stuck_sr as usize {
+            let f = v_stuck.next_frame(&bank, None);
+            let bound = peaks[1] * 10f32.powf(-3.0 * frames as f32 / (stuck_sr as f32 * 0.3));
+            assert!(f[0].abs() <= bound * 1.05, "{frames}: {f:?} above {bound}");
+            frames += 1;
+        }
+        assert!(!v_stuck.is_active(), "still ringing a second later");
+    });
 }
 
 #[test]
@@ -2607,6 +2546,7 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
                         gain_db,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2670,7 +2610,7 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
         "Out.gain_db=+12 dB must stay linear with zero clipping harmonics: h1={h1}, h3={h3}"
     );
 
-    // Hard-left pan at +12 dB peaks near 3.981 (< VOICE_GUARD_KNEE = 4.0) — still completely linear.
+    // Hard-left pan at +12 dB peaks near 3.981, far above full scale and still exactly linear.
     let (hard_l, hard_r, _, buf_hard) = run_case(12.0, -1.0);
     assert!(
         (hard_l - expected_gain).abs() < 0.02 && hard_r < 1e-6,
@@ -2685,7 +2625,15 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
 }
 
 #[test]
-fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
+fn a_runaway_feedback_loop_settles_and_out_passes_whatever_level_it_reaches() {
+    // The cable returns at most the ceiling. The patch then doubles it twice and adds its sine,
+    // and Out applies its own gain and pan. Nothing after the cable holds the level back.
+    let loudest = |gain_db: f64, pan: f64| {
+        ((1.0 + 2.0 * FEEDBACK_GUARD_CEILING)
+            * 2.0
+            * db_to_lin_f64(gain_db)
+            * pan_mono_equal_power_f64(pan)[0]) as f32
+    };
     let bank: SampleBank = Vec::new();
     let make_runaway_zone = |out_gain_db: f32, out_pan: f32| {
         build_zone(
@@ -2716,6 +2664,7 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
                         gain_db: out_gain_db,
                         pan: out_pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2731,10 +2680,9 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
         velocity: 1.0,
         ..start(60, None)
     };
-    let knee_f32 = VOICE_GUARD_KNEE as f32;
-    let ceiling_f32 = VOICE_GUARD_CEILING as f32;
+    let limit = loudest(0.0, 0.0);
 
-    // 1. Runaway 4x self-feedback into unity centered Out hits soft knee (> 4.0) and stays strictly inside (-8.0, 8.0).
+    // 1. Four times more gain than loss, through a centered Out at unity.
     let zone = make_runaway_zone(0.0, 0.0);
     let graph = compile_zone_graph(&zone).unwrap();
     assert!(graph.has_feedback());
@@ -2747,16 +2695,16 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
                 assert!(
                     f[0].is_finite()
                         && f[1].is_finite()
-                        && f[0].abs() < ceiling_f32
-                        && f[1].abs() < ceiling_f32,
-                    "sr={sr}: runaway feedback exceeded strict (-{ceiling_f32}, {ceiling_f32}) bound: {f:?}"
+                        && f[0].abs() < limit
+                        && f[1].abs() < limit,
+                    "sr={sr}: runaway feedback exceeded {limit}: {f:?}"
                 );
                 peak = peak.max(f[0].abs()).max(f[1].abs());
             }
         });
         assert!(
-            peak > knee_f32,
-            "sr={sr}: expected runaway patch to engage voice_guard_f64 above knee {knee_f32}, got peak={peak}"
+            peak > limit * 0.8,
+            "sr={sr}: the loop should reach its limit {limit}, got {peak}"
         );
         voice.force_release();
         for _ in 0..(sr * 2.1) as usize {
@@ -2772,7 +2720,8 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
         );
     }
 
-    // 2. Extreme +12 dB hard-panned runaway feedback still stays strictly finite and <= VOICE_GUARD_CEILING.
+    // 2. At +12 dB, hard left.
+    let limit = loudest(12.0, -1.0);
     let extreme_zone = make_runaway_zone(12.0, -1.0);
     let extreme_graph = compile_zone_graph(&extreme_zone).unwrap();
     let mut extreme_voice = ModularVoice::new_boxed(
@@ -2783,15 +2732,86 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
     for _ in 0..4_096 {
         let f = extreme_voice.next_frame(&bank, None);
         assert!(
-            f[0].is_finite()
-                && f[1].is_finite()
-                && f[0].abs() <= ceiling_f32
-                && f[1].abs() <= ceiling_f32,
-            "extreme runaway exceeded ceiling {ceiling_f32}: {f:?}"
+            f[0].is_finite() && f[1].is_finite() && f[0].abs() < limit && f[1].abs() < limit,
+            "extreme runaway exceeded {limit}: {f:?}"
         );
         extreme_peak = extreme_peak.max(f[0].abs());
     }
-    assert!(extreme_peak > knee_f32);
+    assert!(extreme_peak > limit * 0.8);
+}
+
+#[test]
+fn out_passes_an_offset_and_any_level_until_a_setting_says_otherwise() {
+    // An asymmetric fold leans to one side. Boosted ten times past full scale, it still arrives
+    // as it was.
+    let sr = 48_000.0;
+    let level = |gain_db: f32, dc_block: bool| {
+        let zone = build_zone(
+            vec![
+                RackModule::new(
+                    1,
+                    "Sine",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 1_000.0,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    4,
+                    "Lean",
+                    ModuleKind::Drive(DriveModule {
+                        mode: DriveMode::Fold,
+                        drive: 0.8,
+                        asymmetry: 1.0,
+                        ..DriveModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Boost",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 2.0,
+                        bias: 0.0,
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Out",
+                    ModuleKind::Out(OutModule {
+                        gain_db,
+                        dc_block,
+                        ..OutModule::default()
+                    }),
+                ),
+            ],
+            vec![
+                PatchCable::new(1, 1, 4, InPort::In, 1.0),
+                PatchCable::new(2, 4, 2, InPort::In, 2.0),
+                PatchCable::new(3, 2, 3, InPort::In, 2.0),
+            ],
+        );
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+        let (mut mean, mut peak) = (0.0_f64, 0.0_f64);
+        for i in 0..14_400 {
+            let x = f64::from(voice.next_frame(&Vec::new(), None)[0]);
+            if i >= 9_600 {
+                mean += x / 4_800.0;
+                peak = peak.max(x.abs());
+            }
+        }
+        (mean, peak)
+    };
+    let (mean, peak) = level(0.0, false);
+    let (loud_mean, loud_peak) = level(12.0, false);
+    let ratio = db_to_lin_f64(12.0);
+    assert!(mean.abs() > peak * 0.2, "{mean} {peak}");
+    assert!(loud_peak > 10.0, "{loud_peak}");
+    assert!((loud_peak / peak - ratio).abs() < 1e-4 && (loud_mean / mean - ratio).abs() < 1e-4);
+    let (centered, _) = level(12.0, true);
+    assert!(centered.abs() < loud_mean.abs() * 1e-3, "{centered}");
 }
 
 #[test]
@@ -2824,6 +2844,7 @@ fn out_pan_preserves_constant_stereo_power_for_mono_and_stereo_sources() {
                         gain_db: 0.0,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2910,6 +2931,7 @@ fn out_pan_preserves_constant_stereo_power_for_mono_and_stereo_sources() {
                         gain_db: 0.0,
                         pan,
                         spread,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -3234,6 +3256,7 @@ fn synthetic_rack_zone_for_module_kind(tag: ModuleKindTag) -> RackZone {
                         tone_hz: 6_500.0,
                         output_db: -2.0,
                         mix: 0.8,
+                        dc_block: false,
                     }),
                 ),
                 RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
@@ -3320,6 +3343,7 @@ fn synthetic_rack_zone_for_module_kind(tag: ModuleKindTag) -> RackZone {
                         gain_db: 3.0,
                         pan: -0.35,
                         spread: 0.6,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -3490,8 +3514,8 @@ fn all_module_kinds_and_modes_satisfy_render_block_parity_and_zero_alloc() {
                     assert!(
                         b[0].is_finite()
                             && b[1].is_finite()
-                            && b[0].abs() < VOICE_GUARD_CEILING as f32 * 2.0
-                            && b[1].abs() < VOICE_GUARD_CEILING as f32 * 2.0,
+                            && b[0].abs() < FEEDBACK_GUARD_CEILING as f32 * 2.0
+                            && b[1].abs() < FEEDBACK_GUARD_CEILING as f32 * 2.0,
                         "{name} chunk {ci} frame {i}: non-finite or unbounded {b:?}"
                     );
                     assert_eq!(
@@ -3977,37 +4001,38 @@ fn lofi_node_stays_continuous_above_48khz_and_reports_quiet_tail() {
             ],
         )
     };
-    // 1. At 96 kHz, 47_998 Hz and 47_999 Hz must decimate continuously (no sudden bypass cliff
-    //    at LOFI_MAX_RATE_HZ - 1.0), and 48_000 Hz must still genuinely decimate relative to dry.
-    let z_47998 = make_lofi(47_998.0, 1.0);
+    // 1. In a 96 kHz session a 44.1 kHz clock is heard, the top of the clock leaves the sound
+    //    alone, and the last step up to the top is no jump.
+    let z_44100 = make_lofi(44_100.0, 1.0);
     let z_47999 = make_lofi(47_999.0, 1.0);
     let z_48000 = make_lofi(48_000.0, 1.0);
     let z_dry = make_lofi(48_000.0, 0.0);
-    let g_98 = compile_zone_graph(&z_47998).unwrap();
+    let g_44 = compile_zone_graph(&z_44100).unwrap();
     let g_99 = compile_zone_graph(&z_47999).unwrap();
     let g_48 = compile_zone_graph(&z_48000).unwrap();
     let g_dry = compile_zone_graph(&z_dry).unwrap();
-    let mut v_98 = ModularVoice::new_boxed(&spec(&z_47998, &g_98, sr, 120.0), start(60, None));
+    let mut v_44 = ModularVoice::new_boxed(&spec(&z_44100, &g_44, sr, 120.0), start(60, None));
     let mut v_99 = ModularVoice::new_boxed(&spec(&z_47999, &g_99, sr, 120.0), start(60, None));
     let mut v_48 = ModularVoice::new_boxed(&spec(&z_48000, &g_48, sr, 120.0), start(60, None));
     let mut v_dry = ModularVoice::new_boxed(&spec(&z_dry, &g_dry, sr, 120.0), start(60, None));
     let mut edge_diff = 0.0_f64;
     let mut decimation_diff = 0.0_f64;
     for _ in 0..64 {
-        let a = f64::from(v_98.next_frame(&bank, None)[0]);
+        let a = f64::from(v_44.next_frame(&bank, None)[0]);
         let b = f64::from(v_99.next_frame(&bank, None)[0]);
         let c = f64::from(v_48.next_frame(&bank, None)[0]);
         let d = f64::from(v_dry.next_frame(&bank, None)[0]);
-        edge_diff += (a - b).abs();
-        decimation_diff += (c - d).abs();
+        edge_diff += (b - c).abs();
+        decimation_diff += (a - d).abs();
+        assert_eq!(c, d);
     }
     assert!(
         edge_diff < 1e-5,
-        "LoFiNode at 96 kHz must stay continuous across 47_999 Hz (edge_diff={edge_diff:.6})"
+        "LoFiNode at 96 kHz must reach its open top without a jump (edge_diff={edge_diff:.6})"
     );
     assert!(
         decimation_diff > 0.1,
-        "LoFiNode at 96 kHz / 48_000 Hz must still decimate rather than bypass (decimation_diff={decimation_diff:.6})"
+        "LoFiNode at 96 kHz must decimate at 44.1 kHz (decimation_diff={decimation_diff:.6})"
     );
 
     // 2. Post-VCA LoFiNode with a slow 500 Hz clock holds its ZOH register past voice gate-off
@@ -4276,5 +4301,352 @@ fn a_voice_that_retriggers_itself_finishes_once_its_sources_end() {
             voice.next_frame(&bank, None);
         }
         assert!(!voice.is_active());
+    }
+}
+
+/// The seconds `voice` keeps sounding, up to `limit`.
+fn seconds_active(voice: &mut ModularVoice, bank: &SampleBank, limit: f64) -> f64 {
+    let sr = 48_000.0;
+    let mut frames = 0.0;
+    while voice.is_active() && frames < sr * limit {
+        voice.next_frame(bank, None);
+        frames += 1.0;
+    }
+    frames / sr
+}
+
+/// The peak of the next `ms` milliseconds.
+fn peak_over(voice: &mut ModularVoice, bank: &SampleBank, ms: usize) -> f32 {
+    (0..48 * ms).fold(0.0, |peak, _| {
+        voice.next_frame(bank, None)[0].abs().max(peak)
+    })
+}
+
+fn module(id: u16, kind: ModuleKind) -> RackModule {
+    RackModule::new(id, kind.tag().label(), kind)
+}
+
+#[test]
+fn modulation_that_keeps_moving_never_holds_a_silent_voice() {
+    let click = SamplerModule {
+        one_shot: true,
+        ..SamplerModule::default()
+    };
+    let hit = build_zone(
+        vec![
+            module(1, ModuleKind::Sampler(click)),
+            module(2, ModuleKind::Filter(FilterModule::default())),
+            module(3, ModuleKind::Lfo(LfoModule::default())),
+            module(4, ModuleKind::Drive(DriveModule::default())),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 3, 4, InPort::In, 1.0),
+            PatchCable::new(3, 4, 2, InPort::Cv, 0.5),
+            PatchCable::new(4, 2, 5, InPort::In, 1.0),
+        ],
+    );
+    let wandering = build_zone(
+        vec![
+            module(1, ModuleKind::Vco(VcoModule::default())),
+            module(2, ModuleKind::Noise(NoiseModule::default())),
+            module(3, ModuleKind::Filter(FilterModule::default())),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 2, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 1, InPort::PitchCv, 2.0),
+            PatchCable::new(3, 1, 5, InPort::In, 1.0),
+        ],
+    );
+    let bank: SampleBank = vec![(
+        module_sample_key(1, 1, 1),
+        synthetic_sample(480, 48_000, 440.0),
+    )];
+    for (zone, paused) in [(hit, false), (wandering, true)] {
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice =
+            ModularVoice::new_boxed(&spec(&zone, &graph, 48_000.0, 120.0), start(60, None));
+        if paused {
+            peak_over(&mut voice, &bank, 100);
+            voice.end_sources();
+        }
+        let lasted = seconds_active(&mut voice, &bank, 4.0);
+        assert!(lasted < 1.0, "still active after {lasted} s");
+    }
+}
+
+/// A click that sets a string ringing, shaped by an envelope the key holds open.
+fn plucked_string() -> (RackZone, SampleBank) {
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                ModuleKind::Sampler(SamplerModule {
+                    one_shot: false,
+                    ..SamplerModule::default()
+                }),
+            ),
+            module(
+                2,
+                ModuleKind::Resonator(ResonatorModule {
+                    mode: ResonatorMode::String,
+                    decay_ms: 6_000.0,
+                    mix: 1.0,
+                    ..ResonatorModule::default()
+                }),
+            ),
+            module(3, ModuleKind::Vca(VcaModule::default())),
+            module(
+                4,
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::Adsr,
+                    attack_ms: 1.0,
+                    decay_ms: 10.0,
+                    sustain: 1.0,
+                    release_ms: 50.0,
+                    trigger_mode: TriggerMode::Gate,
+                    ..EnvModule::default()
+                }),
+            ),
+            module(5, ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
+            PatchCable::new(4, 3, 5, InPort::In, 1.0),
+        ],
+    );
+    let click = synthetic_sample(480, 48_000, 261.6);
+    (zone, vec![(module_sample_key(1, 1, 1), click)])
+}
+
+#[test]
+fn letting_go_closes_the_envelope_after_a_short_sample_has_run_out() {
+    let (zone, bank) = plucked_string();
+    let graph = compile_zone_graph(&zone).unwrap();
+    for gate in [Some(24_000), None] {
+        let mut voice =
+            ModularVoice::new_boxed(&spec(&zone, &graph, 48_000.0, 120.0), start(60, gate));
+        peak_over(&mut voice, &bank, 400);
+        let held = peak_over(&mut voice, &bank, 100);
+        if gate.is_none() {
+            voice.note_off();
+        }
+        peak_over(&mut voice, &bank, 150);
+        let let_go = peak_over(&mut voice, &bank, 50);
+        assert!(held > 1e-3, "the string rings while the key is down");
+        assert!(let_go < held * 1e-3, "{gate:?}: {held} then {let_go}");
+        assert!(seconds_active(&mut voice, &bank, 1.0) < 0.5);
+    }
+}
+
+#[test]
+fn a_choke_or_a_forced_release_stops_what_a_note_left_ringing() {
+    let strike = |tail: Vec<RackModule>, cables: Vec<PatchCable>| {
+        let mut modules = vec![
+            module(1, ModuleKind::Noise(NoiseModule::default())),
+            module(2, ModuleKind::Vca(VcaModule::default())),
+            module(
+                3,
+                ModuleKind::Env(EnvModule {
+                    mode: EnvMode::HoldDecay,
+                    attack_ms: 0.5,
+                    hold_ms: 0.0,
+                    decay_ms: 10.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    ..EnvModule::default()
+                }),
+            ),
+            module(9, ModuleKind::Out(OutModule::default())),
+        ];
+        modules.extend(tail);
+        let mut all = vec![
+            PatchCable::new(101, 1, 2, InPort::In, 1.0),
+            PatchCable::new(102, 3, 2, InPort::Cv, 1.0),
+        ];
+        all.extend(cables);
+        build_zone(modules, all)
+    };
+    let plate = strike(
+        vec![module(
+            4,
+            ModuleKind::Resonator(ResonatorModule {
+                mode: ResonatorMode::Plate,
+                decay_ms: 4_000.0,
+                mix: 1.0,
+                ..ResonatorModule::default()
+            }),
+        )],
+        vec![
+            PatchCable::new(1, 2, 4, InPort::In, 1.0),
+            PatchCable::new(2, 4, 9, InPort::In, 1.0),
+        ],
+    );
+    let feeds_itself = strike(
+        vec![
+            module(
+                4,
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::LowPass,
+                    cutoff_hz: 900.0,
+                    resonance: 0.6,
+                    ..FilterModule::default()
+                }),
+            ),
+            module(
+                5,
+                ModuleKind::Drive(DriveModule {
+                    drive: 0.4,
+                    ..DriveModule::default()
+                }),
+            ),
+        ],
+        vec![
+            PatchCable::new(1, 2, 4, InPort::In, 1.0),
+            PatchCable::new(2, 4, 5, InPort::In, 1.0),
+            PatchCable::new(3, 5, 4, InPort::In, 2.0),
+            PatchCable::new(4, 5, 9, InPort::In, 1.0),
+        ],
+    );
+    let bank: SampleBank = Vec::new();
+    for (name, zone) in [("plate", plate), ("feeds itself", feeds_itself)] {
+        let graph = compile_zone_graph(&zone).unwrap();
+        for choke in [true, false] {
+            // While the strike still sounds, and long after its envelope has closed.
+            for wait_ms in [3, 200] {
+                let mut voice = ModularVoice::new_boxed(
+                    &spec(&zone, &graph, 48_000.0, 120.0),
+                    start(60, Some(4_800)),
+                );
+                assert!(peak_over(&mut voice, &bank, wait_ms) > 1e-3);
+                if choke {
+                    voice.choke(48_000.0);
+                } else {
+                    voice.force_release();
+                }
+                let lasted = seconds_active(&mut voice, &bank, 1.0);
+                assert!(
+                    lasted < 0.1,
+                    "{name} choke={choke} {wait_ms} ms: {lasted} s"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn letting_go_of_a_centered_note_leaves_no_offset_behind() {
+    let sr = 48_000.0;
+    let zone = build_zone(
+        vec![
+            module(
+                1,
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Sine,
+                    ..VcoModule::default()
+                }),
+            ),
+            module(
+                2,
+                ModuleKind::Drive(DriveModule {
+                    mode: DriveMode::Fold,
+                    drive: 0.8,
+                    asymmetry: 1.0,
+                    ..DriveModule::default()
+                }),
+            ),
+            module(
+                3,
+                ModuleKind::Out(OutModule {
+                    dc_block: true,
+                    ..OutModule::default()
+                }),
+            ),
+        ],
+        vec![
+            PatchCable::new(1, 1, 2, InPort::In, 1.0),
+            PatchCable::new(2, 2, 3, InPort::In, 1.0),
+        ],
+    );
+    let graph = compile_zone_graph(&zone).unwrap();
+    let bank = SampleBank::new();
+    let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+    let held = peak_over(&mut voice, &bank, 500);
+    voice.note_off();
+    peak_over(&mut voice, &bank, 30);
+    let left = peak_over(&mut voice, &bank, 100);
+    assert!(left < held * 1e-4, "{held} then {left}");
+    assert!(!voice.active);
+}
+
+#[test]
+fn a_voice_plays_the_low_pass_its_knob_draws_up_to_the_open_top() {
+    const NOTE_HZ: f64 = 12_000.0;
+    let top = LowPassTop::Rack;
+    let level = |sr: f64, source: ModuleKind, filter: Option<ModuleKind>| {
+        let mut modules = vec![
+            module(1, source),
+            module(3, ModuleKind::Out(OutModule::default())),
+        ];
+        let mut cables = vec![PatchCable::new(1, 1, 3, InPort::In, 1.0)];
+        if let Some(filter) = filter {
+            modules.push(module(2, filter));
+            cables = vec![
+                PatchCable::new(1, 1, 2, InPort::In, 1.0),
+                PatchCable::new(2, 2, 3, InPort::In, 1.0),
+            ];
+        }
+        let zone = build_zone(modules, cables);
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+        let heard: Vec<f64> = (0..(sr * 0.5) as usize)
+            .map(|_| f64::from(voice.next_frame(&SampleBank::new(), None)[0]))
+            .collect();
+        dft_power(&heard[heard.len() / 5..], NOTE_HZ, sr)
+    };
+    let sine = ModuleKind::Vco(VcoModule {
+        waveform: Waveform::Sine,
+        pitch_tracking: PitchTracking::Fixed,
+        fixed_hz: NOTE_HZ as f32,
+        ..VcoModule::default()
+    });
+    let noise = |lowpass_hz| {
+        ModuleKind::Noise(NoiseModule {
+            color: NoiseColor::White,
+            lowpass_hz,
+            ..NoiseModule::default()
+        })
+    };
+    for sr in [44_100.0, 48_000.0, 96_000.0] {
+        for cutoff_hz in [6_000.0, 17_000.0, 18_500.0, 19_200.0, top.hz()] {
+            for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
+                let filter = ModuleKind::Filter(FilterModule {
+                    mode,
+                    cutoff_hz,
+                    resonance: 0.0,
+                    drive: 0.0,
+                    key_tracking: 0.0,
+                    vel_amount: 0.0,
+                    mix: 1.0,
+                });
+                let heard = level(sr, sine.clone(), Some(filter)) / level(sr, sine.clone(), None);
+                let drawn = filter_magnitude_db(mode, cutoff_hz, 0.0, top, NOTE_HZ, sr);
+                assert!(
+                    (10.0 * heard.log10() - drawn).abs() < 0.02,
+                    "{mode:?} {sr} {cutoff_hz}: {} heard, {drawn} drawn",
+                    10.0 * heard.log10()
+                );
+            }
+            let heard = level(sr, noise(cutoff_hz), None) / level(sr, noise(top.hz()), None);
+            let drawn = OnePoleLowPass::magnitude_db(cutoff_hz, top, NOTE_HZ, sr);
+            assert!(
+                (10.0 * heard.log10() - drawn).abs() < 0.1,
+                "Noise {sr} {cutoff_hz}: {} heard, {drawn} drawn",
+                10.0 * heard.log10()
+            );
+        }
     }
 }

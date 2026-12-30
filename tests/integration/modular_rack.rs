@@ -261,6 +261,7 @@ fn build_tr909_low_tom_rack(noise_level: f32) -> RackPatch {
                     tone_hz: 16_000.0,
                     output_db: -3.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             ),
             RackModule::new(12, "Out", ModuleKind::Out(OutModule::default())),
@@ -774,6 +775,7 @@ fn lofi_ring_mod_z1_feedback_and_env_pitched_sampler_work_end_to_end() {
                             tone_hz: 10_000.0,
                             output_db: -3.0,
                             mix: 1.0,
+                            dc_block: false,
                         }),
                     ),
                     RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
@@ -1526,6 +1528,7 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
                         tone_hz: 14_000.0,
                         output_db: 0.0,
                         mix: 1.0,
+                        dc_block: false,
                     }),
                 ),
                 RackModule::new(

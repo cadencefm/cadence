@@ -33,7 +33,7 @@ Start with `T` → `R` → `E` for **Record Dialog…** or search for **Record A
 
 Choose **Record now**. The shortcut `T` → `R` → `R` toggles **Record Audio**. From idle it uses the current target and quantized defaults. While waiting for the punch it cancels the arm. During recording it stops and finalizes the WAV.
 
-Wait for the 24-bit WAV to finish writing. Transport recording compensates for estimated round-trip latency. Free recording leaves the start untrimmed. Inspect the attack against the beat in **Sample**. Use **Latency Trim** to correct a consistent offset on subsequent transport recordings. Keep the audio with the project using **File Hub → Save & Bundle**.
+Wait for the 24-bit WAV to finish writing. Transport recording compensates for estimated round-trip latency, including effects that delay the mix. A recording of a loop or a set number of bars lasts exactly that long, so it repeats in time. Free recording leaves the start untrimmed. Inspect the attack against the beat in **Sample**. Use **Latency Trim** to correct a consistent offset on subsequent transport recordings. Keep the audio with the project using **File Hub → Save & Bundle**.
 
 ## Connect a MIDI controller
 

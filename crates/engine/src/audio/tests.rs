@@ -1018,8 +1018,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     }
     {
         let env = amp_env_mut(&mut rack);
-        // Smooth 20 ms onset (4 full cycles of 200 Hz sine) avoids causal step overshoot
-        // through Out's 12 Hz DcBlocker while hitting exact 1.0 steady-state sustain.
+        // A 20 ms onset spans four cycles of the sine, then holds at exactly 1.0.
         env.attack_ms = 20.0;
         env.decay_ms = 1.0;
         env.sustain = 1.0;
@@ -2010,7 +2009,7 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
             }
             assert!(stage.heard_within(300), "{name} never sounded");
             let step = stage.next_step();
-            stage.send(TransportIntent::FadeSources);
+            stage.send(TransportIntent::FadeSources { or_rings: false });
             // Letting go of the key afterwards must not cut the tail it left.
             stage.key(KeyAction::Release, 60);
             assert_eq!(stage.next_step(), step, "{name} moved the playhead");
@@ -2028,6 +2027,64 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
 }
 
 #[test]
+fn a_rack_that_feeds_itself_rings_until_a_second_fade() {
+    use cadence_core::rack::{DriveModule, FilterModule, InPort, PatchCable, RackModule};
+    // After the amplifier, a filter and a drive feed each other.
+    let mut rack = RackPatch::default_synth();
+    let zone = &mut rack.zones[0];
+    let out = zone.out_module().unwrap().id;
+    let (filter, drive) = (40, 41);
+    for cable in &mut zone.cables {
+        if cable.to_module == out && cable.to_port == InPort::In {
+            cable.to_module = filter;
+        }
+    }
+    zone.modules.push(RackModule::new(
+        filter,
+        "Ring",
+        ModuleKind::Filter(FilterModule {
+            mode: FilterMode::LowPass,
+            cutoff_hz: 900.0,
+            resonance: 0.6,
+            ..FilterModule::default()
+        }),
+    ));
+    zone.modules.push(RackModule::new(
+        drive,
+        "Feed",
+        ModuleKind::Drive(DriveModule {
+            drive: 0.4,
+            ..DriveModule::default()
+        }),
+    ));
+    zone.cables.extend([
+        PatchCable::new(40, filter, drive, InPort::In, 1.0),
+        PatchCable::new(41, drive, filter, InPort::In, 2.0),
+        PatchCable::new(42, drive, out, InPort::In, 1.0),
+    ]);
+
+    let mut stage = SourceStage::new("filter and drive", rack);
+    stage.key(KeyAction::Press, 60);
+    assert!(stage.heard_within(300));
+    // Pausing the song ends the note and leaves the loop alone, however often it is sent.
+    for _ in 0..2 {
+        stage.send(TransportIntent::FadeSources { or_rings: false });
+        stage.heard_within(5_000);
+        assert!(stage.heard_within(100), "the loop stopped by itself");
+    }
+    stage.send(TransportIntent::FadeSources { or_rings: true });
+    stage.heard_within(1_000);
+    assert!(!stage.heard_within(100), "the loop rings on");
+
+    // With a note held as well, the first fade is for the note.
+    stage.key(KeyAction::Press, 62);
+    stage.heard_within(300);
+    stage.send(TransportIntent::FadeSources { or_rings: true });
+    stage.heard_within(1_000);
+    assert!(stage.heard_within(100), "the tail was cut with the note");
+}
+
+#[test]
 fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
     for (name, rack, rings, _) in racks_with_every_kind_of_source() {
         let mut stage = SourceStage::new(name, rack);
@@ -2037,7 +2094,7 @@ fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
             "{name} never sounded"
         );
         assert!(stage.shared.audition_active(), "{name}");
-        stage.send(TransportIntent::FadeSources);
+        stage.send(TransportIntent::FadeSources { or_rings: false });
         assert!(!stage.shared.audition_active(), "{name}");
         stage.heard_within(SETTLE_MS);
         assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
@@ -2056,7 +2113,7 @@ fn fading_sources_never_brings_back_a_note_that_is_ending() {
             stage.key(KeyAction::Release, 60);
             stage.heard_within(5);
             if fade {
-                stage.send(TransportIntent::FadeSources);
+                stage.send(TransportIntent::FadeSources { or_rings: false });
             }
             stage.peak_within(20)
         };
@@ -2076,7 +2133,7 @@ fn fading_sources_forgets_held_keys() {
     stage.key(KeyAction::Press, 60);
     stage.key(KeyAction::Press, 64);
     assert!(stage.heard_within(200));
-    stage.send(TransportIntent::FadeSources);
+    stage.send(TransportIntent::FadeSources { or_rings: false });
     stage.heard_within(2_500);
     // Letting go of the next key would otherwise return to one that was held before the fade.
     stage.key(KeyAction::Press, 67);
@@ -4075,7 +4132,7 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
 #[test]
 fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     use crate::audio::input::{process_input_slice, InputMeterState};
-    use cadence_core::runtime::{AudioInputStatus, CaptureArmSpec, CapturePhase};
+    use cadence_core::runtime::{AudioInputStatus, CaptureArmSpec, CapturePhase, CaptureSpan};
 
     // 120 BPM @ 16 kHz -> 16th step = 2000 frames exact.
     let sr = 16_000_u32;
@@ -4088,31 +4145,13 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut in_state = InputMeterState::new(sr);
 
-    // Configure quantized punch-in at step 4, punch-out at step 8, 64 tail frames.
-    let spec = CaptureArmSpec {
+    // Configure quantized punch-in at step 4, punch-out at step 8, 4 ms late.
+    shared.arm_capture(CaptureArmSpec {
         quantized: true,
         punch_in_step: 4,
         punch_out_step: Some(8),
-        tail_frames: 64,
-    };
-    shared
-        .capture_quantized
-        .store(spec.quantized, Ordering::Relaxed);
-    shared
-        .capture_punch_in_step
-        .store(spec.punch_in_step, Ordering::Release);
-    shared
-        .capture_has_punch_out
-        .store(spec.punch_out_step.is_some(), Ordering::Release);
-    shared
-        .capture_punch_out_step
-        .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
-    shared
-        .capture_tail_frames
-        .store(spec.tail_frames, Ordering::Release);
-    shared
-        .capture_phase
-        .store(CapturePhase::Armed as u8, Ordering::Release);
+        latency_trim_ms: 4.0,
+    });
 
     // Prime input stream status as Running with pre-punch audio (must NOT be captured).
     let pre_audio = vec![0.9_f32; 256 * 2];
@@ -4162,14 +4201,18 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
         CapturePhase::Finishing
     );
 
-    // Feed 100 more stereo frames: only 64 tail frames are captured, then Finishing -> Idle!
-    let tail_in = vec![0.25_f32; 100 * 2];
+    // The input runs late by its own 256-frame block and the 4 ms, and the 400-frame block it now
+    // arrives in can straddle the end. Nothing past that is kept.
+    let late = 256 + 64;
+    let tail = late + 400;
+    let tail_in = vec![0.25_f32; 1_000 * 2];
     process_input_slice(&mut in_state, &shared, &tail_in, 2, sr);
     let done_tel = shared.read_input_telemetry();
     assert_eq!(done_tel.capture_phase, CapturePhase::Idle);
-    assert_eq!(done_tel.captured_frames, 464);
+    assert_eq!(done_tel.captured_frames, 400 + tail);
+    assert_eq!(done_tel.capture_span.latency, late as i32);
 
-    // Test finalize_recording_wav: positive trim, negative pad, edge ramps, atomic 24-bit WAV + Symphonia decode.
+    // Test finalize_recording_wav: positive trim, negative pad, exact samples, atomic 24-bit WAV + Symphonia decode.
     let dir = tempfile::tempdir().unwrap();
     let raw: Vec<[f32; 2]> = (0..4800)
         .map(|i| {
@@ -4180,7 +4223,16 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
 
     // Positive latency trim (200 frames trimmed from head).
     let trimmed_wav = dir.path().join("take_trimmed.wav");
-    let stats_trim = finalize_recording_wav(&raw, 48_000, 200, &trimmed_wav).unwrap();
+    let stats_trim = finalize_recording_wav(
+        &raw,
+        48_000,
+        CaptureSpan {
+            latency: 200,
+            length: None,
+        },
+        &trimmed_wav,
+    )
+    .unwrap();
     assert_eq!(stats_trim.frames, 4600);
     assert_eq!(stats_trim.sample_rate, 48_000);
     assert!(
@@ -4196,33 +4248,36 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     assert_eq!(reader.spec().bits_per_sample, 24);
     assert_eq!(reader.spec().sample_format, hound::SampleFormat::Int);
 
-    // Verify cadence-core's Symphonia loader decodes the 24-bit WAV cleanly with fade-in/out edge ramps!
+    // Verify cadence-core's Symphonia loader decodes the 24-bit WAV cleanly, with every sample as it was captured.
     let loaded =
         cadence_core::sampler::load_sample_file(&trimmed_wav, Some("./take_trimmed.wav".into()))
             .unwrap();
     assert_eq!(loaded.frames, 4600);
     assert_eq!(loaded.channels, 2);
     assert_eq!(loaded.sample_rate, 48_000);
-    assert!(
-        loaded.left[0].abs() < 1e-4,
-        "first frame must be ramped from 0 to avoid clicks: {}",
-        loaded.left[0]
-    );
-    assert!(
-        loaded.left[loaded.frames - 1].abs() < 1e-4,
-        "final frame must be ramped to 0 to avoid clicks: {}",
-        loaded.left[loaded.frames - 1]
-    );
+    for (stored, captured) in loaded.left.iter().zip(&raw[200..]) {
+        assert!((stored - captured[0]).abs() < 1e-6, "{stored} {captured:?}");
+    }
 
     // Negative latency trim (-128 frames prepends 128 silent frames).
     let padded_wav = dir.path().join("take_padded.wav");
-    let stats_pad = finalize_recording_wav(&raw, 48_000, -128, &padded_wav).unwrap();
+    let stats_pad = finalize_recording_wav(
+        &raw,
+        48_000,
+        CaptureSpan {
+            latency: -128,
+            length: None,
+        },
+        &padded_wav,
+    )
+    .unwrap();
     assert_eq!(stats_pad.frames, 4928);
     let loaded_pad =
         cadence_core::sampler::load_sample_file(&padded_wav, Some("./take_padded.wav".into()))
             .unwrap();
     assert_eq!(loaded_pad.frames, 4928);
-    assert!(loaded_pad.left[..128].iter().all(|&s| s.abs() < 1e-5));
+    assert!(loaded_pad.left[..128].iter().all(|&s| s == 0.0));
+    assert!((loaded_pad.left[128 + 27] - raw[27][0]).abs() < 1e-6);
 }
 
 #[test]
@@ -5788,6 +5843,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             steps: 2.0,
             feedback: 0.0,
             mix: 1.0,
+            tone_hz: 18_000.0,
         }),
     });
     delay_proj.sections.push(fast_section.clone());
@@ -7244,4 +7300,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
 mod automation;
 mod layers;
 mod rack_filter;
+mod recording;
 mod render_latency;

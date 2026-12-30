@@ -1,15 +1,13 @@
 //! Low-pass at Voice Rack output. The same response drives sound and the rack plot.
-use super::filter::{svf_damping, svf_transfer, Svf, SvfCoeffs};
+use super::filter::{svf_transfer, LowPassTop, Opening, Svf, SvfCoeffs};
 use super::math::{
     control_stride_mask, lin_to_db_f64, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
-    sanitize_sample_rate, smoothstep_f32, LogSmoother, Smoother, BYPASS_FADE_MS,
+    sanitize_sample_rate, LogSmoother, Smoother,
 };
 use crate::rack::{FilterMode, RackParam};
 
 const CONTROL_HZ: f64 = 6000.0;
 const SLEW_MS: f32 = 4.0;
-const OPEN_BAND_HZ: f32 = 2000.0;
-const FULL_RESONANCE: f32 = 0.16;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Setting {
@@ -26,22 +24,6 @@ impl Setting {
             resonance: sanitize_clamp_f32(resonance, min, max, min),
         }
     }
-
-    fn opening(self) -> f64 {
-        let distance = RackParam::Cutoff.range().1 - self.cutoff;
-        let high = 1.0 - smoothstep_f32(distance / OPEN_BAND_HZ);
-        let flat = 1.0 - smoothstep_f32(self.resonance / FULL_RESONANCE);
-        f64::from(high) * f64::from(flat)
-    }
-}
-
-/// With opening h, the normalized analog numerator is 1 + k h s + h² s².
-/// At zero resonance the response is ((1 + h s) / (1 + s))². Moving
-/// both zeros toward the poles avoids a cancellation notch near Nyquist.
-#[inline]
-fn combine(input: f64, low: f64, band: f64, k: f64, h: f64) -> f64 {
-    let dry = h * h;
-    dry * input + (1.0 - dry) * low + k * h * (1.0 - h) * band
 }
 
 /// Stereo rack filter with one sample clock for settled and moving controls.
@@ -51,8 +33,7 @@ pub struct RackLowPass {
     cutoff: LogSmoother,
     coeff: f64,
     resonance: Smoother,
-    opening: f64,
-    max_delta: f64,
+    opening: Opening,
     svf: Svf,
     coeffs: SvfCoeffs,
     tick: u32,
@@ -66,16 +47,19 @@ impl RackLowPass {
         let target = Setting::new(cutoff, resonance);
         let (lo, hi) = RackParam::Cutoff.range();
         let hz = f64::from(target.cutoff);
+        let opening = Opening::new(rate, hz, target.resonance, LowPassTop::Rack);
         Self {
             rate,
             target,
             cutoff: LogSmoother::new_clamped(hz, f64::from(lo), f64::from(hi)),
             coeff: one_pole_coeff_ms(SLEW_MS, rate),
             resonance: Smoother::new(f64::from(target.resonance), SLEW_MS, rate),
-            opening: target.opening(),
-            max_delta: 1000.0 / (rate * f64::from(BYPASS_FADE_MS)),
+            opening,
             svf: Svf::default(),
-            coeffs: SvfCoeffs::new(rate, hz, target.resonance),
+            coeffs: SvfCoeffs {
+                opening: opening.current(),
+                ..SvfCoeffs::new(rate, hz, target.resonance)
+            },
             tick: 0,
             mask: control_stride_mask(rate, CONTROL_HZ),
             moving: false,
@@ -84,27 +68,16 @@ impl RackLowPass {
 
     /// Magnitude of the settled response, including the high-frequency transition.
     pub fn magnitude_db(cutoff: f32, resonance: f32, freq_hz: f64, sample_rate: f64) -> f64 {
-        let setting = Setting::new(cutoff, resonance);
-        let h = setting.opening();
-        if h == 1.0 {
-            return 0.0;
-        }
-        let response = |mode| {
-            svf_transfer(
-                mode,
-                setting.cutoff,
-                setting.resonance,
-                freq_hz,
-                sample_rate,
-            )
-        };
-        let (lr, li) = response(FilterMode::LowPass);
-        if h == 0.0 {
-            return lin_to_db_f64(lr.hypot(li));
-        }
-        let (br, bi) = response(FilterMode::BandPass);
-        let k = svf_damping(setting.resonance);
-        lin_to_db_f64(combine(1.0, lr, br, k, h).hypot(combine(0.0, li, bi, k, h)))
+        let Setting { cutoff, resonance } = Setting::new(cutoff, resonance);
+        let (re, im) = svf_transfer(
+            FilterMode::LowPass,
+            cutoff,
+            resonance,
+            LowPassTop::Rack,
+            freq_hz,
+            sample_rate,
+        );
+        lin_to_db_f64(re.hypot(im))
     }
 
     pub fn set_target(&mut self, cutoff: f32, resonance: f32) {
@@ -121,7 +94,7 @@ impl RackLowPass {
     }
 
     pub fn is_open(&self) -> bool {
-        !self.moving && self.opening == 1.0
+        !self.moving && self.opening.is_open()
     }
 
     pub fn quiet(&self) -> bool {
@@ -132,18 +105,12 @@ impl RackLowPass {
     fn advance(&mut self) {
         let hz = self.cutoff.step(self.coeff);
         let resonance = self.resonance.next() as f32;
-        let desired = Setting {
-            cutoff: hz as f32,
-            resonance,
-        }
-        .opening();
-        let was_open = self.opening == 1.0;
-        // A large cutoff jump can traverse the entire band in a few
-        // samples even with a smoothed logarithmic frequency.
-        self.opening = desired.clamp(self.opening - self.max_delta, self.opening + self.max_delta);
+        let was_open = self.opening.is_open();
+        self.opening.aim(self.rate, hz, resonance);
+        let opening = self.opening.next();
         self.moving =
-            !(self.cutoff.is_settled() && self.resonance.is_settled() && self.opening == desired);
-        if self.opening == 1.0 {
+            !(self.cutoff.is_settled() && self.resonance.is_settled() && self.opening.is_settled());
+        if self.opening.is_open() {
             if !was_open {
                 self.svf.reset();
             }
@@ -151,6 +118,7 @@ impl RackLowPass {
         } else if was_open || self.tick == 0 || !self.moving {
             self.coeffs = SvfCoeffs::new(self.rate, hz, resonance);
         }
+        self.coeffs.opening = opening;
     }
 
     #[inline]
@@ -159,17 +127,12 @@ impl RackLowPass {
         if self.moving {
             self.advance();
         }
-        if self.opening == 1.0 {
+        if self.opening.is_open() {
             return input;
         }
         self.tick = self.tick.wrapping_add(1) & self.mask;
-        if self.opening == 0.0 {
-            return self
-                .svf
-                .process_stereo(input, self.coeffs, FilterMode::LowPass);
-        }
-        let (low, band, _) = self.svf.process_stereo_all(input, self.coeffs);
-        std::array::from_fn(|ch| combine(input[ch], low[ch], band[ch], self.coeffs.k, self.opening))
+        self.svf
+            .process_stereo(input, self.coeffs, FilterMode::LowPass)
     }
 }
 

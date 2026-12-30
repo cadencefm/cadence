@@ -211,6 +211,7 @@ impl ModuleKindTag {
                 ModuleParam::DriveMode,
                 ModuleParam::Drive,
                 ModuleParam::Asymmetry,
+                ModuleParam::DcBlock,
                 ModuleParam::ToneHz,
                 ModuleParam::OutputDb,
                 ModuleParam::Mix,
@@ -232,7 +233,12 @@ impl ModuleKindTag {
                 ModuleParam::Position,
                 ModuleParam::Mix,
             ],
-            Self::Out => &[ModuleParam::GainDb, ModuleParam::Pan, ModuleParam::Spread],
+            Self::Out => &[
+                ModuleParam::GainDb,
+                ModuleParam::Pan,
+                ModuleParam::Spread,
+                ModuleParam::DcBlock,
+            ],
         }
     }
 
@@ -1092,6 +1098,8 @@ pub struct DriveModule {
     pub tone_hz: f32,
     pub output_db: f32,
     pub mix: f32,
+    /// Center the output, removing any offset the shape or the input carries.
+    pub dc_block: bool,
 }
 
 impl Default for DriveModule {
@@ -1103,6 +1111,7 @@ impl Default for DriveModule {
             tone_hz,
             output_db,
             mix,
+            dc_block,
         } = DrivePatch::default();
         Self {
             mode,
@@ -1111,6 +1120,7 @@ impl Default for DriveModule {
             tone_hz,
             output_db,
             mix,
+            dc_block,
         }
     }
 }
@@ -1126,6 +1136,7 @@ impl DriveModule {
             tone_hz: self.tone_hz,
             output_db: self.output_db,
             mix: self.mix,
+            dc_block: self.dc_block,
         }
     }
 }
@@ -1187,13 +1198,15 @@ pub const OUT_MIN_GAIN_DB: f32 = -36.0;
 /// Maximum `OutModule::gain_db` in decibels shared by parameter metadata and `OutNode`.
 pub const OUT_MAX_GAIN_DB: f32 = 12.0;
 
-/// Terminal zone output module (DC block + voice safety guard + stereo gain/pan/spread).
+/// Terminal zone output module: gain, pan, spread, and an optional DC block.
 /// Exactly one `OutModule` is required per [`crate::rack::RackZone`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutModule {
     pub gain_db: f32,
     pub pan: f32,
     pub spread: f32,
+    /// Center each voice, removing any offset the patch builds.
+    pub dc_block: bool,
 }
 
 impl Default for OutModule {
@@ -1202,6 +1215,7 @@ impl Default for OutModule {
             gain_db: 0.0,
             pan: 0.0,
             spread: 0.0,
+            dc_block: false,
         }
     }
 }
@@ -1439,6 +1453,7 @@ impl_module_params! {
         ToneHz    => tone_hz : f32,
         OutputDb  => output_db : f32,
         Mix       => mix : f32,
+        DcBlock   => dc_block : bool,
     },
     LoFi {
         Bits         => bits : f32,
@@ -1461,6 +1476,7 @@ impl_module_params! {
         GainDb => gain_db : f32,
         Pan    => pan : f32,
         Spread => spread : f32,
+        DcBlock => dc_block : bool,
     },
 }
 

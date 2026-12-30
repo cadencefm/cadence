@@ -3,10 +3,10 @@ use super::super::live_params::LiveParamCache;
 use super::{ModuleVisualView, RACK_ENV_POINTS};
 use crate::App;
 use cadence_core::dsp::{
-    drive_transfer_sample, eval_modular_env_curve, filter_magnitude_db, filter_mix_magnitude_db,
-    fm_depth_from_amount, ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz,
-    norm_to_log, phase_wrap, pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64,
-    unison_detune_ratio, RackLowPass, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ, RESONATOR_MAX_HZ,
+    drive_transfer_sample, eval_modular_env_curve, filter_mix_magnitude_db, fm_depth_from_amount,
+    ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz, norm_to_log, phase_wrap,
+    pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64, unison_detune_ratio,
+    LowPassTop, OnePoleLowPass, RackLowPass, TptOnePoleHpf, NOISE_HPF_BYPASS_HZ, RESONATOR_MAX_HZ,
     RESONATOR_MIN_HZ,
 };
 use cadence_core::material::Id;
@@ -127,7 +127,7 @@ fn sample_filter_curve(
     high_hz: f32,
 ) -> Vec<f32> {
     sample_response(high_hz, |freq| {
-        filter_mix_magnitude_db(mode, cutoff_hz, resonance, mix, freq, sr)
+        filter_mix_magnitude_db(mode, cutoff_hz, resonance, LowPassTop::Rack, mix, freq, sr)
     })
 }
 
@@ -725,33 +725,21 @@ fn build_noise_visual(
     live_waveform: Vec<f32>,
 ) -> ModuleVisualView {
     let hp_active = f64::from(n.highpass_hz) > NOISE_HPF_BYPASS_HZ;
-    let lp_active = f64::from(n.lowpass_hz) < NOISE_LPF_BYPASS_HZ;
     let band_curve = (0..RACK_FILTER_POINTS)
         .map(|i| {
             let x = i as f32 / (RACK_FILTER_POINTS - 1) as f32;
             let freq = norm_to_log(x, 20.0, ctx.high_hz);
             let hp = if hp_active {
-                filter_magnitude_db(
-                    FilterMode::HighPass,
-                    n.highpass_hz,
-                    0.0,
-                    f64::from(freq),
-                    ctx.sr,
-                )
+                TptOnePoleHpf::magnitude_db(f64::from(n.highpass_hz), f64::from(freq), ctx.sr)
             } else {
                 0.0
             };
-            let lp = if lp_active {
-                filter_magnitude_db(
-                    FilterMode::LowPass,
-                    n.lowpass_hz,
-                    0.0,
-                    f64::from(freq),
-                    ctx.sr,
-                )
-            } else {
-                0.0
-            };
+            let lp = OnePoleLowPass::magnitude_db(
+                n.lowpass_hz,
+                LowPassTop::Rack,
+                f64::from(freq),
+                ctx.sr,
+            );
             let pink_tilt = if matches!(n.color, NoiseColor::Pink) {
                 pink_tilt_db(f64::from(freq))
             } else {

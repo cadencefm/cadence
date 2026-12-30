@@ -3,7 +3,7 @@
 //! `Forward` looping, and crossfaded `PingPong` looping.
 
 use crate::dsp::math::{sanitize_sample, sanitize_sample_rate};
-use crate::dsp::sample_reader::SampleReader;
+use crate::dsp::sample_reader::{Fade, Heard, SampleReader};
 use crate::sampler::{SampleData, SampleLoopMode};
 use std::ops::Range;
 
@@ -92,24 +92,46 @@ enum Track {
 }
 
 impl Track {
-    /// Frames heard exactly as recorded, with nothing but recorded neighbors in between.
+    /// How the recorded frames in `run` are heard, out of the `frames` in the file.
     #[inline]
-    fn plain(self, frames: usize) -> Range<usize> {
-        let from = |looped: bool, start: usize| if looped { start } else { 0 };
+    fn heard(self, run: Range<isize>, frames: usize) -> Heard {
+        let count = run.len();
+        let within = |from: isize, until: isize| run.start >= from && run.end <= until;
         match self {
-            Self::Straight => 0..frames,
+            Self::Straight if within(0, frames as isize) => Heard::Recorded,
+            Self::Straight => Heard::LaidOut,
             Self::Forward {
                 body,
                 end,
                 fade,
                 looped,
-            } => from(looped, body)..end - fade,
+            } => {
+                let (body, end, fade) = (body as isize, end as isize, fade as isize);
+                if within(if looped { body } else { 0 }, end - fade) {
+                    Heard::Recorded
+                } else if within(end - fade, end) {
+                    Heard::Faded(joining(body, end, fade, run.start))
+                } else {
+                    Heard::LaidOut
+                }
+            }
             Self::PingPong {
                 low,
                 high,
                 fade,
                 looped,
-            } => from(looped, low + fade)..(high + 1).saturating_sub(fade),
+            } => {
+                let (low, high, fade) = (low as isize, high as isize, fade as isize);
+                if within(if looped { low + fade } else { 0 }, high + 1 - fade) {
+                    Heard::Recorded
+                } else if within(high + 1 - fade, high + 1) {
+                    Heard::Faded(turning(high, fade, run.start, count))
+                } else if looped && within(low, low + fade) {
+                    Heard::Faded(turning(low, -fade, run.start, count))
+                } else {
+                    Heard::LaidOut
+                }
+            }
         }
     }
 
@@ -145,9 +167,8 @@ impl Track {
                     let out = &mut heard[tap..tap + run];
                     copy_run(channel, at, out);
                     if at >= fade_from {
-                        let before = from_frame(channel, at - period, run);
-                        let step = 1.0 / fade as f32;
-                        fade_run(out, before.iter(), (at - fade_from) as f32 * step, step);
+                        let fade = joining(start, end, fade, at);
+                        fade.apply(out, from_frame(channel, fade.partners, run));
                     }
                     tap += run;
                     at = until;
@@ -183,9 +204,9 @@ impl Track {
                 while tap < count {
                     // Frames `from..until` are all plain, or all blend toward one turning point.
                     let (from, until, turn) = if at > high - fade {
-                        (high - fade + 1, high + 1, Some(high))
+                        (high - fade + 1, high + 1, Some((high, fade)))
                     } else if looped && at < low + fade {
-                        (low, low + fade, Some(low))
+                        (low, low + fade, Some((low, -fade)))
                     } else if looped {
                         (low + fade, high - fade + 1, None)
                     } else {
@@ -200,16 +221,9 @@ impl Track {
                     let run = (until - from) as usize;
                     let out = &mut heard[tap..tap + run];
                     copy_run(channel, from, out);
-                    if let Some(turn) = turn {
-                        // Frames are as far below `mirror` as their partners are above it.
-                        let (mirror, step) = if turn == high {
-                            (2 * high - fade, 0.5 / fade as f32)
-                        } else {
-                            (2 * low + fade, -0.5 / fade as f32)
-                        };
-                        let share = 0.5 + (from - turn) as f32 * step;
-                        let partners = from_frame(channel, mirror - until + 1, run);
-                        fade_run(out, partners.iter().rev(), share, step);
+                    if let Some((turn, reach)) = turn {
+                        let fade = turning(turn, reach, from, run);
+                        fade.apply(out, from_frame(channel, fade.partners, run));
                     }
                     if !rising {
                         out.reverse();
@@ -264,11 +278,30 @@ fn copy_run(channel: &[f32], at: isize, out: &mut [f32]) {
     }
 }
 
-/// Blend each frame of a run toward its partner, by `share` at first and `step` more each time.
+/// The crossfade that joins the end of a loop to its beginning, for the frames from `at` on. They
+/// take more and more of the frames one pass earlier.
 #[inline]
-fn fade_run<'a>(run: &mut [f32], partners: impl Iterator<Item = &'a f32>, share: f32, step: f32) {
-    for (i, (out, partner)) in run.iter_mut().zip(partners).enumerate() {
-        *out += (share + f32::from(i as u16) * step) * (partner - *out);
+fn joining(body: isize, end: isize, fade: isize, at: isize) -> Fade {
+    let step = 1.0 / fade as f32;
+    Fade {
+        partners: at - (end - body),
+        mirrored: false,
+        share: (at - (end - fade)) as f32 * step,
+        step,
+    }
+}
+
+/// The crossfade around a turning point, for `count` frames from `at` on. Each blends with the
+/// frame as far on the other side of the middle of the fade. `reach` is the length of the fade,
+/// negative above the turning point.
+#[inline]
+fn turning(turn: isize, reach: isize, at: isize, count: usize) -> Fade {
+    let step = 0.5 / reach as f32;
+    Fade {
+        partners: 2 * turn - reach - (at + count as isize) + 1,
+        mirrored: true,
+        share: 0.5 + (at - turn) as f32 * step,
+        step,
     }
 }
 
@@ -383,11 +416,11 @@ impl SamplerCursor {
         let (start, end) = play_bounds(region, sample);
 
         let hear = |pos: f64, track: Track| {
-            let plain = track.plain(sample.frames);
+            let heard = |run| track.heard(run, sample.frames);
             let lay_out = |channel: &[f32], first, heard: &mut [f32]| {
                 track.lay_out(channel, first, heard);
             };
-            reader.read(sample, pos, step_ratio, region.anti_alias, plain, lay_out)
+            reader.read(sample, pos, step_ratio, region.anti_alias, heard, lay_out)
         };
 
         match region.loop_mode {

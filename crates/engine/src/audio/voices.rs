@@ -233,6 +233,13 @@ impl Voice {
         self.live_key = None;
     }
 
+    /// Fade what this voice's sources left ringing.
+    pub(super) fn end_ring(&mut self) {
+        if self.active {
+            self.modular.end_ring();
+        }
+    }
+
     #[inline]
     pub(super) fn choke(&mut self, sample_rate: f64) {
         if self.active {

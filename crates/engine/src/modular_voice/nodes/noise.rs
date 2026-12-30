@@ -1,4 +1,4 @@
-//! White/Pink noise generator voice node with independent TPT 1-pole HPF and LPF band shaping.
+//! White/Pink noise generator voice node with its own gentle high-pass and low-pass.
 
 use super::{
     write_copy_module_normalized, NodeInputs, ProcessCtx, TriggerCtx, TriggerState, VoiceLocks,
@@ -6,8 +6,8 @@ use super::{
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    mix_seed, smooth_step_f32, LogSmoother, NoiseGen, TptOnePoleHpf, TptOnePoleLpf,
-    NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
+    mix_seed, smooth_step_f32, LogSmoother, LowPassTop, NoiseGen, OnePoleLowPass, TptOnePoleHpf,
+    NOISE_HPF_BYPASS_HZ,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
 
@@ -17,7 +17,7 @@ pub(in crate::modular_voice) struct NoiseNode {
     pub target: NoiseModule,
     gen: NoiseGen,
     hpf: TptOnePoleHpf,
-    lpf: TptOnePoleLpf,
+    lpf: OnePoleLowPass,
     hp: LogSmoother,
     lp: LogSmoother,
     cached_hp_key: (u64, u64),
@@ -35,7 +35,7 @@ impl NoiseNode {
             target: params,
             gen: NoiseGen::new(1, sample_rate),
             hpf: TptOnePoleHpf::new(sample_rate, hp.current()),
-            lpf: TptOnePoleLpf::new(sample_rate, lp.current()),
+            lpf: OnePoleLowPass::new(sample_rate, lp.current(), LowPassTop::Rack),
             cached_hp_key: (hp.current().to_bits(), sr_bits),
             cached_lp_key: (lp.current().to_bits(), sr_bits),
             hp,
@@ -138,7 +138,7 @@ impl VoiceModule for NoiseNode {
         let lp_hz = self.lp.current();
         let sr_bits = ctx.sample_rate.to_bits();
         self.hpf = TptOnePoleHpf::new(ctx.sample_rate, hp_hz);
-        self.lpf = TptOnePoleLpf::new(ctx.sample_rate, lp_hz);
+        self.lpf = OnePoleLowPass::new(ctx.sample_rate, lp_hz, LowPassTop::Rack);
         self.cached_hp_key = (hp_hz.to_bits(), sr_bits);
         self.cached_lp_key = (lp_hz.to_bits(), sr_bits);
     }
@@ -177,12 +177,7 @@ impl VoiceModule for NoiseNode {
         } else {
             colored
         };
-        let lp = if f64::from(noise.lowpass_hz) < NOISE_LPF_BYPASS_HZ {
-            self.lpf.process_mono(hp)
-        } else {
-            hp
-        };
-        let v = lp * f64::from(noise.level);
+        let v = self.lpf.process_mono(hp) * f64::from(noise.level);
         [v, v]
     }
 }
