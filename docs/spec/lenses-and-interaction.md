@@ -104,7 +104,7 @@ A patch cable can connect only inside the originating voice and tile. Draw magne
 
 #### Pausing and silence
 
-`Space` pauses where the song is and ends the recordings it started. So does anything else that takes the song from its place: reaching an end that stops, looping, or playing from somewhere new. Notes played by hand don’t depend on the transport, so they sound on. `Shift+Space` is the stronger pause: it also ends every other source, however it was started. Neither cuts a tail, and `Space` resumes from the same step. When the song is already paused, `Shift+Space` ends the sources and never starts playback. It does the same with any panel open, unless you’re typing in it.
+`Space` pauses where the song is and ends the recordings it started. So does anything else that takes the song from its place: reaching an end that stops, or playing from somewhere new. A loop ends only the recordings that last longer than one pass, so a hit near its end rings through. Notes played by hand don’t depend on the transport, so they sound on. `Shift+Space` is the stronger pause: it also ends every other source, however it was started. Neither cuts a tail, and `Space` resumes from the same step. When the song is already paused, `Shift+Space` ends the sources and never starts playback. It does the same with any panel open, unless you’re typing in it.
 
 #### Playing from the pointer
 

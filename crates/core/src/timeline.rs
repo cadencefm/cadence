@@ -71,6 +71,13 @@ impl Segment {
         Some(step)
     }
 
+    /// The length of the loop pass that ends as `transport` begins, if the loop starts over there.
+    pub fn repeats_at(&self, transport: u64, song_length: u64) -> Option<u64> {
+        let before = transport.checked_sub(1)?;
+        let starts_over = self.pass_end(before, song_length) == Some(transport);
+        starts_over.then(|| self.region.map_or(song_length, |(_, length)| length))
+    }
+
     /// Transport step at which this segment stops automatically, if `EndRule::Stop`
     /// is active and no loop region keeps it cycling.
     pub fn stop_at(&self, song_length: u64) -> Option<u64> {

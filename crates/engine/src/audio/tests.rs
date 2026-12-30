@@ -1544,26 +1544,28 @@ struct SourceStage {
 impl SourceStage {
     /// A song holding one long note on `rack`, whose samples are 20 s of a 220 Hz tone.
     fn new(name: &str, rack: RackPatch) -> Self {
-        let score = Self::song(rack, 0)
+        let score = Self::song(rack, 4, 0, 64.0)
             .compile()
             .unwrap_or_else(|e| panic!("{name}: {e:#}"));
-        Self::at(score, 0)
+        Self::at(score, 0, 20.0)
     }
 
-    /// Four bars with one note at `step` that is held for longer than the song lasts.
-    fn song(rack: RackPatch, step: u32) -> Project {
+    /// `bars` bars with one note, at `step` and `gate` steps long.
+    fn song(rack: RackPatch, bars: u32, step: u32, gate: f32) -> Project {
         let mut hit = note(step, 1);
-        hit.gate = NoteGate::new(64.0).unwrap();
+        hit.gate = NoteGate::new(gate).unwrap();
         let mut project = rack_project(64, vec![hit], rack);
-        project.bars = cadence_core::domain::BarCount::new(4).unwrap();
-        project.lanes[0].placements[0].length_steps = 64;
+        project.bars = cadence_core::domain::BarCount::new(bars as usize).unwrap();
+        project.lanes[0].placements[0].length_steps = bars * 16;
         project.root_midi = 60;
         project
     }
 
-    fn at(score: ScoreWindow, step: u64) -> Self {
+    /// Ready to play `score` from `step`, with samples that last `seconds`.
+    fn at(score: ScoreWindow, step: u64, seconds: f64) -> Self {
         let rate = 24_000;
-        let sample = synthetic_sample(rate as usize * 20, rate, 220.0);
+        let frames = (seconds * f64::from(rate)) as usize;
+        let sample = synthetic_sample(frames, rate, 220.0);
         let bank = vec![(module_sample_key(1, 1, 1), sample)];
         let shared = Shared::new_arc();
         let engine = Engine::new_at_step(score, bank, rate, step, Arc::clone(&shared));
@@ -1652,47 +1654,53 @@ fn score_along(song: &Project, base: u64, timeline: &[Segment]) -> ScoreWindow {
 }
 
 #[test]
-fn the_song_ends_its_samples_wherever_it_leaves_its_place() {
+fn the_song_ends_long_samples_wherever_it_leaves_its_place() {
     use EndRule::{Continue, Loop, Stop};
-    // The note starts at step 60, half a second before the song leaves step 64.
+    // The note starts at step 28, half a second before the song leaves step 32, and sounds for
+    // longer than the four seconds of a pass.
     let cases = [
         (
             "stops at its end",
+            2,
             vec![Segment::new(0, 0, None, Stop)],
             true,
         ),
-        ("loops", vec![Segment::new(0, 0, None, Loop)], true),
+        ("loops", 2, vec![Segment::new(0, 0, None, Loop)], true),
         (
             "loops a section",
-            vec![Segment::new(0, 0, Some((32, 32)), Stop)],
+            4,
+            vec![Segment::new(0, 0, Some((0, 32)), Stop)],
             true,
         ),
         (
             "is played from elsewhere",
+            4,
             vec![
                 Segment::new(0, 0, None, Loop),
-                Segment::new(64, 8, None, Loop),
+                Segment::new(32, 2, None, Loop),
             ],
             true,
         ),
         (
             "runs on past its end",
+            2,
             vec![Segment::new(0, 0, None, Continue)],
             false,
         ),
         (
             "gets a loop around the place it is playing",
+            2,
             vec![
                 Segment::new(0, 0, None, Continue),
-                Segment::new(62, 62, Some((0, 128)), Continue),
+                Segment::new(30, 30, Some((0, 128)), Continue),
             ],
             false,
         ),
     ];
     for (name, rack, rings, plays_on) in racks_with_every_kind_of_source() {
-        let song = SourceStage::song(rack, 60);
-        for (what, timeline, leaves) in &cases {
-            let mut stage = SourceStage::at(score_along(&song, 0, timeline), 60);
+        for (what, bars, timeline, leaves) in &cases {
+            let song = SourceStage::song(rack.clone(), *bars, 28, 64.0);
+            let mut stage = SourceStage::at(score_along(&song, 0, timeline), 28, 20.0);
             stage.send(TransportIntent::Play { playing: true });
             assert!(stage.heard_within(500), "{name} never sounded");
             stage.heard_within(SETTLE_MS);
@@ -1711,16 +1719,167 @@ fn the_song_ends_its_samples_wherever_it_leaves_its_place() {
     }
 }
 
+/// Hits that are over within a four-second pass, however long their recordings are, with the length
+/// of the recording in seconds and of the note in steps.
+fn hits_over_within_a_pass() -> Vec<(&'static str, RackPatch, f64, f32)> {
+    let sampler = |one_shot, root_midi| {
+        ModuleKind::Sampler(SamplerModule {
+            path: Some("./test.wav".into()),
+            one_shot,
+            root_midi,
+            ..SamplerModule::default()
+        })
+    };
+    let bare = |sampler| {
+        let mut rack = RackPatch::default_kit();
+        let zone = &mut rack.zones[0];
+        zone.voice.pitch_tracking = PitchTracking::Chromatic;
+        zone.modules = vec![
+            RackModule::new(1, "Sampler", sampler),
+            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+        ];
+        zone.cables = vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)];
+        rack
+    };
+    let shaped = |sampler, env: EnvModule| {
+        let mut rack = bare(sampler);
+        let zone = &mut rack.zones[0];
+        zone.modules.push(RackModule::new(
+            3,
+            "Vca",
+            ModuleKind::Vca(VcaModule::default()),
+        ));
+        zone.modules
+            .push(RackModule::new(4, "Env", ModuleKind::Env(env)));
+        zone.cables = vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::In, 1.0),
+            PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
+        ];
+        rack
+    };
+    let short_decay = |mode| EnvModule {
+        mode,
+        decay_ms: 400.0,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    };
+    let clap = EnvModule {
+        delay_ms: 60.0,
+        bursts: 4,
+        burst_spacing_ms: 30.0,
+        ..short_decay(EnvMode::HoldDecay)
+    };
+    let gated = EnvModule {
+        mode: EnvMode::Adsr,
+        sustain: 1.0,
+        release_ms: 300.0,
+        ..EnvModule::default()
+    };
+    vec![
+        ("a drum hit", bare(sampler(true, 60)), 0.4, 1.0),
+        (
+            "a hit almost a pass long",
+            bare(sampler(true, 60)),
+            3.9,
+            1.0,
+        ),
+        (
+            "a long recording an octave up",
+            bare(sampler(true, 48)),
+            7.0,
+            1.0,
+        ),
+        (
+            "a long recording under a short decay",
+            shaped(sampler(true, 60), short_decay(EnvMode::Adsr)),
+            20.0,
+            1.0,
+        ),
+        (
+            "a long recording under a clap envelope",
+            shaped(sampler(true, 60), clap),
+            20.0,
+            1.0,
+        ),
+        (
+            "a short note on a long recording",
+            bare(sampler(false, 60)),
+            20.0,
+            3.0,
+        ),
+        (
+            "a short note under an envelope",
+            shaped(sampler(false, 60), gated),
+            20.0,
+            3.0,
+        ),
+    ]
+}
+
+#[test]
+fn a_loop_lets_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
+    // The hit is on the last step of two bars. The loop comes round 125 ms later, and the hit is
+    // due again 3.875 s after that.
+    let play = |rack: &RackPatch, seconds, gate, timeline: &[Segment]| {
+        let song = SourceStage::song(rack.clone(), 2, 31, gate);
+        let mut stage = SourceStage::at(score_along(&song, 0, timeline), 31, seconds);
+        stage.send(TransportIntent::Play { playing: true });
+        let before = stage.peak_within(120);
+        let after: Vec<_> = (0..stage.rate * 3)
+            .map(|_| stage.engine.next_frame())
+            .collect();
+        (before, after)
+    };
+    let whole = |end| [Segment::new(0, 0, None, end)];
+    let section = [Segment::new(0, 0, Some((0, 32)), EndRule::Stop)];
+    let cue = [
+        Segment::new(0, 0, None, EndRule::Loop),
+        Segment::new(32, 0, None, EndRule::Loop),
+    ];
+    for (name, rack, seconds, gate) in hits_over_within_a_pass() {
+        let (before, runs_on) = play(&rack, seconds, gate, &whole(EndRule::Continue));
+        assert!(before > 0.003, "{name} never sounded");
+        assert!(
+            play(&rack, seconds, gate, &whole(EndRule::Loop)).1 == runs_on,
+            "{name} was cut by the song's loop"
+        );
+        assert!(
+            play(&rack, seconds, gate, &section).1 == runs_on,
+            "{name} was cut by a section's loop"
+        );
+        // Going back to the start by hand is not a loop, however alike the steps look.
+        assert!(
+            play(&rack, seconds, gate, &cue).1 != runs_on,
+            "{name} rang through a jump"
+        );
+    }
+
+    // A recording a little longer than the pass would still be sounding when it is due again.
+    let (_, rack, ..) = hits_over_within_a_pass().remove(0);
+    let (_, runs_on) = play(&rack, 4.1, 1.0, &whole(EndRule::Continue));
+    let (_, loops) = play(&rack, 4.1, 1.0, &whole(EndRule::Loop));
+    let peak = |frames: &[[f32; 2]]| {
+        frames
+            .iter()
+            .flatten()
+            .fold(0.0_f32, |peak, v| peak.max(v.abs()))
+    };
+    let settled = 24 * SETTLE_MS as usize;
+    assert!(peak(&runs_on[settled..]) > 0.003);
+    assert!(peak(&loops[settled..]) < 0.003);
+}
+
 #[test]
 fn playing_from_a_new_place_ends_the_songs_samples_and_plays_the_note_it_lands_on() {
     for (name, mut rack, rings, plays_on) in racks_with_every_kind_of_source() {
         // A mono voice could otherwise slide from the note that is ending and stay silent.
         rack.zones[0].voice.voice_mode = VoiceMode::Mono;
         rack.zones[0].voice.legato = true;
-        let song = SourceStage::song(rack, 60);
+        let song = SourceStage::song(rack, 4, 60, 64.0);
         for (to, lands_on_a_note) in [(8, false), (60, true)] {
             let start = Segment::new(0, 0, None, EndRule::Loop);
-            let mut stage = SourceStage::at(score_along(&song, 0, &[start]), 60);
+            let mut stage = SourceStage::at(score_along(&song, 0, &[start]), 60, 20.0);
             stage.send(TransportIntent::Play { playing: true });
             assert!(stage.heard_within(300), "{name} never sounded");
             let now = stage.next_step();
@@ -1749,10 +1908,10 @@ fn playing_from_a_new_place_ends_the_songs_samples_and_plays_the_note_it_lands_o
 #[test]
 fn a_loop_leaves_samples_played_by_hand_alone() {
     for (name, rack, ..) in racks_with_every_kind_of_source() {
-        let mut song = SourceStage::song(rack, 0);
+        let mut song = SourceStage::song(rack, 4, 0, 64.0);
         song.lanes.clear();
         let timeline = [Segment::new(0, 0, None, EndRule::Loop)];
-        let mut stage = SourceStage::at(score_along(&song, 0, &timeline), 60);
+        let mut stage = SourceStage::at(score_along(&song, 0, &timeline), 60, 20.0);
         stage.send(TransportIntent::Play { playing: true });
         stage.key(KeyAction::Press, 60);
         assert!(stage.heard_within(500), "{name} never sounded");

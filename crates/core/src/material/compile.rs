@@ -1043,7 +1043,7 @@ pub(super) struct ScoreBuilder {
     /// one Voice Rack at the same instant arrive in lane order.
     buckets: Vec<Vec<(usize, ScoreEvent)>>,
     pub(super) step_bpm: Vec<f64>,
-    pub(super) song_steps: Vec<u64>,
+    pub(super) song_steps: Vec<crate::score::SongStep>,
     locks: Vec<ParamLock>,
     mod_lanes: VoiceAutomation,
     provenance: Vec<EventOrigin>,

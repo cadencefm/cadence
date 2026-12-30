@@ -3,7 +3,7 @@
 mod offline;
 
 use super::input::InputMonitorDrain;
-use super::scheduler::{StepAction, StepScheduler};
+use super::scheduler::{Departure, StepAction, StepScheduler};
 use super::shared::*;
 use super::voice_pool::{LiveNote, VoiceBlockOut, VoicePool, ZoneTriggerCtx};
 #[cfg(test)]
@@ -521,14 +521,22 @@ impl Engine {
         self.shared.output.next_step.store(step, Ordering::Release);
     }
 
-    /// The song has left the place it was playing. The samples it was feeding end there and their
-    /// tails ring. Every stop and jump comes through here, whatever made it.
-    fn leave_song_position(&mut self) {
-        self.voice_pool.end_transport_recordings();
+    /// The song leaves the place it was playing. The samples it was feeding end there and their
+    /// tails ring. A loop lets a sample ring through when it is over within one pass, as a drum hit
+    /// is, so nothing longer can pile up. Every stop and jump comes through here, whatever made it.
+    fn leave_song_position(&mut self, departure: Departure) {
+        let ring_through = match departure {
+            Departure::Away => None,
+            Departure::Repeat { steps } => {
+                Some(steps as f64 * step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
+            }
+        };
+        self.voice_pool
+            .end_transport_recordings(&self.samples, ring_through);
     }
 
     fn stop_playing(&mut self) {
-        self.leave_song_position();
+        self.leave_song_position(Departure::Away);
         self.shared.playing.store(false, Ordering::Release);
     }
 
@@ -870,8 +878,8 @@ impl Engine {
                 return;
             }
             StepAction::Trigger(step) => {
-                if self.scheduler.follow_song(self.project.song_step(step)) {
-                    self.leave_song_position();
+                if let Some(departure) = self.scheduler.follow_song(self.project.song_step(step)) {
+                    self.leave_song_position(departure);
                 }
                 self.set_active_bpm(bpm_for_step(&self.project, step));
                 self.sync_capture_gate_for_step(step);

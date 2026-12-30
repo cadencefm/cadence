@@ -12,7 +12,7 @@ use super::{
 use crate::mixer::{Rack, MAX_VOICE_RACKS};
 use crate::params::{AddressClass, ConductorSlotParam, ParamRef};
 use crate::rack::RackPatch;
-use crate::score::{LiveWindow, ScoreWindow};
+use crate::score::{LiveWindow, ScoreWindow, SongStep};
 use crate::timeline::Segment;
 use anyhow::{ensure, Result};
 use std::borrow::Cow;
@@ -483,7 +483,7 @@ impl Project {
             end,
             stop_at,
         });
-        out.song_steps = vec![0; ring as usize];
+        out.song_steps = vec![SongStep::default(); ring as usize];
         let notes = window.notes_for(&statics, segments);
         let mut eval_buf = Vec::new();
         // What each segment's song plays on each lane, resolved once.
@@ -510,7 +510,19 @@ impl Project {
 
             let song_step = segment.song_step(step);
             // Soloed material runs on its own steps, whatever length the song is.
-            out.song_steps[at] = if solo_audition { step } else { song_step };
+            out.song_steps[at] = if solo_audition {
+                SongStep {
+                    step,
+                    repeats: None,
+                }
+            } else {
+                SongStep {
+                    step: song_step,
+                    repeats: segment
+                        .timeline
+                        .and_then(|tl| tl.repeats_at(step, song.arrangement_steps() as u64)),
+                }
+            };
             out.step_bpm[at] = if solo_audition {
                 statics.tempo_at(song_step, segment.live_values)
             } else {
@@ -965,29 +977,35 @@ mod tests {
             let window = project
                 .compile_live_window(&flags, 8, 2, &segments)
                 .unwrap();
-            at.map(|step| window.song_step(step)).collect::<Vec<_>>()
+            at.map(|step| window.song_step(step).map(|at| (at.step, at.repeats)))
+                .collect::<Vec<_>>()
         };
         let whole = |end| Segment::new(0, 0, None, end);
-        let some = |steps: [u64; 4]| steps.map(Some).to_vec();
+        let on = |step| Some((step, None));
         assert_eq!(
             steps(&[whole(EndRule::Loop)], false, 14..18),
-            some([14, 15, 0, 1])
+            [on(14), on(15), Some((0, Some(16))), on(1)]
         );
         assert_eq!(
             steps(&[whole(EndRule::Continue)], false, 14..18),
-            some([14, 15, 16, 17])
+            [on(14), on(15), on(16), on(17)]
         );
+        // The way in to a section loop isn't part of its pass.
         let section = Segment::new(0, 0, Some((4, 8)), EndRule::Loop);
-        assert_eq!(steps(&[section], false, 10..14), some([10, 11, 4, 5]));
-        let cue = Segment::new(12, 2, None, EndRule::Loop);
         assert_eq!(
-            steps(&[whole(EndRule::Loop), cue], false, 10..14),
-            some([10, 11, 2, 3])
+            steps(&[section], false, 10..14),
+            [on(10), on(11), Some((4, Some(8))), on(5)]
+        );
+        // A cue to where the song would have looped anyway is still a cue.
+        let cue = Segment::new(16, 0, None, EndRule::Loop);
+        assert_eq!(
+            steps(&[whole(EndRule::Loop), cue], false, 14..18),
+            [on(14), on(15), on(0), on(1)]
         );
         // Soloed material keeps going where the song would have looped.
         assert_eq!(
             steps(&[whole(EndRule::Loop)], true, 14..18),
-            some([14, 15, 16, 17])
+            [on(14), on(15), on(16), on(17)]
         );
         // Steps before and after the window haven't been worked out.
         assert_eq!(steps(&[whole(EndRule::Loop)], false, 7..8), [None]);

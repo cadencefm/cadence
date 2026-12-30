@@ -999,16 +999,18 @@ impl ModularVoice {
         }
     }
 
+    /// Whether a note-off means nothing to this voice, because one-shots finish their natural decay.
+    fn plays_through(&self) -> bool {
+        self.sampler_only_one_shot || self.all_lifetime_envs_one_shot(false)
+    }
+
     /// Standard note-off release: honors `TriggerMode::OneShot` envelopes and
     /// `Sampler.one_shot` pads so one-shots finish their natural decay.
     pub fn note_off(&mut self) {
-        if !self.active || self.sampler_only_one_shot || self.sources_ended {
+        if !self.active || self.sources_ended || self.plays_through() {
             return;
         }
         let has_lifetime_envs = self.lifetime_env_count > 0;
-        if has_lifetime_envs && self.all_lifetime_envs_one_shot(false) {
-            return;
-        }
         self.released = true;
         if !has_lifetime_envs {
             self.fallback_releasing = true;
@@ -1088,6 +1090,38 @@ impl ModularVoice {
     #[inline]
     fn gated_at_out(&self) -> bool {
         self.lifetime_env_count == 0 && !self.sampler_only && !self.sources_ended
+    }
+
+    /// How long this voice's recordings sound in all, in frames from the start of its note until
+    /// each has run out, been let go or been closed by its envelope. Releases and tails come after.
+    pub fn recording_frames(&self, bank: &SampleBank) -> f64 {
+        let note = match self.gate_frames {
+            _ if self.released => 0.0,
+            Some(gate) if !self.plays_through() => u64::from(gate).saturating_sub(self.age) as f64,
+            _ => f64::INFINITY,
+        };
+        let envelopes = self.lifetime_envs[..self.lifetime_env_count]
+            .iter()
+            .filter_map(|&slot| match &self.nodes[usize::from(slot)] {
+                ModuleNode::Env(env) => Some(env.frames_left(note)),
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        let left = self.audio_sources[..self.audio_source_count]
+            .iter()
+            .filter_map(|source| {
+                let ModuleNode::Sampler(node) = &self.nodes[usize::from(source.slot)] else {
+                    return None;
+                };
+                let left = node.frames_left(bank, note);
+                Some(if source.enveloped {
+                    left.min(envelopes)
+                } else {
+                    left
+                })
+            })
+            .fold(0.0, f64::max);
+        self.age as f64 + left
     }
 
     /// Whether this voice reads a recording.

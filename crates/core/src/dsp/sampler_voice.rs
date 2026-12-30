@@ -34,6 +34,18 @@ impl Default for SamplerRegion {
     }
 }
 
+/// The recorded frames that `region` plays, as a half-open range of at least one frame.
+#[inline]
+fn play_bounds(region: SamplerRegion, sample: &SampleData) -> (usize, usize) {
+    let start = region.sample_start.min(sample.frames.saturating_sub(1));
+    let end = if region.sample_end == 0 {
+        sample.frames
+    } else {
+        region.sample_end.min(sample.frames).max(start + 1)
+    };
+    (start, end)
+}
+
 #[inline]
 fn resolve_loop_bounds(
     start: usize,
@@ -335,6 +347,19 @@ impl SamplerCursor {
         self.playing = false;
     }
 
+    /// Frames until the recording runs out, if it goes on playing at `step_ratio`. Infinite when it
+    /// loops.
+    pub fn frames_left(self, sample: &SampleData, region: SamplerRegion, step_ratio: f64) -> f64 {
+        if !self.playing || sample.frames == 0 {
+            return 0.0;
+        }
+        if region.loop_mode != SampleLoopMode::Off || step_ratio.is_nan() || step_ratio <= 0.0 {
+            return f64::INFINITY;
+        }
+        let (_, end) = play_bounds(region, sample);
+        ((end as f64 - self.pos) / step_ratio).max(0.0)
+    }
+
     /// Read the stereo frame at the playback head, then advance it by `step_ratio` source frames.
     #[inline]
     pub fn step(
@@ -355,12 +380,7 @@ impl SamplerCursor {
             0.0
         };
         let sr = sanitize_sample_rate(sample_rate);
-        let start = region.sample_start.min(sample.frames.saturating_sub(1));
-        let end = if region.sample_end == 0 {
-            sample.frames
-        } else {
-            region.sample_end.min(sample.frames).max(start + 1)
-        };
+        let (start, end) = play_bounds(region, sample);
 
         let hear = |pos: f64, track: Track| {
             let plain = track.plain(sample.frames);
@@ -732,6 +752,54 @@ mod tests {
             cursor.is_playing().then_some(y)
         };
         std::iter::from_fn(next).collect()
+    }
+
+    #[test]
+    fn a_one_shot_knows_how_long_it_has_left_and_a_loop_never_runs_out() {
+        let sample = tone(220.0, 48_000, 2_000);
+        let region = |sample_start, sample_end, loop_mode| SamplerRegion {
+            sample_start,
+            sample_end,
+            loop_mode,
+            ..SamplerRegion::default()
+        };
+        for (start, end) in [(0, 0), (300, 1_500), (1_990, 0)] {
+            for step_ratio in [0.37, 1.0, 2.9] {
+                for elapsed in [0, 150] {
+                    let region = region(start, end, SampleLoopMode::Off);
+                    let mut cursor = SamplerCursor::new(start, true);
+                    let step = |cursor: &mut SamplerCursor| {
+                        cursor.step(
+                            SampleReader::shared(),
+                            &sample,
+                            region,
+                            step_ratio,
+                            48_000.0,
+                        );
+                    };
+                    for _ in 0..elapsed {
+                        step(&mut cursor);
+                    }
+                    let promised = cursor.frames_left(&sample, region, step_ratio);
+                    // The call that finds the recording over plays nothing.
+                    let mut took = -1;
+                    while cursor.is_playing() {
+                        step(&mut cursor);
+                        took += 1;
+                    }
+                    assert!(
+                        (promised - f64::from(took)).abs() <= 1.0,
+                        "{start}..{end} at {step_ratio} after {elapsed}: \
+                         promised {promised}, took {took}"
+                    );
+                }
+            }
+        }
+        for mode in [SampleLoopMode::Forward, SampleLoopMode::PingPong] {
+            let cursor = SamplerCursor::new(0, true);
+            let left = cursor.frames_left(&sample, region(0, 0, mode), 1.0);
+            assert_eq!(left, f64::INFINITY, "{mode:?}");
+        }
     }
 
     #[test]

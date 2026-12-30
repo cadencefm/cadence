@@ -33,6 +33,19 @@ impl EnvNode {
         }
     }
 
+    /// Frames until the envelope closes by itself or is let go with its note, which has `note`
+    /// frames left. Infinite while something can start it again.
+    #[inline]
+    pub(in crate::modular_voice) fn frames_left(&self, note: f64) -> f64 {
+        if self.has_trig_in && !self.stopped {
+            return f64::INFINITY;
+        }
+        match self.current.trigger_mode {
+            TriggerMode::OneShot => self.env.frames_left(),
+            TriggerMode::Gate => self.env.frames_left().min(note),
+        }
+    }
+
     /// Close for good, whatever its trigger input does. A one-shot envelope has no release, so it
     /// closes over `fade_ms`.
     #[inline]

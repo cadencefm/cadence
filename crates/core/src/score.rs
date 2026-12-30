@@ -40,6 +40,15 @@ impl LiveWindow {
     }
 }
 
+/// The place in the song that one transport step plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SongStep {
+    /// Counts on past the end of a song that continues, and returns to an earlier step at a loop.
+    pub step: u64,
+    /// Where a loop starts over, how many steps its pass lasts.
+    pub repeats: Option<u64>,
+}
+
 /// One resolved chord tone attached to a `ScoreEvent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ResolvedChordTone {
@@ -309,8 +318,8 @@ pub struct ScoreWindow {
     pub(crate) notes: Arc<Notes>,
     /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
     pub step_bpm: Vec<f64>,
-    /// In a live window, the song step each slot plays. Empty for a whole arrangement.
-    pub(crate) song_steps: Vec<u64>,
+    /// In a live window, the place in the song each slot plays. Empty for a whole arrangement.
+    pub(crate) song_steps: Vec<SongStep>,
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Grouped by rack, zone and sampler. Read at note-on only.
@@ -457,17 +466,20 @@ impl ScoreWindow {
         }
     }
 
-    /// The song step that transport step `abs_step` plays, or `None` outside a live window. It
-    /// counts on past the end of a song that continues, and returns to an earlier step at a loop.
+    /// The place in the song that transport step `abs_step` plays, or `None` outside a live window.
     #[inline]
-    pub fn song_step(&self, abs_step: u64) -> Option<u64> {
+    pub fn song_step(&self, abs_step: u64) -> Option<SongStep> {
         if self.live_window.is_some() {
             return self.song_steps.get(self.step_slot(abs_step)?).copied();
         }
-        Some(
-            self.step_slot(abs_step)
-                .map_or(abs_step, |slot| slot as u64),
-        )
+        let step = self
+            .step_slot(abs_step)
+            .map_or(abs_step, |slot| slot as u64);
+        let starts_over = step == 0 && abs_step > 0;
+        Some(SongStep {
+            step,
+            repeats: starts_over.then_some(self.arrangement_steps() as u64),
+        })
     }
 
     /// Zero-allocation slice of all events (including sub-step events) firing during `abs_step`.

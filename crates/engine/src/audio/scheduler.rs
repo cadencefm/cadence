@@ -4,7 +4,7 @@ use cadence_core::dsp::mix_seed;
 use cadence_core::material::MAX_LINKS;
 use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, SongStep};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;
@@ -35,6 +35,15 @@ pub(super) enum StepAction {
     StopAt(u64),
     /// Trigger the score events for the returned absolute step and advance.
     Trigger(u64),
+}
+
+/// How the song leaves the place it was playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Departure {
+    /// It stops, or plays on from somewhere else.
+    Away,
+    /// A loop of this many steps starts over.
+    Repeat { steps: u64 },
 }
 
 /// A short decimal tempo can be represented by an integer number of
@@ -159,11 +168,17 @@ impl StepScheduler {
         self.clear_pending();
     }
 
-    /// Follow the song to `song_step`. True when that is a jump: a loop, a cue or a new place to
-    /// play from. Comparing steps finds each of them, so none has to announce itself.
-    pub(super) fn follow_song(&mut self, song_step: Option<u64>) -> bool {
-        let expected = std::mem::replace(&mut self.next_song_step, song_step.map(|step| step + 1));
-        expected.is_some() && song_step.is_some() && expected != song_step
+    /// Follow the song to its next step, and say how it got there if that was a jump: a loop, a cue
+    /// or a new place to play from. Comparing steps finds each of them, so none has to announce
+    /// itself.
+    pub(super) fn follow_song(&mut self, song_step: Option<SongStep>) -> Option<Departure> {
+        let next = song_step.map(|at| at.step + 1);
+        let expected = std::mem::replace(&mut self.next_song_step, next)?;
+        let at = song_step.filter(|at| at.step != expected)?;
+        Some(
+            at.repeats
+                .map_or(Departure::Away, |steps| Departure::Repeat { steps }),
+        )
     }
 
     #[inline]
