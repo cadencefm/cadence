@@ -543,19 +543,15 @@ fn a_sample_reversed_twice_is_the_recording_again() {
     let audio: Vec<f32> = (0..4_800)
         .map(|i| 1.8 * (i as f32 * 0.037).sin() * (i as f32 / 4_800.0))
         .collect();
-    for format in [
-        WavFormat::Pcm16 { dither: false },
-        WavFormat::Pcm24,
-        WavFormat::Float32,
+    for (format, rate) in [
+        (WavFormat::Pcm16 { dither: false }, 48_000),
+        (WavFormat::Pcm24, 48_000),
+        (WavFormat::Float32, 48_000),
+        (WavFormat::Pcm16 { dither: false }, 6_000),
     ] {
         let io = Arc::new(MemoryHostIo::new("/set"));
-        let recording = encode_wav_with_metadata_bytes(
-            &audio,
-            None,
-            48_000,
-            format,
-            &SampleMetadata::default(),
-        );
+        let recording =
+            encode_wav_with_metadata_bytes(&audio, None, rate, format, &SampleMetadata::default());
         io.insert_file("/set/samples/source.wav", recording.unwrap());
         let mut app = App::new_with_host_io(
             Project::demo(),
@@ -578,6 +574,7 @@ fn a_sample_reversed_twice_is_the_recording_again() {
         assert!(heard(&app) != original);
         app.press_keys(["q", "e", "3"]).unwrap();
         assert!(heard(&app) == original, "{format:?} lost something");
+        assert_eq!(app.sample_bank()[0].1.sample_rate, rate);
     }
 }
 

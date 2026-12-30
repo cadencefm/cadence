@@ -134,7 +134,7 @@ pub(crate) fn compute_fade_frames_for_cursor(
     if span == 0 {
         return 0;
     }
-    let sr = f64::from(sample_rate.max(8_000));
+    let sr = f64::from(sample_rate);
     if let Some(ms) = duration_ms {
         let raw = ((f64::from(ms.max(0.0)) / 1000.0) * sr).round() as usize;
         return raw.clamp(1, span);
@@ -1440,7 +1440,7 @@ impl App {
         let total_frames = sample.frames;
         ensure!(total_frames > 0, "Sample has zero audio frames");
         let (crop_start, crop_end) = smp.crop_bounds(total_frames);
-        let sr = sample.sample_rate.max(8_000);
+        let sr = sample.sample_rate;
 
         let mut updated_smp = smp.clone();
         let (new_left, new_right, suffix, summary_detail, reset_viewport) = match op {

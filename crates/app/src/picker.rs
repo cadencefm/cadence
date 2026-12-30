@@ -1915,7 +1915,7 @@ impl App {
             .loaded_sample_for(rack, zone, module)
             .with_context(|| self.sample_required())?;
         let total = sample.frames;
-        let sr = sample.sample_rate.max(8_000);
+        let sr = sample.sample_rate;
         let (crop_start, crop_end) = smp.crop_bounds(total);
         let has_crop = crop_start > 0 || crop_end < total;
         let trim_desc = if has_crop {
