@@ -379,7 +379,7 @@ impl App {
                     viewport.pattern_free_pan = false;
                     viewport.pattern_step_scroll = (viewport.position.step() / visible * visible)
                         .min(length.saturating_sub(visible));
-                    viewport.position.clear_pitch_lock();
+                    viewport.position.release_pitches();
                 } else if let Zoom::Scale(_, Some(anchor)) = change {
                     if !following {
                         viewport.pattern_step_scroll = anchor.origin(visible, length);
@@ -515,7 +515,7 @@ impl App {
                 viewport.set_pattern_v_zoom(next);
                 if (next - 1.0).abs() <= 1e-4 {
                     viewport.pattern_pitch_scroll = 0;
-                    viewport.position.clear_pitch_lock();
+                    viewport.position.release_pitches();
                 }
                 self.set_status(format!("Material Rack vertical zoom {:.0}%", next * 100.0));
             }

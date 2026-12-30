@@ -1307,7 +1307,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
 }
 
 #[test]
-fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
+fn painting_a_note_keeps_the_rows_still_and_spells_it_in_the_key() {
     let mut project = Project::empty();
     project.root_midi = 62; // D4 Minor (prefers flats: Bb, Eb, Db, Gb)
     project.scale = vec![0, 2, 3, 5, 7, 8, 10];
@@ -1331,7 +1331,6 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
         crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
         _ => panic!("expected Notes content"),
     };
-    assert!(!pat_before.pitch_viewport_locked);
 
     // Painting a high flat note (Db5 = 73) freezes the vertical pitch range instead of recentering,
     // and spells voice readout in flats (`Db5`, never `C#5`).
@@ -1346,20 +1345,118 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
             _ => None,
         })
         .expect("Pattern deck view");
-    let locked_range = match pat_after.content {
+    let painted_range = match pat_after.content {
         crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
         _ => panic!("expected Notes content"),
     };
     assert_eq!(
-        locked_range, initial_range,
+        painted_range, initial_range,
         "painting a note inside the visible frame must not shift pitch rows under pointer"
     );
-    assert!(pat_after.pitch_viewport_locked);
     let readout = pat_after.voice_readout.as_deref().unwrap_or("");
     assert!(
         readout.contains("D♭5") && !readout.contains("C#5") && !readout.contains("C♯5"),
         "D4 Minor toolbar readout must spell D♭5, got: {readout}"
     );
+}
+
+/// A phrase in the Material Rack with these `(step, pitch)` notes.
+fn phrase_app(notes: &[(u32, u8)]) -> App {
+    use cadence_core::music::NoteEvent;
+    let mut app = App::new_in_memory(Project::empty(), "rows.json".into()).unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Phrase".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: notes
+                .iter()
+                .map(|&(step, midi)| NoteEvent::midi(step, midi))
+                .collect(),
+        },
+    })
+    .unwrap();
+    let node = app.selected_node().unwrap();
+    app.apply(Action::SelectNode { node }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app
+}
+
+/// The pitches the Notes lens has rows for, and the one it keeps in the middle.
+fn pitch_window(app: &App) -> ((u8, u8), Option<u8>) {
+    let frame = app.frame_view(&AudioSnapshot::default(), "");
+    let content = frame.decks.iter().find_map(|deck| match &deck.view {
+        crate::view::DeckView::Pattern(pattern) => Some(&pattern.content),
+        _ => None,
+    });
+    let Some(crate::view::PatternContentView::Notes {
+        pitch_range,
+        pitch_center,
+        ..
+    }) = content
+    else {
+        panic!("expected notes, got {content:?}");
+    };
+    (*pitch_range, *pitch_center)
+}
+
+#[test]
+fn a_click_keeps_the_rows_still_and_a_key_brings_the_selected_note_back_to_the_middle() {
+    let mut app = phrase_app(&[(0, 60), (4, 66), (8, 84)]);
+    assert_eq!(pitch_window(&app).1, Some(60));
+    app.apply_pointer_op(MaterialOp::SelectPatternNote { step: 4, voice: 0 })
+        .unwrap();
+    assert_eq!(app.cursor(), 4);
+    assert_eq!(pitch_window(&app).1, Some(60));
+    app.move_selection(4);
+    assert_eq!(pitch_window(&app).1, Some(84));
+    app.apply_pointer_op(MaterialOp::ClickPatternNoteCell {
+        step: 2,
+        midi: 70,
+        voice: None,
+    })
+    .unwrap();
+    assert_eq!(pitch_window(&app).1, Some(84));
+}
+
+#[test]
+fn a_note_chosen_without_the_pointer_comes_back_into_view_after_the_lens_has_scrolled_away() {
+    let mut app = phrase_app(&[(0, 60), (1, 62), (2, 90)]);
+    let fitted = pitch_window(&app);
+    let scroll = |app: &mut App, rows| {
+        app.apply_pointer_op(DragOp::ScrollPatternPitches { rows })
+            .unwrap();
+        app.pattern_pitch_scroll()
+    };
+    // Both low notes are still in view, so stepping between them moves nothing.
+    assert_eq!(scroll(&mut app, 1), 1);
+    app.move_selection(1);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (1, 1));
+
+    // A drag that ended far above leaves only the high note in view.
+    assert_eq!(scroll(&mut app, -21), -20);
+    app.move_selection(1);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (2, -20));
+    app.move_selection(-2);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
+    assert_eq!(pitch_window(&app), fitted);
+
+    // A key that chooses no note leaves the lens alone. Undoing the drag brings its note back.
+    app.apply_pointer_op(DragOp::MovePatternNote {
+        from: PatternNoteSource::Hit {
+            step: 0,
+            midi: 60,
+            voice: 0,
+        },
+        to_step: 0,
+        to_midi: 110,
+    })
+    .unwrap();
+    assert_eq!(scroll(&mut app, -20), -20);
+    app.press_keys(["Shift+Space"]).unwrap();
+    assert_eq!(app.pattern_pitch_scroll(), -20);
+    app.press_keys(["Ctrl+z"]).unwrap();
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
+    assert_eq!(pitch_window(&app), fitted);
 }
 
 #[test]

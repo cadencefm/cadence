@@ -17,18 +17,18 @@ use cadence_app::layout::{MaterialRackTab, TileId};
 use cadence_app::view::ValueTrace;
 use cadence_app::view::{
     midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
-    PatternDeckView, PatternPlayhead, PlaybackUse, TransformStageView, UiModeKind, ValueUnit,
+    PatternDeckView, PatternPlayhead, PitchRows, PlaybackUse, TransformStageView, UiModeKind,
+    ValueUnit,
 };
 use std::f32::consts::TAU;
+use std::ops::RangeInclusive;
 
 /// Shared Piano Roll pitch-row layout calculator composed by both `decks/pattern.rs` rendering
 /// and `pointer.rs` coordinate hit-testing (`pattern_midi_at_y`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PianoRollPitchLayout {
-    pub lo: u8,
-    pub hi: u8,
+    pub shown: PitchRows,
     pub rows: usize,
-    pub top_row: usize,
     pub grid_y: f32,
     pub grid_h: f32,
     pub row_h: f32,
@@ -42,26 +42,18 @@ impl PianoRollPitchLayout {
         pitch_scroll: isize,
     ) -> Option<Self> {
         let PatternContentView::Notes {
-            steps, pitch_range, ..
+            pitch_range,
+            pitch_center,
+            ..
         } = &view.content
         else {
             return None;
-        };
-        let focused_midi = if view.pitch_viewport_locked {
-            None
-        } else {
-            steps.iter().find(|s| s.selected && s.active).map(|s| {
-                s.voices
-                    .iter()
-                    .find(|v| v.selected)
-                    .map_or(s.midi, |v| v.midi)
-            })
         };
         Some(Self::new(
             *pitch_range,
             bounds,
             v_zoom,
-            focused_midi,
+            *pitch_center,
             pitch_scroll,
         ))
     }
@@ -70,11 +62,10 @@ impl PianoRollPitchLayout {
         pitch_range: (u8, u8),
         grid: Rect,
         v_zoom: f32,
-        focused_midi: Option<u8>,
+        center: Option<u8>,
         pitch_scroll: isize,
     ) -> Self {
-        let (mut lo, mut hi) = pitch_range;
-        let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
+        let rows = usize::from(pitch_range.1.saturating_sub(pitch_range.0)) + 1;
         let vz = if v_zoom.is_finite() && v_zoom > 0.0 {
             v_zoom.clamp(0.5, 2.5)
         } else {
@@ -87,37 +78,11 @@ impl PianoRollPitchLayout {
         } else {
             (base_row_h * vz).clamp(5.0, 48.0)
         };
-        let visible_rows = (grid_h / row_h).floor().max(1.0) as usize;
-        let max_top = rows.saturating_sub(visible_rows);
-        let base_top = if max_top == 0 {
-            0
-        } else if pitch_scroll != 0 {
-            max_top / 2
-        } else if let Some(fm) = focused_midi {
-            let focus_row = hi.saturating_sub(fm.clamp(lo, hi)) as usize;
-            focus_row.saturating_sub(visible_rows / 2).min(max_top)
-        } else {
-            max_top / 2
-        };
-        let raw_top = base_top as isize + pitch_scroll;
-        let top_row = if raw_top < 0 {
-            let shift_up = ((-raw_top) as usize).min((127_u8.saturating_sub(hi)) as usize) as u8;
-            lo = lo.saturating_add(shift_up);
-            hi = hi.saturating_add(shift_up);
-            0
-        } else if raw_top > max_top as isize {
-            let shift_down = ((raw_top - max_top as isize) as usize).min(lo as usize) as u8;
-            lo = lo.saturating_sub(shift_down);
-            hi = hi.saturating_sub(shift_down);
-            max_top
-        } else {
-            raw_top as usize
-        };
+        let fitting = (grid_h / row_h + 1e-3).floor().max(1.0) as usize;
+        let shown = PitchRows::new(pitch_range, center, fitting, pitch_scroll);
         Self {
-            lo,
-            hi,
+            shown,
             rows,
-            top_row,
             grid_y: grid.y,
             grid_h,
             row_h,
@@ -126,12 +91,12 @@ impl PianoRollPitchLayout {
 
     #[inline]
     pub fn y_for_row(&self, r_idx: usize) -> f32 {
-        self.grid_y + (r_idx as f32 - self.top_row as f32) * self.row_h
+        self.grid_y + (r_idx as f32 - self.shown.top_row as f32) * self.row_h
     }
 
     #[inline]
     pub fn y_for_midi(&self, midi: u8) -> f32 {
-        let r_idx = self.hi.saturating_sub(midi) as usize;
+        let r_idx = self.shown.range.1.saturating_sub(midi) as usize;
         self.y_for_row(r_idx)
     }
 
@@ -139,8 +104,32 @@ impl PianoRollPitchLayout {
     pub fn midi_at_y(&self, y: f32) -> u8 {
         let rel_y = (y - self.grid_y).clamp(0.0, (self.grid_h - 1e-3).max(0.0));
         let row_offset = (rel_y / self.row_h.max(1.0)).floor().max(0.0) as usize;
-        let r_idx = (self.top_row + row_offset).min(self.rows.saturating_sub(1));
-        self.hi.saturating_sub(r_idx as u8).max(self.lo)
+        let r_idx = (self.shown.top_row + row_offset).min(self.rows.saturating_sub(1));
+        let (lo, hi) = self.shown.range;
+        hi.saturating_sub(r_idx as u8).max(lo)
+    }
+
+    /// The pitch a hand at `y` holds, kept within `pitches`, and the top pitch that keeps it in
+    /// view. Past the top or bottom the rows carry on at the same height.
+    pub fn reach(&self, y: f32, pitches: RangeInclusive<u8>) -> (u8, u8) {
+        let rows = |px: f32| (px / self.row_h.max(1.0)).ceil() as isize;
+        let past = if y < self.grid_y {
+            rows(self.grid_y - y)
+        } else {
+            -rows((y - self.grid_y - self.grid_h).max(0.0))
+        };
+        let (lo, hi) = pitches.into_inner();
+        let midi = isize::from(self.midi_at_y(y))
+            .saturating_add(past)
+            .clamp(lo.into(), hi.max(lo).into()) as u8;
+        let below = self.shown.fitting.min(self.rows) as u8 - 1;
+        let top = self.shown.top();
+        let top = match past {
+            0 => top,
+            1.. => top.max(midi),
+            _ => top.min(midi.saturating_add(below)),
+        };
+        (midi, top)
     }
 }
 
@@ -417,6 +406,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 compose_halo,
                 tuplet_split_prompt,
                 pitch_range,
+                pitch_center,
                 zone_labels,
             } => {
                 draw_notes_roll(
@@ -431,6 +421,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
                         compose_halo: compose_halo.as_ref(),
                         tuplet_split_prompt: *tuplet_split_prompt,
                         pitch_range: *pitch_range,
+                        pitch_center: *pitch_center,
                         zone_labels,
                         v_zoom,
                         pitch_scroll,
@@ -955,6 +946,7 @@ struct NotesRollData<'a> {
     compose_halo: Option<&'a ComposeContinuationView>,
     tuplet_split_prompt: bool,
     pitch_range: (u8, u8),
+    pitch_center: Option<u8>,
     zone_labels: &'a [(u8, String)],
     v_zoom: f32,
     pitch_scroll: isize,
@@ -1062,6 +1054,7 @@ fn draw_notes_roll(
         compose_halo,
         tuplet_split_prompt,
         pitch_range,
+        pitch_center,
         zone_labels,
         v_zoom,
         pitch_scroll,
@@ -1442,21 +1435,16 @@ fn draw_notes_roll(
             .find(|v| v.selected)
             .map_or(s.midi, |v| v.midi)
     });
-    let layout_focus_midi = if view.pitch_viewport_locked {
-        None
-    } else {
-        focused_midi
-    };
     let pitch_layout =
-        PianoRollPitchLayout::new(pitch_range, grid, v_zoom, layout_focus_midi, pitch_scroll);
-    let (lo, hi) = (pitch_layout.lo, pitch_layout.hi);
+        PianoRollPitchLayout::new(pitch_range, grid, v_zoom, pitch_center, pitch_scroll);
+    let (lo, hi) = pitch_layout.shown.range;
     let rows = pitch_layout.rows;
     let row_h = pitch_layout.row_h;
     let active_zone_midi = if has_zones { focused_midi } else { None };
     let root_zone_midi = zone_labels.first().map(|(m, _)| *m);
 
     dl.with_clip(grid, |dl| {
-        for r_idx in pitch_layout.top_row..rows {
+        for r_idx in pitch_layout.shown.top_row..rows {
             let midi = hi.saturating_sub(r_idx as u8);
             let y = pitch_layout.y_for_row(r_idx);
             if y >= grid.bottom() {
@@ -1501,7 +1489,7 @@ fn draw_notes_roll(
         roll_body.h,
     );
     dl.with_clip(gutter_clip, |dl| {
-        for r_idx in pitch_layout.top_row..rows {
+        for r_idx in pitch_layout.shown.top_row..rows {
             let midi = hi.saturating_sub(r_idx as u8);
             let y = pitch_layout.y_for_row(r_idx);
             if y >= grid.bottom() {
@@ -3386,7 +3374,6 @@ mod tests {
             selected_step_range: None,
             selected_pitch_range: None,
             selected_notes: Vec::new(),
-            pitch_viewport_locked: false,
             material_rack: None,
             transform_stage: None,
             content,
@@ -3424,6 +3411,7 @@ mod tests {
             compose_halo: None,
             tuplet_split_prompt: false,
             pitch_range: (55, 74),
+            pitch_center: None,
             zone_labels: Vec::new(),
         }
     }
@@ -3514,6 +3502,7 @@ mod tests {
                 compose_halo: None,
                 tuplet_split_prompt: false,
                 pitch_range: (55, 74),
+                pitch_center: None,
                 zone_labels: Vec::new(),
             },
         );
@@ -3763,6 +3752,7 @@ mod tests {
             compose_halo: None,
             tuplet_split_prompt: false,
             pitch_range: (35, 48),
+            pitch_center: None,
             zone_labels: vec![
                 (36, "Kick".into()),
                 (38, "Snare".into()),
@@ -4037,6 +4027,7 @@ mod tests {
             }),
             tuplet_split_prompt: true,
             pitch_range: (52, 76),
+            pitch_center: None,
             zone_labels: Vec::new(),
         };
         let mut pat = base_pattern_view("Notes", "SHARED DEFINITION", true, false, content);

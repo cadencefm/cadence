@@ -47,7 +47,9 @@ mod geometry;
 mod lens_hit;
 mod marquee;
 mod motion;
-use motion::{ControlDrag, MaterialDrag, SampleDrag, ScoreDrag, TimelineOrigin, WorkspaceDrag};
+use motion::{
+    ControlDrag, MaterialDrag, RollGrip, SampleDrag, ScoreDrag, TimelineOrigin, WorkspaceDrag,
+};
 mod patch;
 mod promote;
 mod scroll;
@@ -1110,80 +1112,35 @@ impl PointerController {
         dl: &DisplayList,
         theme: &Theme,
     ) -> Option<(Rect, Vec<Rect>)> {
-        let note_ghost = |note: Rect, dx: f32, dy: f32| {
-            let width = note.w.max(theme.stroke.hairline);
-            Rect::new(
-                note.x + dx + (note.w - width) * 0.5,
-                note.y + dy,
-                width,
-                note.h,
-            )
-        };
         match &self.active_drag {
             Some(ActiveDrag::Material(
                 _,
                 MaterialDrag::Note {
-                    source:
-                        PatternNoteSource::Hit {
-                            voice: origin_voice,
-                            ..
-                        },
                     cur_step,
                     cur_midi,
                     origin_step,
                     origin_midi,
-                    step_w,
-                    row_h,
                     duplicate_on_drop: true,
-                    body_bounds,
+                    grip,
                     ..
                 },
             )) if (*cur_step, *cur_midi) != (*origin_step, *origin_midi) => {
-                let dx = (*cur_step as isize - *origin_step as isize) as f32 * *step_w;
-                let dy = (i16::from(*origin_midi) - i16::from(*cur_midi)) as f32 * *row_h;
-                let mut rects = Vec::new();
-                for entry in dl.hits().entries() {
-                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice }) =
-                        entry.target
-                    {
-                        if step == *origin_step
-                            && midi == *origin_midi
-                            && voice == *origin_voice
-                            && !HitShape::Rect(entry.bounds.intersect(*body_bounds)).is_empty()
-                        {
-                            rects.push(note_ghost(entry.bounds, dx, dy));
-                            break;
-                        }
-                    }
-                }
-                (!rects.is_empty()).then_some((*body_bounds, rects))
+                let steps = *cur_step as isize - *origin_step as isize;
+                let semitones = i16::from(*cur_midi) - i16::from(*origin_midi);
+                let ghosts = grip.ghosts(steps, semitones, theme.stroke.hairline);
+                (!ghosts.is_empty()).then_some((grip.body, ghosts))
             }
             Some(ActiveDrag::Material(
                 _,
                 MaterialDrag::MultiNote {
-                    selected_notes,
-                    applied_delta: (ds, dm),
-                    step_w,
-                    row_h,
+                    applied_delta: (steps, semitones),
                     duplicate_on_drop: true,
-                    body_bounds,
+                    grip,
                     ..
                 },
-            )) if (*ds, *dm) != (0, 0) => {
-                let dx = *ds as f32 * *step_w;
-                let dy = -(*dm as f32) * *row_h;
-                let mut rects = Vec::new();
-                for entry in dl.hits().entries() {
-                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
-                    {
-                        if selected_notes.binary_search(&(step, midi)).is_ok()
-                            && !HitShape::Rect(entry.bounds.intersect(*body_bounds)).is_empty()
-                        {
-                            rects.push(note_ghost(entry.bounds, dx, dy));
-                        }
-                    }
-                }
-                (!rects.is_empty()).then_some((*body_bounds, rects))
+            )) if (*steps, *semitones) != (0, 0) => {
+                let ghosts = grip.ghosts(*steps, *semitones, theme.stroke.hairline);
+                (!ghosts.is_empty()).then_some((grip.body, ghosts))
             }
             Some(ActiveDrag::Score(
                 _,

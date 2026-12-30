@@ -757,14 +757,25 @@ impl DragStart<'_> {
                 let body_bounds = pattern_canvas_at(hits, origin, PatternHit::PianoRollBody)?;
                 let pat = find_pattern_view_for_tile(frame, tile)?;
                 let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
-                let step_w = pattern_step_width(body_bounds, pat);
-                let row_h = crate::decks::pattern::PianoRollPitchLayout::from_view(
+                let rows = crate::decks::pattern::PianoRollPitchLayout::from_view(
                     body_bounds,
                     pat,
                     v_zoom,
                     pitch_scroll,
-                )?
-                .row_h;
+                )?;
+                let grip = |held: &dyn Fn(usize, u8, usize) -> bool| {
+                    let notes = hits.entries().iter().filter(|entry| {
+                        matches!(entry.target, HitTarget::Pattern(PatternHit::NoteBar { step, midi, voice })
+                            if held(step, midi, voice))
+                            && !HitShape::Rect(entry.bounds.intersect(body_bounds)).is_empty()
+                    });
+                    RollGrip::new(
+                        body_bounds,
+                        pat,
+                        &rows,
+                        notes.map(|entry| entry.bounds).collect(),
+                    )
+                };
                 let grab_step = pattern_unclamped_step_at_x(body_bounds, origin[0], pat);
                 if pat.selected_notes.len() > 1
                     && pat.selected_notes.binary_search(&(step, midi)).is_ok()
@@ -795,17 +806,16 @@ impl DragStart<'_> {
                         .unwrap_or(midi);
                     return promote(MaterialDrag::MultiNote {
                         tile,
-                        selected_notes: pat.selected_notes.clone(),
                         origin_step: grab_step,
                         origin_midi: midi,
                         bounds_step: (min_s, max_s),
                         bounds_midi: (min_m, max_m),
                         period: pat.period.max(1),
                         applied_delta: (0, 0),
-                        step_w,
-                        row_h,
                         duplicate_on_drop: press_mods.alt,
-                        body_bounds,
+                        grip: grip(&|step, midi, _| {
+                            pat.selected_notes.binary_search(&(step, midi)).is_ok()
+                        }),
                     });
                 }
                 promote(MaterialDrag::Note {
@@ -816,10 +826,8 @@ impl DragStart<'_> {
                     cur_midi: midi,
                     origin_step: step,
                     origin_midi: midi,
-                    step_w,
-                    row_h,
                     duplicate_on_drop: press_mods.alt,
-                    body_bounds,
+                    grip: grip(&|s, m, v| (s, m, v) == (step, midi, voice)),
                 })
             }
             HitTarget::Pattern(PatternHit::NoteResizeRight { step, voice, .. }) => {

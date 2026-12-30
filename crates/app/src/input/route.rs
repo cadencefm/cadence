@@ -45,7 +45,7 @@ impl App {
         let before = self.capture_cursor_follow_snapshot();
         self.reset_active_overlay_scroll_for_key(key);
         let workspace_key = self.overlays().is_empty();
-        let res = self.evaluate_responder_stack(key, sustain_notes);
+        let res = self.showing_chosen_note(|app| app.evaluate_responder_stack(key, sustain_notes));
         if workspace_key && !self.overlays().is_empty() {
             self.overlays_mut().begin_keyboard_session();
         }

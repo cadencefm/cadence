@@ -600,6 +600,10 @@ impl App {
         self.workspace().sample()
     }
 
+    /// How far the active Notes lens is scrolled, in rows.
+    pub fn pattern_pitch_scroll(&self) -> isize {
+        self.workspace().pattern_state().pattern_pitch_scroll
+    }
     pub fn score_viewport(&self) -> &layout::ScoreLensState {
         self.workspace().score_state()
     }
