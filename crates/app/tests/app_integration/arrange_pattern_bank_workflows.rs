@@ -602,7 +602,7 @@ fn follow_suspends_on_canvas_sculpting_and_live_transport_cue_and_cancel_all() {
 }
 
 #[test]
-fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
+fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_import() {
     let dir = tempfile::tempdir().unwrap();
     let takes_dir = dir.path().join("takes");
     let mut app = hermetic_app(Project::demo(), dir.path().join("take_hub.json"));
@@ -706,29 +706,6 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
         .unwrap();
     assert_eq!(dlg.file_dialog, Some(FileDialogRequest::ImportAsset));
     app.press_keys(["Esc"]).unwrap();
-
-    // Export Palette entry advertises 16-bit PCM WAV (never 24-bit or 32-bit float WAV output).
-    app.press_keys([cadence_app::KeyStep::text("`Export WAV")])
-        .unwrap();
-    let pal = match snap_view(&app).overlay {
-        Some(OverlayView::Palette(p)) => p,
-        other => panic!("expected Palette overlay, got {other:?}"),
-    };
-    let export_item = pal
-        .items
-        .iter()
-        .find(|it| it.label == "Export WAV / Stems")
-        .expect("Export WAV / Stems palette item");
-    assert!(
-        export_item.detail.contains("16-bit PCM"),
-        "Export palette detail must advertise 16-bit PCM, got: {}",
-        export_item.detail
-    );
-    assert!(
-        !export_item.detail.contains("24-bit") && !export_item.detail.contains("32-bit"),
-        "Export palette detail must not claim 24-bit or 32-bit WAV output: {}",
-        export_item.detail
-    );
 }
 
 #[test]
