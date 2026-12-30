@@ -32,6 +32,17 @@ impl EnvNode {
             stopped: false,
         }
     }
+
+    /// Close for good, whatever its trigger input does. A one-shot envelope has no release, so it
+    /// closes over `fade_ms`.
+    #[inline]
+    pub(in crate::modular_voice) fn close(&mut self, sample_rate: f64, fade_ms: f64) {
+        self.stopped = true;
+        match self.current.trigger_mode {
+            TriggerMode::OneShot => self.env.close_over(sample_rate, fade_ms),
+            TriggerMode::Gate => self.env.release(),
+        }
+    }
 }
 
 impl VoiceModule for EnvNode {

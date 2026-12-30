@@ -1692,6 +1692,7 @@ mod tests {
             for intent in self.queued.drain(..) {
                 match intent {
                     TransportIntent::Play { playing } => self.heard.playing = playing,
+                    TransportIntent::FadeSources => {}
                     TransportIntent::Seek { step } | TransportIntent::Reset { step } => {
                         self.heard.absolute_step = step;
                         self.heard.next_step = step;

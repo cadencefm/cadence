@@ -329,16 +329,26 @@ impl VoicePool {
             })
     }
 
-    /// Stop the recordings the transport started. Notes played by hand and auditions don't
-    /// depend on it.
-    pub(super) fn stop_samplers(&mut self) {
+    /// The transport feeds recordings to the notes it started, so they end when it stops. Notes
+    /// played by hand and auditions don't depend on it.
+    pub(super) fn end_transport_recordings(&mut self) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
-                if voice.origin == VoiceOrigin::Sequencer {
-                    voice.modular.stop_samplers();
+                if voice.origin == VoiceOrigin::Sequencer && voice.modular.has_sampler() {
+                    voice.end_sources();
                 }
             }
         }
+    }
+
+    /// End every source that is sounding, however it was started. What it feeds rings on.
+    pub(super) fn end_sources(&mut self) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
+                voice.end_sources();
+            }
+        }
+        self.held_notes.fill(HeldNotes::default());
     }
 
     pub(super) fn release_all_live(&mut self) {

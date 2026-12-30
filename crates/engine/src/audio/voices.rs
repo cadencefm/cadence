@@ -225,6 +225,14 @@ impl Voice {
     }
 
     #[inline]
+    pub(super) fn end_sources(&mut self) {
+        if self.active {
+            self.modular.end_sources();
+        }
+        self.live_key = None;
+    }
+
+    #[inline]
     pub(super) fn choke(&mut self, sample_rate: f64) {
         if self.active {
             self.modular.choke(sample_rate);

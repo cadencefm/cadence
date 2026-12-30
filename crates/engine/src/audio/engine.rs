@@ -527,12 +527,13 @@ impl Engine {
                 if playing {
                     self.shared.clear_overload_latch();
                 } else {
-                    self.voice_pool.stop_samplers();
+                    self.voice_pool.end_transport_recordings();
                 }
                 self.shared.playing.store(playing, Ordering::Release);
             }
             TransportIntent::Seek { step } => self.seek_to_step(step),
             TransportIntent::Reset { step } => self.hard_reset(step, sequence),
+            TransportIntent::FadeSources => self.voice_pool.end_sources(),
         }
     }
 
@@ -689,9 +690,7 @@ impl Engine {
             return;
         }
         if tag == 5 {
-            if let Some(intent) = unpack_transport_intent(event.packed >> 3) {
-                self.apply_transport(intent, event.sequence);
-            }
+            self.apply_transport(unpack_transport_intent(event.packed >> 3), event.sequence);
             return;
         }
         if tag == 4 {

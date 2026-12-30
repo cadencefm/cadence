@@ -222,6 +222,8 @@ pub struct ModularVoice {
     fallback_env: f64,
     fallback_releasing: bool,
     fallback_release_coeff: f64,
+    /// Every source has been told to end, so nothing may start another.
+    sources_ended: bool,
     sampler_only: bool,
     sampler_only_one_shot: bool,
     any_sampler_has_trig_in: bool,
@@ -296,6 +298,7 @@ impl ModularVoice {
             fallback_env: 0.0,
             fallback_releasing: false,
             fallback_release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
+            sources_ended: false,
             sampler_only: false,
             sampler_only_one_shot: false,
             any_sampler_has_trig_in: false,
@@ -726,18 +729,6 @@ impl ModularVoice {
             })
     }
 
-    fn any_lifetime_env_one_shot(&self) -> bool {
-        self.lifetime_envs[..self.lifetime_env_count]
-            .iter()
-            .any(|&slot| {
-                matches!(
-                    self.nodes.get(usize::from(slot)),
-                    Some(ModuleNode::Env(node))
-                        if node.current.trigger_mode == TriggerMode::OneShot
-                )
-            })
-    }
-
     /// Stage 2 of zero-allocation trigger/retarget: initialize or smoothly retarget
     /// all module DSP states in place after trigger-time ModLanes and P-locks are applied.
     pub fn finalize_trigger(&mut self, start: VoiceStart, is_retarget: bool, request_legato: bool) {
@@ -815,6 +806,7 @@ impl ModularVoice {
         self.fallback_env = 1.0;
         self.fallback_releasing = false;
         self.fallback_release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sr);
+        self.sources_ended = false;
 
         let clock = if start.clock_seconds.is_finite() {
             start.clock_seconds.max(0.0)
@@ -988,13 +980,9 @@ impl ModularVoice {
     /// Standard note-off release: honors `TriggerMode::OneShot` envelopes and
     /// `Sampler.one_shot` pads so one-shots finish their natural decay.
     pub fn note_off(&mut self) {
-        if self.active && !self.sampler_only_one_shot {
-            self.release();
+        if !self.active || self.sampler_only_one_shot {
+            return;
         }
-    }
-
-    /// Begin the release, unless every envelope shaping the note runs its full course.
-    fn release(&mut self) {
         let has_lifetime_envs = self.lifetime_env_count > 0;
         if has_lifetime_envs && self.all_lifetime_envs_one_shot(false) {
             return;
@@ -1024,28 +1012,41 @@ impl ModularVoice {
         }
     }
 
-    /// Stop reading recordings, as the transport stops. An envelope that shapes the note closes
-    /// over the recording as it would at the end of the note. A one-shot envelope never closes
-    /// early, so under one, or with no envelope, the recording fades out and whatever it feeds
-    /// rings on. Voices without a recording play on.
-    pub fn stop_samplers(&mut self) {
-        if !self.active || self.sampler_slot_count == 0 {
+    /// End every source in this voice and let whatever they feed ring on. An envelope that shapes
+    /// the note closes over its sources with its own release, or a short fade when it is one-shot
+    /// and has none. Without one, recordings fade out where they are read, and other sources end
+    /// as they do at the end of the note.
+    pub fn end_sources(&mut self) {
+        if !self.active {
             return;
         }
-        if self.lifetime_env_count > 0 {
-            if !self.released {
-                self.release();
-            }
-            if !self.any_lifetime_env_one_shot() {
-                return;
+        let sr = self.sample_rate;
+        let enveloped = self.lifetime_env_count > 0;
+        self.released = true;
+        self.sources_ended = true;
+        for node in &mut self.nodes[..self.op_count] {
+            node.on_note_off(enveloped);
+        }
+        let closing = if enveloped {
+            &self.lifetime_envs[..self.lifetime_env_count]
+        } else {
+            &self.sampler_slots[..self.sampler_slot_count]
+        };
+        for &slot in closing {
+            match self.nodes.get_mut(usize::from(slot)) {
+                Some(ModuleNode::Env(node)) => node.close(sr, FAST_RELEASE_MS),
+                Some(node) => node.on_force_release(sr, decay_coeff_60db_ms(FAST_RELEASE_MS, sr)),
+                None => {}
             }
         }
-        let rel_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, self.sample_rate);
-        for &slot in &self.sampler_slots[..self.sampler_slot_count] {
-            if let Some(node) = self.nodes.get_mut(usize::from(slot)) {
-                node.on_force_release(self.sample_rate, rel_coeff);
-            }
+        if !enveloped && !self.sampler_only {
+            self.fallback_releasing = true;
         }
+    }
+
+    /// Whether this voice reads a recording.
+    pub fn has_sampler(&self) -> bool {
+        self.sampler_slot_count > 0
     }
 
     /// Fast ~3.5 ms choke fade for drum-kit choke groups (cancels pending bursts & pre-delay).
@@ -1400,7 +1401,7 @@ impl ModularVoice {
             let auto_finish_on_samplers = self.sampler_only && !self.any_sampler_has_trig_in;
             envs_done || (auto_finish_on_samplers && samplers_done)
         } else if self.sampler_only {
-            if self.any_sampler_has_trig_in {
+            if self.any_sampler_has_trig_in && !self.sources_ended {
                 samplers_done && self.released && self.fallback_env <= TAIL_SILENCE_FLOOR_F64
             } else {
                 samplers_done

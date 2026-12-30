@@ -1310,10 +1310,10 @@ fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations(
     assert!((peaks[0] - peaks[2]).abs() < 0.01, "{peaks:?}");
 }
 
-#[test]
-fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
-    use cadence_core::rack::{LfoModule, ResonatorMode, ResonatorModule};
-    let rate = 24_000u32;
+/// One rack for each way a source can be shaped, whether it still sounds just after its sources
+/// end, and whether it plays on when only the transport's recordings do.
+fn racks_with_every_kind_of_source() -> Vec<(&'static str, RackPatch, bool, bool)> {
+    use cadence_core::rack::{LfoModule, LfoShape, ResonatorMode, ResonatorModule};
     let rack = |modules: Vec<ModuleKind>, cables: &[(u16, u16, InPort)]| {
         let mut rack = RackPatch::default_sampler();
         rack.panel_pins.clear();
@@ -1352,8 +1352,7 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
         ..ResonatorModule::default()
     });
 
-    // Whether each is still heard just after Stop, and later while its 8 s note goes on.
-    for (name, rack, rings, plays_on) in [
+    vec![
         (
             "one-shot",
             rack(vec![sampler(true), out()], &bare),
@@ -1373,6 +1372,30 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
                 &[(1, 2, InPort::In), (3, 1, InPort::TrigIn)],
             ),
             false,
+            false,
+        ),
+        (
+            "sample under an envelope that retriggers itself",
+            rack(
+                vec![
+                    sampler(false),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(180.0),
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 8.0,
+                        ..LfoModule::default()
+                    }),
+                ],
+                &[
+                    (1, 2, InPort::In),
+                    (2, 3, InPort::In),
+                    (4, 2, InPort::Cv),
+                    (5, 4, InPort::TrigIn),
+                ],
+            ),
+            true,
             false,
         ),
         (
@@ -1414,7 +1437,19 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
             false,
         ),
         ("synth", RackPatch::default_synth(), true, true),
-    ] {
+    ]
+}
+
+struct SourceStage {
+    engine: Engine,
+    shared: Arc<Shared>,
+    rate: u32,
+}
+
+impl SourceStage {
+    /// A song holding one long note on `rack`, whose samples are 20 s of a 220 Hz tone.
+    fn new(name: &str, rack: RackPatch) -> Self {
+        let rate = 24_000;
         let mut hit = note(0, 1);
         hit.gate = NoteGate::new(64.0).unwrap();
         let mut project = rack_project(64, vec![hit], rack);
@@ -1423,50 +1458,100 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
         let sample = synthetic_sample(rate as usize * 20, rate, 220.0);
         let bank = vec![(module_sample_key(1, 1, 1), sample)];
         let shared = Shared::new_arc();
-        let mut engine = Engine::new(
-            project
-                .compile()
-                .unwrap_or_else(|e| panic!("{name}: {e:#}")),
-            bank,
+        let score = project
+            .compile()
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let engine = Engine::new(score, bank, rate, Arc::clone(&shared));
+        Self {
+            engine,
+            shared,
             rate,
-            Arc::clone(&shared),
-        );
-        let listen = |engine: &mut Engine, ms: u32| {
-            (0..ms * rate / 1_000).fold(0.0_f32, |peak, _| {
-                let [l, r] = engine.next_frame();
-                peak.max(l.abs()).max(r.abs())
-            })
-        };
-        let set_playing = |engine: &mut Engine, playing| {
-            assert!(shared.push_transport(TransportIntent::Play { playing }));
-            crate::test_heap::assert_no_heap_operations(|| engine.poll_controls());
-        };
-        let heard = |peak: f32| peak > 0.003;
+        }
+    }
 
-        set_playing(&mut engine, true);
-        assert!(heard(listen(&mut engine, 300)), "{name} never sounded");
-        set_playing(&mut engine, false);
-        listen(&mut engine, 20);
-        assert_eq!(
-            heard(listen(&mut engine, 60)),
-            rings,
-            "{name} just after Stop"
-        );
-        listen(&mut engine, 2_500);
-        assert_eq!(
-            heard(listen(&mut engine, 100)),
-            plays_on,
-            "{name} long after Stop"
-        );
+    fn heard_within(&mut self, ms: u32) -> bool {
+        (0..ms * self.rate / 1_000).fold(0.0_f32, |peak, _| {
+            let [l, r] = self.engine.next_frame();
+            peak.max(l.abs()).max(r.abs())
+        }) > 0.003
+    }
+
+    fn next_step(&self) -> u64 {
+        self.shared.output.next_step.load(Ordering::Acquire)
+    }
+
+    fn send(&mut self, intent: TransportIntent) {
+        assert!(self.shared.push_transport(intent));
+        crate::test_heap::assert_no_heap_operations(|| self.engine.poll_controls());
+    }
+
+    fn key(&mut self, action: KeyAction, midi: u8) {
+        assert!(self.shared.push_note(action, 1, midi, 0.9, None));
+        self.engine.poll_controls();
+    }
+}
+
+#[test]
+fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
+    for (name, rack, rings, plays_on) in racks_with_every_kind_of_source() {
+        let mut stage = SourceStage::new(name, rack);
+        stage.send(TransportIntent::Play { playing: true });
+        assert!(stage.heard_within(300), "{name} never sounded");
+        stage.send(TransportIntent::Play { playing: false });
+        stage.heard_within(20);
+        assert_eq!(stage.heard_within(60), rings, "{name} just after Stop");
+        stage.heard_within(2_500);
+        assert_eq!(stage.heard_within(100), plays_on, "{name} long after Stop");
 
         // Notes played by hand don't depend on the transport.
-        assert!(shared.push_note(KeyAction::Press, 1, 60, 0.9, None));
-        engine.poll_controls();
-        assert!(heard(listen(&mut engine, 200)), "{name} ignored a key");
-        set_playing(&mut engine, false);
-        listen(&mut engine, 2_500);
-        assert!(heard(listen(&mut engine, 100)), "{name} lost a held key");
+        stage.key(KeyAction::Press, 60);
+        assert!(stage.heard_within(200), "{name} ignored a key");
+        stage.send(TransportIntent::Play { playing: false });
+        stage.heard_within(2_500);
+        assert!(stage.heard_within(100), "{name} lost a held key");
     }
+}
+
+#[test]
+fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
+    for (name, rack, rings, _) in racks_with_every_kind_of_source() {
+        for by_hand in [false, true] {
+            let mut stage = SourceStage::new(name, rack.clone());
+            if by_hand {
+                stage.key(KeyAction::Press, 60);
+            } else {
+                stage.send(TransportIntent::Play { playing: true });
+            }
+            assert!(stage.heard_within(300), "{name} never sounded");
+            let step = stage.next_step();
+            stage.send(TransportIntent::FadeSources);
+            assert_eq!(stage.next_step(), step, "{name} moved the playhead");
+            assert_eq!(stage.shared.playing.load(Ordering::Acquire), !by_hand);
+            stage.heard_within(20);
+            assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
+            stage.heard_within(2_500);
+            assert!(!stage.heard_within(100), "{name} long after the fade");
+            assert_eq!(stage.next_step() > step, !by_hand, "{name} playback");
+
+            stage.key(KeyAction::Press, 62);
+            assert!(stage.heard_within(200), "{name} ignored the next key");
+        }
+    }
+}
+
+#[test]
+fn fading_sources_forgets_held_keys() {
+    let mut rack = RackPatch::default_synth();
+    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
+    let mut stage = SourceStage::new("mono", rack);
+    stage.key(KeyAction::Press, 60);
+    stage.key(KeyAction::Press, 64);
+    assert!(stage.heard_within(200));
+    stage.send(TransportIntent::FadeSources);
+    stage.heard_within(2_500);
+    // Letting go of the newer key would otherwise return to the older one.
+    stage.key(KeyAction::Release, 64);
+    assert!(!stage.heard_within(200));
 }
 
 #[test]

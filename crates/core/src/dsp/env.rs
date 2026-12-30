@@ -111,12 +111,18 @@ impl AdsrState {
     /// Fast ~3.5 ms choke fade for drum-kit choke groups.
     #[inline]
     pub fn choke(&mut self, sample_rate: f64) {
+        self.close_over(sample_rate, CHOKE_MS);
+    }
+
+    /// Close from the current level over `ms` instead of the envelope's own release.
+    #[inline]
+    pub fn close_over(&mut self, sample_rate: f64, ms: f64) {
         if self.stage != AdsrStage::Done {
             let sr = sanitize_sample_rate(sample_rate);
-            let frames = (CHOKE_MS * 0.001 * sr).round().max(1.0) as u64;
+            let frames = (ms * 0.001 * sr).round().max(1.0) as u64;
             self.stage = AdsrStage::Release;
             self.release_frames = frames;
-            self.release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+            self.release_coeff = decay_coeff_60db_ms(ms, sr);
             self.remaining = frames;
         }
     }
@@ -644,6 +650,13 @@ impl ModularEnv {
     /// Fast ~3.5 ms choke fade for drum-kit choke groups. Cancels pending delay and bursts.
     #[inline]
     pub fn choke(&mut self, sample_rate: f64) {
+        self.close_over(sample_rate, CHOKE_MS);
+    }
+
+    /// Close from the current level over `ms`, in either trigger mode. Cancels pending delay and
+    /// bursts.
+    #[inline]
+    pub fn close_over(&mut self, sample_rate: f64, ms: f64) {
         let sr = sanitize_sample_rate(sample_rate);
         self.delay_remaining = 0;
         self.bursts_left = 0;
@@ -661,11 +674,11 @@ impl ModularEnv {
                     EnvMode::Adsr => {
                         self.adsr.level = self.level;
                         self.adsr.stage = AdsrStage::Attack;
-                        self.adsr.choke(sr);
+                        self.adsr.close_over(sr, ms);
                     }
                     EnvMode::HoldDecay => {
                         self.hd_level = self.level;
-                        self.hd_release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+                        self.hd_release_coeff = decay_coeff_60db_ms(ms, sr);
                         self.hd_releasing = true;
                         self.hd_done = false;
                     }
@@ -674,10 +687,10 @@ impl ModularEnv {
             return;
         }
         match self.params.mode {
-            EnvMode::Adsr => self.adsr.choke(sr),
+            EnvMode::Adsr => self.adsr.close_over(sr, ms),
             EnvMode::HoldDecay => {
                 if !self.hd_done {
-                    self.hd_release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+                    self.hd_release_coeff = decay_coeff_60db_ms(ms, sr);
                     self.hd_releasing = true;
                 }
             }

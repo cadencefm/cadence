@@ -59,21 +59,22 @@ pub(super) fn pack_transport_intent(intent: TransportIntent) -> u64 {
         TransportIntent::Play { playing } => 1 | (u64::from(playing) << 2),
         TransportIntent::Seek { step } => 2 | ((step & TRANSPORT_STEP_MASK) << 2),
         TransportIntent::Reset { step } => 3 | ((step & TRANSPORT_STEP_MASK) << 2),
+        TransportIntent::FadeSources => 0,
     }
 }
 
-pub(super) fn unpack_transport_intent(bits: u64) -> Option<TransportIntent> {
+pub(super) fn unpack_transport_intent(bits: u64) -> TransportIntent {
     match bits & 0b11 {
-        1 => Some(TransportIntent::Play {
+        1 => TransportIntent::Play {
             playing: bits & 4 != 0,
-        }),
-        2 => Some(TransportIntent::Seek {
+        },
+        2 => TransportIntent::Seek {
             step: (bits >> 2) & TRANSPORT_STEP_MASK,
-        }),
-        3 => Some(TransportIntent::Reset {
+        },
+        3 => TransportIntent::Reset {
             step: (bits >> 2) & TRANSPORT_STEP_MASK,
-        }),
-        _ => None,
+        },
+        _ => TransportIntent::FadeSources,
     }
 }
 
