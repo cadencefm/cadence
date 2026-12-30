@@ -1336,6 +1336,7 @@ fn main() {
             dropped_frames: 0,
             capture_start_step: 0,
             capture_end_step: 0,
+            capture_span: Default::default(),
         };
         app.observe_snapshot(&snap);
 

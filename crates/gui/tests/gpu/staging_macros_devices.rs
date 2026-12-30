@@ -922,6 +922,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             dropped_frames: 0,
             capture_start_step: 16,
             capture_end_step: 0,
+            capture_span: Default::default(),
         };
         app.observe_snapshot(&healthy_snap);
         let fv_audio_ok = app.frame_view(&healthy_snap, "CoreAudio · 48 kHz");

@@ -408,6 +408,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
                 capture_phase: CapturePhase::Armed,
                 capture_start_step: 16,
                 capture_end_step: 48,
+                capture_span: Default::default(),
                 captured_frames: 0,
                 dropped_frames: 0,
             },

@@ -1644,50 +1644,7 @@ impl AudioRuntime {
         if !self.shared.alive.load(Ordering::Acquire) {
             bail!("audio runtime is shut down");
         }
-        // Reset consumer read cursor to current write head before arming.
-        self.shared
-            .capture_phase
-            .store(CapturePhase::Idle as u8, Ordering::Release);
-        self.shared.capture_spsc.reset_consumer_to_head();
-        self.shared
-            .output
-            .capture_end_step
-            .store(0, Ordering::Release);
-        self.shared
-            .capture_quantized
-            .store(spec.quantized, Ordering::Relaxed);
-        self.shared
-            .capture_punch_in_step
-            .store(spec.punch_in_step, Ordering::Release);
-        self.shared
-            .capture_has_punch_out
-            .store(spec.punch_out_step.is_some(), Ordering::Release);
-        self.shared
-            .capture_punch_out_step
-            .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
-        self.shared
-            .capture_tail_frames
-            .store(spec.tail_frames, Ordering::Release);
-
-        if spec.quantized {
-            self.shared
-                .output
-                .capture_start_step
-                .store(spec.punch_in_step, Ordering::Release);
-            self.shared
-                .capture_phase
-                .store(CapturePhase::Armed as u8, Ordering::Release);
-        } else {
-            let cur_step = self.shared.output.next_step.load(Ordering::Acquire);
-            self.shared
-                .output
-                .capture_start_step
-                .store(cur_step, Ordering::Release);
-            self.shared
-                .capture_phase
-                .store(CapturePhase::Recording as u8, Ordering::Release);
-        }
-        self.shared.refresh_monitoring_active();
+        self.shared.arm_capture(spec);
         Ok(())
     }
 
@@ -1695,41 +1652,20 @@ impl AudioRuntime {
     /// latency tail frames when a hardware input stream is running) or disarm if
     /// still waiting for punch-in.
     pub fn stop_capture(&self) -> CapturePhase {
-        let phase = CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire));
-        match phase {
+        match self.shared.capture_phase() {
             CapturePhase::Armed => {
                 self.shared
                     .capture_phase
                     .store(CapturePhase::Idle as u8, Ordering::Release);
                 self.shared.refresh_monitoring_active();
-                CapturePhase::Idle
             }
             CapturePhase::Recording => {
-                let end_step = self.shared.output.next_step.load(Ordering::Acquire);
-                self.shared
-                    .output
-                    .capture_end_step
-                    .store(end_step, Ordering::Release);
-                let input_running =
-                    AudioInputStatus::from_u8(self.shared.input.status.load(Ordering::Acquire))
-                        == AudioInputStatus::Running;
-                let has_tail = self.shared.capture_tail_frames.load(Ordering::Acquire) > 0;
-                let next = if input_running && has_tail {
-                    CapturePhase::Finishing
-                } else {
-                    CapturePhase::Idle
-                };
-                let _ = self.shared.capture_phase.compare_exchange(
-                    CapturePhase::Recording as u8,
-                    next as u8,
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                );
-                self.shared.refresh_monitoring_active();
-                CapturePhase::from_u8(self.shared.capture_phase.load(Ordering::Acquire))
+                let now = self.shared.output.next_step.load(Ordering::Acquire);
+                self.shared.close_capture(now, None);
             }
-            other => other,
+            CapturePhase::Idle | CapturePhase::Finishing => {}
         }
+        self.shared.capture_phase()
     }
 
     /// Immediately seal a `Recording` or `Finishing` capture without discarding

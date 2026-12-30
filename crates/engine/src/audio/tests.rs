@@ -4075,7 +4075,7 @@ fn input_monitor_drain_scales_watermarks_and_ramp_for_high_sr_and_large_buffers(
 #[test]
 fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     use crate::audio::input::{process_input_slice, InputMeterState};
-    use cadence_core::runtime::{AudioInputStatus, CaptureArmSpec, CapturePhase};
+    use cadence_core::runtime::{AudioInputStatus, CaptureArmSpec, CapturePhase, CaptureSpan};
 
     // 120 BPM @ 16 kHz -> 16th step = 2000 frames exact.
     let sr = 16_000_u32;
@@ -4088,31 +4088,13 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
     let mut in_state = InputMeterState::new(sr);
 
-    // Configure quantized punch-in at step 4, punch-out at step 8, 64 tail frames.
-    let spec = CaptureArmSpec {
+    // Configure quantized punch-in at step 4, punch-out at step 8, 4 ms late.
+    shared.arm_capture(CaptureArmSpec {
         quantized: true,
         punch_in_step: 4,
         punch_out_step: Some(8),
-        tail_frames: 64,
-    };
-    shared
-        .capture_quantized
-        .store(spec.quantized, Ordering::Relaxed);
-    shared
-        .capture_punch_in_step
-        .store(spec.punch_in_step, Ordering::Release);
-    shared
-        .capture_has_punch_out
-        .store(spec.punch_out_step.is_some(), Ordering::Release);
-    shared
-        .capture_punch_out_step
-        .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
-    shared
-        .capture_tail_frames
-        .store(spec.tail_frames, Ordering::Release);
-    shared
-        .capture_phase
-        .store(CapturePhase::Armed as u8, Ordering::Release);
+        latency_trim_ms: 4.0,
+    });
 
     // Prime input stream status as Running with pre-punch audio (must NOT be captured).
     let pre_audio = vec![0.9_f32; 256 * 2];
@@ -4162,12 +4144,16 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
         CapturePhase::Finishing
     );
 
-    // Feed 100 more stereo frames: only 64 tail frames are captured, then Finishing -> Idle!
-    let tail_in = vec![0.25_f32; 100 * 2];
+    // The input runs late by its own 256-frame block and the 4 ms, and the 400-frame block it now
+    // arrives in can straddle the end. Nothing past that is kept.
+    let late = 256 + 64;
+    let tail = late + 400;
+    let tail_in = vec![0.25_f32; 1_000 * 2];
     process_input_slice(&mut in_state, &shared, &tail_in, 2, sr);
     let done_tel = shared.read_input_telemetry();
     assert_eq!(done_tel.capture_phase, CapturePhase::Idle);
-    assert_eq!(done_tel.captured_frames, 464);
+    assert_eq!(done_tel.captured_frames, 400 + tail);
+    assert_eq!(done_tel.capture_span.latency, late as i32);
 
     // Test finalize_recording_wav: positive trim, negative pad, edge ramps, atomic 24-bit WAV + Symphonia decode.
     let dir = tempfile::tempdir().unwrap();
@@ -4180,7 +4166,16 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
 
     // Positive latency trim (200 frames trimmed from head).
     let trimmed_wav = dir.path().join("take_trimmed.wav");
-    let stats_trim = finalize_recording_wav(&raw, 48_000, 200, &trimmed_wav).unwrap();
+    let stats_trim = finalize_recording_wav(
+        &raw,
+        48_000,
+        CaptureSpan {
+            latency: 200,
+            length: None,
+        },
+        &trimmed_wav,
+    )
+    .unwrap();
     assert_eq!(stats_trim.frames, 4600);
     assert_eq!(stats_trim.sample_rate, 48_000);
     assert!(
@@ -4216,7 +4211,16 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
 
     // Negative latency trim (-128 frames prepends 128 silent frames).
     let padded_wav = dir.path().join("take_padded.wav");
-    let stats_pad = finalize_recording_wav(&raw, 48_000, -128, &padded_wav).unwrap();
+    let stats_pad = finalize_recording_wav(
+        &raw,
+        48_000,
+        CaptureSpan {
+            latency: -128,
+            length: None,
+        },
+        &padded_wav,
+    )
+    .unwrap();
     assert_eq!(stats_pad.frames, 4928);
     let loaded_pad =
         cadence_core::sampler::load_sample_file(&padded_wav, Some("./take_padded.wav".into()))
@@ -7244,4 +7248,5 @@ fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_ch
 mod automation;
 mod layers;
 mod rack_filter;
+mod recording;
 mod render_latency;

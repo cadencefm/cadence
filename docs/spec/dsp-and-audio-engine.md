@@ -114,7 +114,7 @@ An explicit take tail adds musical time. Draining lookahead adds no time to the 
 
 Write every WAV through `cadence_core::wav`. It owns the sample formats, their limits and their rounding.
 
-- **Working files.** Sample edits and bounces are 32-bit float. They keep every 16-bit and 24-bit level exactly along with peaks above full scale, so no chain of edits rounds or clips a recording. Audio recordings are 24-bit.
+- **Working files.** Sample edits and bounces are 32-bit float. They keep every 16-bit and 24-bit level exactly along with peaks above full scale, so no chain of edits rounds or clips a recording. Audio recordings are 24-bit. A recording fixes its round-trip delay at punch-in and moves both ends by it. When the song starts and ends the recording, it lasts exactly as long as the song played, whatever the input's rate and block size.
 - **Exports.** Songs, stems and takes are 16-bit, 24-bit or 32-bit float, as the musician chooses. Only the integer formats limit a sample to full scale.
 - **Dither.** A 16-bit export adds triangular (TPDF) dither of one step either way unless the musician turns it off. Each file has a fixed seed of its own, so a render repeats byte for byte and the noise in a set of stems is independent.
 - **Peaks.** Measure the mix before the format limits it. Report every file that went over and how far, because a stem can go over when the full mix doesn't. Warn before writing a format that would clip a Master that has gone over during playback.

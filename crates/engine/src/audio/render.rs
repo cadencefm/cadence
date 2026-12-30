@@ -11,7 +11,7 @@ use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::{BarMap, Project};
 use cadence_core::mixer::{EffectKind, LiveFlags};
 use cadence_core::runtime::{
-    sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
+    sort_sample_bank, CaptureSpan, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_SAMPLE_RATE,
 };
 use cadence_core::score::ScoreWindow;
@@ -993,31 +993,27 @@ pub struct RecordedWavStats {
     pub full_scale_samples: u64,
 }
 
-/// Apply round-trip latency compensation (`trim_leading_frames > 0` skips leading frames,
-/// `< 0` prepends bounded silence), smooth 1.5 ms edge micro-ramps to prevent clicks, and
+/// Cut a recording to its `span`, smooth 1.5 ms edge micro-ramps to prevent clicks, and
 /// atomically publish a new 24-bit stereo WAV recording without replacing an existing file.
 pub fn finalize_recording_wav(
     frames: &[[f32; 2]],
     sample_rate: u32,
-    trim_leading_frames: isize,
+    span: CaptureSpan,
     dest: impl AsRef<Path>,
 ) -> Result<RecordedWavStats> {
     ensure!(
         !frames.is_empty(),
         "No audio frames were captured for recording"
     );
-    let mut processed: Vec<[f32; 2]> = if trim_leading_frames > 0 {
-        let skip = (trim_leading_frames as usize).min(frames.len().saturating_sub(1));
-        frames[skip..].to_vec()
-    } else if trim_leading_frames < 0 {
-        let pad = ((-trim_leading_frames) as usize).min(sample_rate as usize);
-        let mut out = Vec::with_capacity(pad + frames.len());
-        out.resize(pad, [0.0, 0.0]);
-        out.extend_from_slice(frames);
-        out
-    } else {
-        frames.to_vec()
-    };
+    let early = usize::try_from(span.latency)
+        .unwrap_or(0)
+        .min(frames.len() - 1);
+    let silence = span.latency.min(0).unsigned_abs().min(sample_rate) as usize;
+    let length = span.length.map_or(usize::MAX, |length| length as usize);
+    let mut processed: Vec<[f32; 2]> = std::iter::repeat_n([0.0; 2], silence)
+        .chain(frames[early..].iter().copied())
+        .take(length)
+        .collect();
 
     // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
     let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
@@ -1068,10 +1064,10 @@ mod tests {
         let frames = [[0.25, -0.25]; 64];
         let fx = crate::test_fixtures::kitchen_sink_fixture(8_000);
 
-        finalize_recording_wav(&frames, 8_000, 0, &dest).unwrap();
+        finalize_recording_wav(&frames, 8_000, CaptureSpan::default(), &dest).unwrap();
         let recorded = std::fs::read(&dest).unwrap();
         for err in [
-            finalize_recording_wav(&frames, 8_000, 4, &dest).unwrap_err(),
+            finalize_recording_wav(&frames, 8_000, CaptureSpan::default(), &dest).unwrap_err(),
             render_bounce_wav(&fx.score, fx.samples.clone(), 0, 1, &dest, 8_000).unwrap_err(),
         ] {
             assert!(err.to_string().contains("already exists"), "{err:#}");

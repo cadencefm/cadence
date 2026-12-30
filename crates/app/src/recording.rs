@@ -55,8 +55,6 @@ pub struct RecordingRequest {
     pub punch_in_song_step: u32,
     /// Optional absolute transport step for automatic punch-out (loop end or fixed bar count).
     pub punch_out_abs_step: Option<u64>,
-    /// Manual latency compensation trim in milliseconds copied from `UserConfig`.
-    pub latency_trim_ms: f32,
     /// Lock-free capture gate specification handed to `AudioRuntime::arm_capture`.
     pub arm_spec: CaptureArmSpec,
 }
@@ -337,31 +335,11 @@ impl App {
             }
         };
 
-        let inv = &self.capture().devices().inventory;
-        let in_sr = inv
-            .active_input_sample_rate
-            .max(self.capture().recording().input_sample_rate)
-            .max(self.effective_audio_sample_rate(0));
-        let in_ms = if inv.active_input_buffer_frames > 0 && in_sr > 0 {
-            inv.active_input_buffer_frames as f32 * 1000.0 / in_sr as f32
-        } else {
-            0.0
-        };
-        let out_sr = self.effective_audio_sample_rate(0);
-        let out_ms = if inv.active_buffer_frames > 0 && out_sr > 0 {
-            inv.active_buffer_frames as f32 * 1000.0 / out_sr as f32
-        } else {
-            0.0
-        };
-        let total_lat_ms = (in_ms + out_ms + self.config().audio_input_latency_ms).max(0.0);
-        let tail_frames =
-            ((f64::from(total_lat_ms) * f64::from(in_sr) / 1000.0).round() as u32).min(in_sr);
-
         let arm_spec = CaptureArmSpec {
             quantized,
             punch_in_step: punch_in_abs_step,
             punch_out_step: punch_out_abs_step,
-            tail_frames,
+            latency_trim_ms: self.config().audio_input_latency_ms,
         };
         let request = RecordingRequest {
             mode,
@@ -375,7 +353,6 @@ impl App {
             punch_in_abs_step,
             punch_in_song_step,
             punch_out_abs_step,
-            latency_trim_ms: self.config().audio_input_latency_ms,
             arm_spec,
         };
 
