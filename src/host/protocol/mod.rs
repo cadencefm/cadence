@@ -778,7 +778,6 @@ pub struct RenderReportDto<'a> {
     pub output: RenderSignalReportDto,
     pub tail: RenderSignalReportDto,
     pub tail_start_frame: u64,
-    pub tail_end_frame: u64,
 }
 
 impl<'a> From<&'a cadence_engine::audio::RenderReport> for RenderReportDto<'a> {
@@ -797,7 +796,6 @@ impl<'a> From<&'a cadence_engine::audio::RenderReport> for RenderReportDto<'a> {
             output: RenderSignalReportDto::from(&report.output),
             tail: RenderSignalReportDto::from(&report.tail),
             tail_start_frame: report.tail_start_frame,
-            tail_end_frame: report.tail_end_frame,
         }
     }
 }

@@ -12,7 +12,7 @@ This specification defines Cadence's pure DSP library (`cadence-core::dsp`), the
 
 ## 1. `cadence-core::dsp` — Single Mathematical Source of Truth
 
-All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, spatial DSP, pan laws, fader tapers, dB math, meter ballistics, waveform peak/RMS binning, edge fade ramps, and PCM quantization live once in `crates/core/src/dsp/` with **zero I/O, zero `serde`, and zero heap allocation on audio paths**. Both `cadence-engine` (real-time and offline audio) and `cadence-app` (visualizer curves and readouts) compose `cadence-core::dsp` exclusively — never duplicating DSP or metering math downstream.
+All audio synthesis, filtering, waveshaping, bit-crushing/decimation, dynamics, spatial DSP, pan laws, fader tapers, dB math, meter ballistics, waveform peak/RMS binning, and PCM quantization live once in `crates/core/src/dsp/` with **zero I/O, zero `serde`, and zero heap allocation on audio paths**. Both `cadence-engine` (real-time and offline audio) and `cadence-app` (visualizer curves and readouts) compose `cadence-core::dsp` exclusively — never duplicating DSP or metering math downstream.
 
 | Module | Real-Time Processors | Shared Analytical / Math & UI SPOTs |
 | :--- | :--- | :--- |
@@ -108,7 +108,7 @@ A single validated rack can match up to 32 layers. Each uses one voice in the sh
 
 Listen, Bounce, song, take and stem renders emit exactly the requested musical interval. The mixer aligns parallel paths, then the renderer skips the initial device latency and drains the pending output with silent input. No further score events fire. A take that changes routing finishes the old path before the new one starts. A continuous musical delay keeps its place across that change.
 
-An explicit take tail adds musical time. Draining lookahead adds no time to the file. Float samples and bar meters cover the compensated interval before conversion. A rendered file ends with one 5 ms linear fade to silence, so the last float sample may be audible even though the file ends in silence. Dither comes after the fade.
+An explicit take tail adds musical time. Draining lookahead adds no time to the file. Float samples and bar meters cover the compensated interval before conversion. A rendered file and a recording hold exactly the samples of their interval, with no fade added at either end, so a loop repeats without a dip and stems still add up to the mix at their last sample. A sound that is still ringing where the file stops is cut there.
 
 ### Audio files
 

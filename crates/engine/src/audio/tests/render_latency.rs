@@ -254,7 +254,7 @@ fn downstream_lookahead_does_not_change_upstream_measurements() {
 }
 
 #[test]
-fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
+fn listen_bounce_and_stems_share_one_compensated_cut_down_to_the_last_sample() {
     const RATE: u32 = 48_000;
     let mut project = passage(0);
     project.bpm = cadence_core::domain::Bpm::new(240.0).unwrap();
@@ -281,8 +281,8 @@ fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
     assert_eq!(bars[0].peak(), source.peak());
     assert_eq!(bars[0].rms(), source.rms());
     assert!(float[47_999][0] > 0.1);
-    assert_eq!(expected[47_999], [0; 2]);
-    assert!(expected[47_940][0] > 0);
+    assert_eq!(expected[47_999], float[47_999].map(quantize_pcm_i16));
+    assert_eq!(expected[47_999], expected[47_940]);
 
     let bounced = render_bounce_wav(&score, bank.clone(), 0, 16, &bounce, RATE).unwrap();
     assert_eq!(bounced.mix, report.mix);

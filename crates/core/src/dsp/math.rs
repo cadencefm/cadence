@@ -1089,62 +1089,6 @@ pub fn peak_follower_step(prev: f32, abs_sample: f32, decay: f32) -> f32 {
     }
 }
 
-/// Linear fade-out gain in `[0.0, 1.0]` for frame index `idx` within a tail of `fade_frames` frames.
-#[inline]
-pub fn linear_fade_out_gain(idx: usize, fade_frames: usize) -> f32 {
-    if fade_frames == 0 {
-        return 1.0;
-    }
-    let rem = fade_frames.saturating_sub(idx);
-    (rem as f32 / fade_frames as f32).clamp(0.0, 1.0)
-}
-
-/// Apply an in-place linear fade-out over the final `fade_frames` of a stereo buffer.
-pub fn apply_stereo_fade_out(samples: &mut [[f32; 2]], fade_frames: usize) {
-    let fade = fade_frames.min(samples.len());
-    if fade == 0 {
-        return;
-    }
-    let start = samples.len() - fade;
-    for (idx, frame) in samples[start..].iter_mut().enumerate() {
-        let g = linear_fade_out_gain(idx, fade);
-        frame[0] *= g;
-        frame[1] *= g;
-    }
-}
-
-/// Apply in-place linear fade-in and fade-out ramps at the edges of a stereo buffer.
-pub fn apply_stereo_edge_fades(
-    samples: &mut [[f32; 2]],
-    fade_in_frames: usize,
-    fade_out_frames: usize,
-) {
-    let total = samples.len();
-    if total == 0 {
-        return;
-    }
-    let half = total / 2;
-    let fade_in = fade_in_frames.min(half);
-    if fade_in > 0 {
-        let denom = fade_in as f32;
-        for (i, frame) in samples[..fade_in].iter_mut().enumerate() {
-            let g = i as f32 / denom;
-            frame[0] *= g;
-            frame[1] *= g;
-        }
-    }
-    let fade_out = fade_out_frames.min(half);
-    if fade_out > 0 {
-        let start = total - fade_out;
-        let denom = fade_out as f32;
-        for (i, frame) in samples[start..].iter_mut().enumerate() {
-            let g = (fade_out - 1 - i) as f32 / denom;
-            frame[0] *= g;
-            frame[1] *= g;
-        }
-    }
-}
-
 /// Cubic Hermite smoothstep (`3t² - 2t³`) over `[0.0, 1.0]`, sanitizing non-finite inputs to `0.0`.
 #[inline]
 pub fn smoothstep_f32(t: f32) -> f32 {
@@ -1214,18 +1158,6 @@ mod tests {
         assert!((one_pole_alpha_secs(0.6, 0.6) - (1.0 - (-1.0_f64).exp())).abs() < 1e-12);
         assert_eq!(peak_follower_step(1e-10, 0.0, 0.5), 0.0);
         assert_eq!(lerp_stereo_f32([0.0, 2.0], [2.0, 0.0], 0.5), [1.0, 1.0]);
-        let mut buf = [[1.0_f32, -1.0]; 4];
-        apply_stereo_fade_out(&mut buf, 2);
-        assert_eq!(buf[0], [1.0, -1.0]);
-        assert_eq!(buf[2], [1.0, -1.0]);
-        assert!((buf[3][0] - 0.5).abs() < 1e-6);
-        let mut edge = [[1.0_f32, 1.0]; 6];
-        apply_stereo_edge_fades(&mut edge, 2, 2);
-        assert_eq!(edge[0], [0.0, 0.0]);
-        assert!((edge[1][0] - 0.5).abs() < 1e-6);
-        assert_eq!(edge[2], [1.0, 1.0]);
-        assert!((edge[4][0] - 0.5).abs() < 1e-6);
-        assert_eq!(edge[5], [0.0, 0.0]);
         assert!((step_seconds_at_bpm(120.0) - 0.125).abs() < 1e-12);
         assert!((step_seconds_at_bpm(f64::NAN) - 0.125).abs() < 1e-12);
         assert_eq!(smoothstep_f32(0.0), 0.0);

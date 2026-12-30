@@ -4154,7 +4154,7 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     assert_eq!(done_tel.captured_frames, 400 + tail);
     assert_eq!(done_tel.capture_span.latency, late as i32);
 
-    // Test finalize_recording_wav: positive trim, negative pad, edge ramps, atomic 24-bit WAV + Symphonia decode.
+    // Test finalize_recording_wav: positive trim, negative pad, exact samples, atomic 24-bit WAV + Symphonia decode.
     let dir = tempfile::tempdir().unwrap();
     let raw: Vec<[f32; 2]> = (0..4800)
         .map(|i| {
@@ -4190,23 +4190,16 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
     assert_eq!(reader.spec().bits_per_sample, 24);
     assert_eq!(reader.spec().sample_format, hound::SampleFormat::Int);
 
-    // Verify cadence-core's Symphonia loader decodes the 24-bit WAV cleanly with fade-in/out edge ramps!
+    // Verify cadence-core's Symphonia loader decodes the 24-bit WAV cleanly, with every sample as it was captured.
     let loaded =
         cadence_core::sampler::load_sample_file(&trimmed_wav, Some("./take_trimmed.wav".into()))
             .unwrap();
     assert_eq!(loaded.frames, 4600);
     assert_eq!(loaded.channels, 2);
     assert_eq!(loaded.sample_rate, 48_000);
-    assert!(
-        loaded.left[0].abs() < 1e-4,
-        "first frame must be ramped from 0 to avoid clicks: {}",
-        loaded.left[0]
-    );
-    assert!(
-        loaded.left[loaded.frames - 1].abs() < 1e-4,
-        "final frame must be ramped to 0 to avoid clicks: {}",
-        loaded.left[loaded.frames - 1]
-    );
+    for (stored, captured) in loaded.left.iter().zip(&raw[200..]) {
+        assert!((stored - captured[0]).abs() < 1e-6, "{stored} {captured:?}");
+    }
 
     // Negative latency trim (-128 frames prepends 128 silent frames).
     let padded_wav = dir.path().join("take_padded.wav");
@@ -4225,7 +4218,8 @@ fn quantized_capture_gate_and_24bit_wav_latency_finalization() {
         cadence_core::sampler::load_sample_file(&padded_wav, Some("./take_padded.wav".into()))
             .unwrap();
     assert_eq!(loaded_pad.frames, 4928);
-    assert!(loaded_pad.left[..128].iter().all(|&s| s.abs() < 1e-5));
+    assert!(loaded_pad.left[..128].iter().all(|&s| s == 0.0));
+    assert!((loaded_pad.left[128 + 27] - raw[27][0]).abs() < 1e-6);
 }
 
 #[test]

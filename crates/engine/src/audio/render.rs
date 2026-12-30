@@ -4,8 +4,7 @@ use super::shared::*;
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::dsp::{
-    apply_stereo_edge_fades, linear_fade_out_gain, pcm_i16_level, quantize_pcm_i16,
-    sanitize_sample, StereoSignalMeter, AUDIO_SUB_BLOCK_FRAMES,
+    pcm_i16_level, quantize_pcm_i16, sanitize_sample, StereoSignalMeter, AUDIO_SUB_BLOCK_FRAMES,
 };
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::{BarMap, Project};
@@ -89,11 +88,10 @@ pub struct RenderReport {
     pub mix: RenderSignalReport,
     /// The samples as the file stores them. A render that writes no file measures them at 16 bits.
     pub output: RenderSignalReport,
-    /// Last 500 ms, excluding the final 10 ms so the exporter fade cannot hide
-    /// an unfinished effect/release tail. Frame bounds are half-open.
+    /// The last 500 ms, from `tail_start_frame` to the end. A release or an effect that is still
+    /// ringing where the file stops shows here.
     pub tail: RenderSignalReport,
     pub tail_start_frame: u64,
-    pub tail_end_frame: u64,
 }
 
 impl From<StereoSignalMeter> for RenderSignalReport {
@@ -196,7 +194,7 @@ pub fn render_schedule_pcm(
 
 /// Renders `steps` steps from `start_step` into memory, returning both the
 /// report and raw sanitized 32-bit float stereo frames directly from the
-/// production engine (before final WAV fade/quantization).
+/// production engine (before quantization).
 pub fn render_schedule_f32(
     schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
@@ -359,7 +357,7 @@ fn render_one_of_several(
 }
 
 /// Render a half-open range of zero-based song bars, optionally to WAV. Measure each
-/// float interval before the export fade and quantization, in the same pass
+/// float interval before quantization, in the same pass
 /// that measures the encoded PCM. Only the per-bar meters stay in memory.
 pub fn render_bar_range_report(
     score: &ScoreWindow,
@@ -650,8 +648,8 @@ impl<'a> RenderPlan<'a> {
         frames
             .try_reserve_exact(usize::try_from(self.frames)?)
             .context("Allocating render frames")?;
-        let report = self.render(|stereo, faded| {
-            let pcm = faded.map(quantize_pcm_i16);
+        let report = self.render(|stereo| {
+            let pcm = stereo.map(quantize_pcm_i16);
             frames.push(select(stereo, pcm));
             Ok(pcm.map(pcm_i16_level))
         })?;
@@ -660,9 +658,9 @@ impl<'a> RenderPlan<'a> {
 
     /// Render without keeping the audio, showing each float frame to `observe`.
     fn measure(self, mut observe: impl FnMut([f32; 2])) -> Result<RenderReport> {
-        self.render(|stereo, faded| {
+        self.render(|stereo| {
             observe(stereo);
-            Ok(faded.map(|sample| pcm_i16_level(quantize_pcm_i16(sample))))
+            Ok(stereo.map(|sample| pcm_i16_level(quantize_pcm_i16(sample))))
         })
     }
 
@@ -683,18 +681,18 @@ impl<'a> RenderPlan<'a> {
             dither_stream,
         };
         write_stereo_wav(output.destination, spec, |wav| {
-            self.render(|stereo, faded| {
+            self.render(|stereo| {
                 observe(stereo);
-                wav.write_frame(faded)
+                wav.write_frame(stereo)
             })
         })
     }
 
-    /// Run the engine over the plan. `store` receives each float frame and the same frame with
-    /// the end fade, and returns what it stored.
+    /// Run the engine over the plan. `store` receives each float frame and returns what it
+    /// stored.
     fn render(
         mut self,
-        mut store: impl FnMut([f32; 2], [f32; 2]) -> Result<[f64; 2]>,
+        mut store: impl FnMut([f32; 2]) -> Result<[f64; 2]>,
     ) -> Result<RenderReport> {
         let Self {
             initial: first,
@@ -706,21 +704,17 @@ impl<'a> RenderPlan<'a> {
         } = self;
         let changes = std::mem::take(&mut self.changes);
         let engine = self.start(Shared::new_arc());
-        let fade_frames = end_fade_frames(sample_rate);
         let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
-        let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
         let mut mix = StereoSignalMeter::default();
         let mut output = StereoSignalMeter::default();
         let mut tail = StereoSignalMeter::default();
         let mut index = 0u64;
         let (racks, effects) = engine.render_interval(frames, changes, |raw| {
             let stereo = raw.map(sanitize_sample);
-            let fade = end_fade_gain(index, frames, fade_frames);
-            let faded = stereo.map(|sample| sample * fade);
-            let stored = store(stereo, faded)?;
-            mix.observe_frame(faded);
+            let stored = store(stereo)?;
+            mix.observe_frame(stereo);
             output.observe_stored(stored);
-            if (tail_start_frame..tail_end_frame).contains(&index) {
+            if index >= tail_start_frame {
                 tail.observe_stored(stored);
             }
             index += 1;
@@ -741,23 +735,8 @@ impl<'a> RenderPlan<'a> {
             output: output.into(),
             tail: tail.into(),
             tail_start_frame,
-            tail_end_frame,
         })
     }
-}
-
-#[inline]
-fn end_fade_frames(sample_rate: u32) -> usize {
-    (sample_rate as usize / 200).max(1)
-}
-
-#[inline]
-fn end_fade_gain(index: u64, total_frames: u64, fade_frames: usize) -> f32 {
-    if fade_frames == 0 || total_frames.saturating_sub(index) > fade_frames as u64 {
-        return 1.0;
-    }
-    let rem_after = total_frames.saturating_sub(index).saturating_sub(1) as usize;
-    linear_fade_out_gain(fade_frames.saturating_sub(rem_after), fade_frames)
 }
 
 /// Render an exact step span `[start_step, start_step + steps)` from `score` to a stereo WAV
@@ -944,20 +923,14 @@ fn render_stems_inner(
     })
 }
 
-/// Write captured frames as a 16-bit WAV to measure, with the same short fade at the end as a
-/// render.
+/// Write captured frames as a 16-bit WAV to measure.
 pub fn write_stereo_wav_16bit(
     destination: &Destination,
     sample_rate: u32,
     frames: &[[f32; 2]],
 ) -> Result<RenderSignalReport> {
-    let total = frames.len() as u64;
-    let fade_frames = end_fade_frames(sample_rate);
-    let faded = frames.iter().enumerate().map(|(index, &stereo)| {
-        let fade = end_fade_gain(index as u64, total, fade_frames);
-        stereo.map(|sample| sample * fade)
-    });
-    Ok(write_frames(destination, PLAIN_PCM16, sample_rate, faded)?.into())
+    let frames = frames.iter().copied();
+    Ok(write_frames(destination, PLAIN_PCM16, sample_rate, frames)?.into())
 }
 
 /// Write `frames` and measure them as the file stores them.
@@ -993,7 +966,7 @@ pub struct RecordedWavStats {
     pub full_scale_samples: u64,
 }
 
-/// Cut a recording to its `span`, smooth 1.5 ms edge micro-ramps to prevent clicks, and
+/// Cut a recording to its `span` and
 /// atomically publish a new 24-bit stereo WAV recording without replacing an existing file.
 pub fn finalize_recording_wav(
     frames: &[[f32; 2]],
@@ -1010,19 +983,16 @@ pub fn finalize_recording_wav(
         .min(frames.len() - 1);
     let silence = span.latency.min(0).unsigned_abs().min(sample_rate) as usize;
     let length = span.length.map_or(usize::MAX, |length| length as usize);
-    let mut processed: Vec<[f32; 2]> = std::iter::repeat_n([0.0; 2], silence)
+    let recorded: Vec<[f32; 2]> = std::iter::repeat_n([0.0; 2], silence)
         .chain(frames[early..].iter().copied())
         .take(length)
         .collect();
 
-    // Short 1.5 ms edge ramps eliminate start/stop clicks while keeping musical transients intact.
-    let ramp = ((f64::from(sample_rate) * 0.0015).round() as usize).min(processed.len() / 4);
-    apply_stereo_edge_fades(&mut processed, ramp, ramp);
     let stored = write_frames(
         &Destination::unused(dest.as_ref()),
         WavFormat::Pcm24,
         sample_rate,
-        processed.iter().copied(),
+        recorded.iter().copied(),
     )?;
     let [peak_left_db, peak_right_db] = stored.peak().map(cadence_core::dsp::lin_to_db_f64);
     Ok(RecordedWavStats {
