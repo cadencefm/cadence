@@ -774,6 +774,7 @@ pub struct RenderReportDto<'a> {
     pub frames: u64,
     pub racks: Vec<RenderRackReportDto<'a>>,
     pub effects: Vec<RenderEffectReportDto>,
+    pub mix: RenderSignalReportDto,
     pub output: RenderSignalReportDto,
     pub tail: RenderSignalReportDto,
     pub tail_start_frame: u64,
@@ -792,6 +793,7 @@ impl<'a> From<&'a cadence_engine::audio::RenderReport> for RenderReportDto<'a> {
                 .iter()
                 .map(RenderEffectReportDto::from)
                 .collect(),
+            mix: RenderSignalReportDto::from(&report.mix),
             output: RenderSignalReportDto::from(&report.output),
             tail: RenderSignalReportDto::from(&report.tail),
             tail_start_frame: report.tail_start_frame,
@@ -945,6 +947,7 @@ fn finish_state_response(
                 "peak_right_db": summary.peak_right_db,
                 "rms_db": summary.rms_db,
                 "clips": summary.clips,
+                "depth": summary.format.depth().slug(),
                 "sample_rate": summary.sample_rate,
             });
         }

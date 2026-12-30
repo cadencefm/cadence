@@ -15,6 +15,7 @@ use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{write_wav_with_metadata, SampleData, SampleLibrary, SampleMetadata};
 use cadence_core::store::{self, BundleReport};
 use cadence_core::take::{Take, TakeJournalSink};
+use cadence_core::wav::WavFormat;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -279,6 +280,7 @@ pub fn write_sine_wav(
         &samples,
         right,
         sample_rate,
+        WavFormat::Pcm16 { dither: false },
         &SampleMetadata::default(),
     )
     .expect("write synthetic sine WAV");
@@ -311,6 +313,7 @@ pub fn write_decay_wav(
         &samples,
         right,
         sample_rate,
+        WavFormat::Pcm16 { dither: false },
         &SampleMetadata::default(),
     )
     .expect("write synthetic decay WAV");

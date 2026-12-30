@@ -98,6 +98,11 @@ pub fn execute_export_request(
     export: &cadence_app::ExportRequest,
 ) -> Result<cadence_app::ExportSummary> {
     use cadence_app::ExportSource;
+    let output = cadence_engine::audio::WavOutput {
+        destination: &export.destination,
+        format: export.format,
+        sample_rate: export.sample_rate,
+    };
     let (report, files_written) = match export.source {
         ExportSource::ActiveTake => {
             let (scores, start_step, steps) = {
@@ -116,8 +121,7 @@ pub fn execute_export_request(
                 segment_banks,
                 start_step,
                 steps,
-                &export.destination,
-                export.sample_rate,
+                output,
             )?;
             (report, 1usize)
         }
@@ -138,8 +142,7 @@ pub fn execute_export_request(
                         start_step,
                         steps.max(min_steps),
                         app.sample_bank(),
-                        &export.destination,
-                        export.sample_rate,
+                        output,
                     )?;
                     (report, 1usize)
                 }
@@ -151,10 +154,9 @@ pub fn execute_export_request(
                             app.flags(),
                             &grooves,
                             app.sample_bank(),
-                            &export.destination,
+                            output,
                             start_step,
                             steps.max(min_steps),
-                            export.sample_rate,
                         )?;
                     let count = 1 + stems.stem_paths.len();
                     (stems.master_report, count)
@@ -163,23 +165,25 @@ pub fn execute_export_request(
         }
     };
     let duration_sec = report.frames as f64 / f64::from(report.sample_rate.max(1));
-    let rms = ((report.output.rms[0] * report.output.rms[0]
-        + report.output.rms[1] * report.output.rms[1])
-        * 0.5)
-        .sqrt();
+    let mix = &report.mix;
+    let over = mix.peak.iter().any(|&peak| peak > 1.0);
     Ok(cadence_app::ExportSummary {
         target: export.destination.path().display().to_string(),
         files_written,
         duration_sec,
-        peak_left_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[0]),
-        peak_right_db: cadence_core::dsp::lin_to_db_f64(report.output.peak[1]),
-        rms_db: cadence_core::dsp::lin_to_db_f64(rms),
-        clips: report.output.full_scale_samples,
+        peak_left_db: cadence_core::dsp::lin_to_db_f64(mix.peak[0]),
+        peak_right_db: cadence_core::dsp::lin_to_db_f64(mix.peak[1]),
+        rms_db: cadence_core::dsp::stereo_rms_db(mix.rms),
+        clips: match over && export.format.clips() {
+            true => mix.full_scale_samples,
+            false => 0,
+        },
+        format: export.format,
         sample_rate: report.sample_rate,
     })
 }
 
-/// Execute a resampling `BounceRequest`: render exact stereo 16-bit WAV audio via
+/// Execute a resampling `BounceRequest`: render exact stereo 32-bit float WAV audio via
 /// `cadence_engine::audio::render::render_bounce_wav`, then create & load the
 /// playable `Sampler` instrument inside `app`.
 pub fn execute_bounce_request(
@@ -653,6 +657,7 @@ mod tests {
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
+    use cadence_core::wav::WavFormat;
 
     #[test]
     fn gui_take_export_loads_samples_from_earlier_segments_after_sampler_removal() {
@@ -661,7 +666,15 @@ mod tests {
         std::fs::create_dir_all(&samples_dir).unwrap();
         let wav_path = samples_dir.join("hit.wav");
         let left: Vec<f32> = (0..1024).map(|i| ((i as f32) * 0.15).sin() * 0.8).collect();
-        write_wav_with_metadata(&wav_path, &left, None, 8_000, &SampleMetadata::default()).unwrap();
+        write_wav_with_metadata(
+            &wav_path,
+            &left,
+            None,
+            8_000,
+            WavFormat::Pcm16 { dither: false },
+            &SampleMetadata::default(),
+        )
+        .unwrap();
 
         let mut proj = Project::empty();
         proj.bpm = cadence_core::domain::Bpm::DEFAULT;
@@ -731,6 +744,7 @@ mod tests {
             &ExportRequest {
                 destination: cadence_app::Approved::unused(&export_wav),
                 source: ExportSource::ActiveTake,
+                format: WavFormat::Pcm24,
                 sample_rate: 8_000,
             },
         )
@@ -739,12 +753,12 @@ mod tests {
         assert!(export_wav.is_file());
         let mut reader = hound::WavReader::open(&export_wav).unwrap();
         let peak = reader
-            .samples::<i16>()
+            .samples::<i32>()
             .map(|s| s.unwrap().unsigned_abs())
             .max()
             .unwrap_or(0);
         assert!(
-            peak > 1000,
+            peak > 256_000,
             "GUI exported take must render audible samples from earlier segment (peak={peak})"
         );
     }
@@ -1143,6 +1157,7 @@ mod tests {
             &ExportRequest {
                 destination: cadence_app::Approved::unused(&export_wav),
                 source: ExportSource::ActiveTake,
+                format: WavFormat::Pcm24,
                 sample_rate: 8_000,
             },
         )

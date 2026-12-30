@@ -234,7 +234,7 @@ pub(super) fn live(
         )
     };
     // A capture goes where the script said, over the last one.
-    let wav = write_stereo_wav_16bit(&Destination::replacing(path), sample_rate, output, true)?;
+    let wav = write_stereo_wav_16bit(&Destination::replacing(path), sample_rate, output)?;
     Ok(Report::new(
         path,
         sample_rate,

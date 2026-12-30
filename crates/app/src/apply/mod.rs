@@ -613,7 +613,7 @@ impl App {
                 self.request_project_action(ProjectRequest::ImportExternal(path))
             }
             Action::New { title } => self.request_new_project(title),
-            Action::Export { to, bars } => self.apply_export(&to, bars),
+            Action::Export { to, bars, format } => self.apply_export(&to, bars, format),
             Action::ZoneSelect { rack, zone } => self.apply_zone_select(rack, &zone),
             Action::ZoneStep { rack, delta } => self.apply_zone_step(rack, delta),
             Action::ZoneAdd {

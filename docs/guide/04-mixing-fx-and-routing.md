@@ -95,10 +95,20 @@ Use **Toggle Output Monitor Scope** to inspect the stereo output. The monitor ha
 
 ## Export a mix or stems
 
-Open **File Hub** → **Export Audio**. Use the up and down arrows to select a row. Press `E` to edit options, then use the left and right arrows to change values. Check the time range, sample rate and destination before choosing the render action. If a mix or stems from an earlier export are there already, you can [keep both](01-quick-tour.md#save-and-share).
+Open **File Hub** → **Export Audio**. Use the up and down arrows to select a row. Press `E` to edit options, then use the left and right arrows to change values. Check the time range, sample rate, bit depth and destination before choosing the render action. If a mix or stems from an earlier export are there already, you can [keep both](01-quick-tour.md#save-and-share).
 
-- **Master Stereo WAV** writes a single 16-bit stereo file. Peaks above `0 dB` clip in the file, so check the Master level first. Choose the full song, the current loop region or a custom number of bars from the start.
-- **Master + Voice Rack Stems** writes `00-Master.wav` and individual Voice Rack renders into a directory, also at 16 bits. Muting a rack or a bus above it excludes that rack’s stem. Lanes sharing a Voice Rack share its stem. Shared compressors and other effects can respond differently to an isolated part, so summing the stems can sound different from the Master file.
+- **Master Stereo WAV** writes a single stereo file. Choose the full song, the current loop region or a custom number of bars from the start.
+- **Master + Voice Rack Stems** writes `00-Master.wav` and individual Voice Rack renders into a directory. Muting a rack or a bus above it excludes that rack’s stem. Lanes sharing a Voice Rack share its stem. Shared compressors and other effects can respond differently to an isolated part, so summing the stems can sound different from the Master file.
 - **Active Take** replays the recorded performance into a separate stereo WAV with two extra bars for effect tails. Changing back to an arrangement range restores the previous export mode and destination. To keep the performance editable, also [save the take](07-performing-and-takes.md#capture-a-take).
+
+### Choose a bit depth
+
+Pick the depth for where the file goes next. Cadence remembers your choice for the next export, along with the sample rate. The rates include the one your audio device is running at.
+
+- **24-bit** suits most mixes and is the starting choice. Its noise floor is far below anything you will hear.
+- **32-bit float** keeps everything, including peaks above `0 dB`. Use it for stems and for a mix that someone else will master, because they can turn it down without losing a peak.
+- **16-bit** is for CDs and for players that need it. Leave **Dither** on to let reverb tails and fades sink smoothly into a very faint hiss. Without it they turn grainy and then cut off. Turn it off for a sound you will bring back into a sampler and want silent between hits.
+
+Peaks above `0 dB` clip in a 16-bit or 24-bit file. If the Master has gone over since you last cleared its **CLIP** light, the Export tab warns you before you render. Afterwards **Last export** shows the true peak and how far over it went. Turn the Master down by that much and export again, or choose 32-bit float.
 
 [Next · Modulation and live values](05-macros-and-modulation.md)

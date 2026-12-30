@@ -21,8 +21,8 @@ pub use render::{
     render_schedule_segments_measure, render_schedule_segments_pcm,
     render_schedule_segments_report, render_stems_with_grooves_and_samples_report,
     render_stems_with_samples_report, render_wav_with_samples, render_wav_with_samples_report,
-    write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderEffectReport,
-    RenderRackReport, RenderReport, RenderSignalReport, StemExportSummary,
+    write_stereo_wav_16bit, RecordedWavStats, RenderEffectReport, RenderRackReport, RenderReport,
+    RenderSignalReport, StemExportSummary, WavOutput,
 };
 pub use runtime::{
     probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,

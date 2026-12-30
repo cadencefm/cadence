@@ -18,6 +18,7 @@ use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
 use cadence_core::store::Destination;
 pub use cadence_core::store::MAX_PROJECT_BYTES;
+use cadence_core::wav::WavFormat;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -260,6 +261,7 @@ pub enum ExportSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportRequest {
     pub destination: Approved,
+    pub format: WavFormat,
     pub sample_rate: u32,
     pub source: ExportSource,
 }

@@ -939,7 +939,7 @@ fn shipped_material_sessions_render_audible_notes_and_keep_the_selected_sample()
         assert!(summary.get("parts").is_none());
         let mut reader = hound::WavReader::open(wav).unwrap();
         assert!(
-            reader.samples::<i16>().any(|sample| sample.unwrap() != 0),
+            reader.samples::<i32>().any(|sample| sample.unwrap() != 0),
             "{name} rendered silence"
         );
     }
@@ -1380,12 +1380,12 @@ fn cli_imports_rebirth_rbs_checks_saves_and_renders_wav() {
     assert_eq!(reopened.voice_rack_count(), 4);
     let mut reader = hound::WavReader::open(&wav_path).unwrap();
     let peak = reader
-        .samples::<i16>()
+        .samples::<i32>()
         .map(|s| s.unwrap().unsigned_abs())
         .max()
         .unwrap_or(0);
     assert!(
-        peak > 1000,
+        peak > 256_000,
         "rendered RBS WAV must be clearly audible (peak={peak})"
     );
 }
@@ -1453,8 +1453,8 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     let mut mix_wav = hound::WavReader::open(&wav_path).unwrap();
     assert_eq!(mix_wav.spec().sample_rate, 8_000);
     assert_eq!(mix_wav.spec().channels, 2);
-    assert_eq!(mix_wav.spec().bits_per_sample, 16);
-    assert!(mix_wav.samples::<i16>().any(|s| s.unwrap() != 0));
+    assert_eq!(mix_wav.spec().bits_per_sample, 24);
+    assert!(mix_wav.samples::<i32>().any(|s| s.unwrap() != 0));
     let report_raw = fs::read(&report_path).unwrap();
     assert!(
         report_raw.ends_with(b"\n"),
@@ -1494,6 +1494,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
         .arg("--take")
         .arg(&take_path)
         .args(["--take-tail-bars", "1", "--sample-rate", "8000"])
+        .args(["--bit-depth", "16"])
         .arg("--render-report")
         .arg(&take_report)
         .output()
@@ -1504,6 +1505,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     assert_eq!(take_report_json["bars"], 3);
     assert_eq!(take_report_json["sample_rate"], 8_000);
     let mut take_reader = hound::WavReader::open(&take_wav).unwrap();
+    assert_eq!(take_reader.spec().bits_per_sample, 16);
     assert!(take_reader.samples::<i16>().any(|s| s.unwrap() != 0));
 
     // 3. `--stems` exports `00-Master.wav` plus isolated per-channel stereo WAV stems.
@@ -1514,6 +1516,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
         .arg("--stems")
         .arg(&stems_dir)
         .args(["--bars", "1", "--sample-rate", "8000"])
+        .args(["--bit-depth", "32"])
         .output()
         .unwrap();
     assert_success(&stems_out);
@@ -1532,7 +1535,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     let mut master_reader = hound::WavReader::open(&master_wav).unwrap();
     assert_eq!(master_reader.spec().channels, 2);
     assert_eq!(master_reader.spec().sample_rate, 8_000);
-    assert!(master_reader.samples::<i16>().any(|s| s.unwrap() != 0));
+    assert!(master_reader.samples::<f32>().any(|s| s.unwrap() != 0.0));
 }
 
 #[test]

@@ -212,6 +212,20 @@ impl App {
         rates
     }
 
+    /// Rates a song can be exported at: the usual ones, and whatever the audio device runs at.
+    pub(crate) fn export_sample_rates(&self) -> Vec<u32> {
+        let mut rates = vec![
+            44_100,
+            48_000,
+            96_000,
+            self.effective_audio_sample_rate(0),
+            self.config().export_sample_rate,
+        ];
+        rates.sort_unstable();
+        rates.dedup();
+        rates
+    }
+
     /// Sorted list of discrete buffer sizes offered on the `Buffer Size` row & picker,
     /// filtered to the active output device's `[min_buffer_frames, max_buffer_frames]` when known.
     pub(crate) fn available_buffer_sizes(&self) -> Vec<u32> {

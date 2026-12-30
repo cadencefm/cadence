@@ -14,7 +14,6 @@ midi = ["dep:midir", "dep:coremidi"]
 anyhow.workspace = true
 cadence-core.workspace = true
 cpal = { workspace = true, optional = true }
-hound.workspace = true
 midir = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -24,6 +23,7 @@ coremidi = { workspace = true, optional = true }
 core-foundation.workspace = true
 
 [dev-dependencies]
+hound.workspace = true
 cadence-core = { workspace = true, features = ["test-support"] }
 cadence-app.workspace = true
 cadence-formats.workspace = true

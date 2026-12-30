@@ -2,6 +2,7 @@
 use cadence_app::{Action, App, KeyStep, StageChoice};
 use cadence_core::domain::Velocity;
 use cadence_core::store::Destination;
+use cadence_core::wav::WavFormat;
 use cadence_core::{
     material::{
         Boundary, Edit, EditTiming, Id, Launchable, LiveFlags, Node, NodeBody, PhaseMode, Project,
@@ -10,7 +11,7 @@ use cadence_core::{
     music::NoteEvent,
     take::Take,
 };
-use cadence_engine::audio::render_schedule_report;
+use cadence_engine::audio::{render_schedule_report, WavOutput};
 
 use cadence_formats::take::load_take;
 
@@ -481,8 +482,11 @@ fn a_take_replays_its_changes_and_renders_identically() {
             take.header.start_step,
             take.steps() + 16,
             Vec::new(),
-            &Destination::unused(&out),
-            48_000,
+            WavOutput {
+                destination: &Destination::unused(&out),
+                format: WavFormat::Pcm16 { dither: false },
+                sample_rate: 48_000,
+            },
         )
         .unwrap();
         (std::fs::read(out).unwrap(), report)
@@ -662,8 +666,11 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
         take.header.start_step,
         take.steps().min(128),
         Vec::new(),
-        &Destination::unused(&wav_path),
-        8_000,
+        WavOutput {
+            destination: &Destination::unused(&wav_path),
+            format: WavFormat::Pcm16 { dither: false },
+            sample_rate: 8_000,
+        },
     )
     .unwrap();
     assert!(report.output.peak[0] > 0.01, "recorded take is audible");

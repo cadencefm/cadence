@@ -46,6 +46,8 @@ cadence --sample-roots-only --project examples/iron-circuit/project.json \
   --stems iron-stems --bars 16 --sample-rate 48000
 ```
 
+Files are 24-bit. Use `--bit-depth 16` or `--bit-depth 32` for 16-bit or 32-bit float, and `--no-dither` to leave the faint smoothing noise out of a 16-bit file. In the report, `mix` holds the true peaks and `output` holds what the file kept. If a `mix` peak is above `1.0`, a 16-bit or 24-bit file clipped it.
+
 Inspect the report for overloads and listen for effect tails at the end of the render. For a recorded performance, use `--take` with `--render` and the matching project to locate its assets. The take’s recorded timeline determines the length. `--take-tail-bars` adds two bars by default. [Performance and takes](07-performing-and-takes.md#capture-a-take) includes a complete example. Take rendering and stem export are separate operations.
 
 ## Import a song or build a kit

@@ -235,6 +235,7 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     use cadence_core::sampler::{
         decode_sample_bytes, encode_wav_with_metadata_bytes, SampleMetadata, SampleSlice,
     };
+    use cadence_core::wav::WavFormat;
     use std::path::PathBuf;
 
     let io = Arc::new(MemoryHostIo::new("/virtual/sampler-lab"));
@@ -250,7 +251,14 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         slices: vec![SampleSlice::new(0, Some("Start".into()))],
         ..SampleMetadata::default()
     };
-    let wav_bytes = encode_wav_with_metadata_bytes(&pcm, None, sr, &initial_meta).unwrap();
+    let wav_bytes = encode_wav_with_metadata_bytes(
+        &pcm,
+        None,
+        sr,
+        WavFormat::Pcm16 { dither: false },
+        &initial_meta,
+    )
+    .unwrap();
     let wav_path = Path::new("/virtual/sampler-lab/samples/break.wav");
     io.insert_file(wav_path, wav_bytes);
 
@@ -401,6 +409,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
         bounce: bounce_out.bounce.clone(),
         export: Some(ExportRequest {
             destination: cadence_app::Approved::unused("out.wav"),
+            format: cadence_core::wav::WavFormat::Pcm24,
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterWav,
@@ -498,12 +507,14 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         "compact response must omit full project JSON"
     );
 
-    // Exported Master WAV must exist on disk and contain audible stereo 16-bit audio.
+    // Exported Master WAV must exist on disk and contain audible stereo audio.
     let mut reader = hound::WavReader::open(&export_wav).expect("exported WAV exists");
     assert_eq!(reader.spec().channels, 2);
+    assert_eq!(reader.spec().bits_per_sample, 24);
+    assert_eq!(lines[0]["export"]["depth"], "24_bit");
     assert!(reader
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 500));
+        .samples::<i32>()
+        .any(|s| s.unwrap().unsigned_abs() > 128_000));
 
     // Bounced WAV & new Sampler Voice Rack must be present in saved project!
     let after = cadence_formats::project::load_project(&out_proj).unwrap();
@@ -529,9 +540,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         bounced_wav.display()
     );
     let mut b_reader = hound::WavReader::open(&bounced_wav).unwrap();
-    assert!(b_reader
-        .samples::<i16>()
-        .any(|s| s.unwrap().unsigned_abs() > 500));
+    assert!(b_reader.samples::<f32>().any(|s| s.unwrap().abs() > 0.015));
 
     // Also verify headless `apply_outcome` dispatches MasterAndStems export when `audio == None`.
     let stems_dir = dir.path().join("headless_stems");
@@ -541,6 +550,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
             destination: cadence_app::Approved::unused(&stems_dir),
+            format: cadence_core::wav::WavFormat::Pcm24,
             sample_rate: 24_000,
             source: ExportSource::Arrangement {
                 mode: ExportMode::MasterAndStems,
@@ -579,6 +589,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
             start_step: 0,
             steps: 16,
         },
+        format: cadence_core::wav::WavFormat::Pcm24,
         sample_rate: 24_000,
     };
     let summary = cadence::host::execute_export_request(&mut stem_app, &request).unwrap();

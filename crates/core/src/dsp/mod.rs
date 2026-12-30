@@ -8,6 +8,7 @@
 pub(crate) mod biquad;
 pub(crate) mod chorus;
 pub(crate) mod delay;
+pub(crate) mod dither;
 pub(crate) mod dynamics;
 pub(crate) mod env;
 pub(crate) mod filter;
@@ -36,6 +37,7 @@ pub use biquad::{
 };
 pub use chorus::{eval_quadrature, Chorus, QuadratureLfo};
 pub use delay::{Delay, DelayLine, MonoDelayLine};
+pub use dither::Dither;
 pub use dynamics::{
     limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64, Compressor, Limiter,
     COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB, LIMITER_LOOKAHEAD_SEC,

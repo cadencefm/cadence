@@ -5,6 +5,8 @@ use cadence_core::material::{
     LIVE_RING_STEPS,
 };
 use cadence_core::store::Destination;
+use cadence_core::wav::WavFormat;
+use cadence_engine::audio::WavOutput;
 use std::sync::Arc;
 
 const LEAD: u64 = 1;
@@ -350,8 +352,11 @@ fn the_engine_plays_a_live_window_far_past_the_arrangement_and_is_silent_after_i
             start,
             32,
             Vec::new(),
-            &Destination::unused(&out),
-            48_000,
+            WavOutput {
+                destination: &Destination::unused(&out),
+                format: WavFormat::Pcm24,
+                sample_rate: 48_000,
+            },
         )
         .unwrap()
         .output

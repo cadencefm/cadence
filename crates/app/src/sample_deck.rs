@@ -18,6 +18,7 @@ use cadence_core::sampler::{
     encode_wav_with_metadata_bytes, normalize_slices, update_wav_riff_metadata_bytes,
     SampleMetadata, SamplePreview, SampleSlice, MAX_SAMPLE_FILE_BYTES, MAX_SAMPLE_SLICES,
 };
+use cadence_core::wav::WavFormat;
 
 const MIN_REGION_FRAMES: usize = 16;
 
@@ -1595,7 +1596,13 @@ impl App {
 
         let new_frames = new_left.len();
         let meta = updated_smp.to_riff_metadata(new_frames, Some(&sample.meta));
-        let wav_bytes = encode_wav_with_metadata_bytes(&new_left, new_right.as_deref(), sr, &meta)?;
+        let wav_bytes = encode_wav_with_metadata_bytes(
+            &new_left,
+            new_right.as_deref(),
+            sr,
+            WavFormat::Float32,
+            &meta,
+        )?;
 
         let source_stem = smp
             .path

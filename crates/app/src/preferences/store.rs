@@ -3,6 +3,7 @@ use super::{Adjustment, Effect, Timing};
 use crate::layout::WorkspacePreset;
 use crate::state::{SettingsCoreRow as Row, SettingsDirKind};
 use anyhow::{ensure, Context, Result};
+use cadence_core::wav::WavDepth;
 use cadence_core::{
     config::{
         ThemeId, UserConfig, MAX_DEFAULT_ROOT_MIDI, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH,
@@ -404,6 +405,15 @@ impl Preferences {
         );
         self.config.audio_buffer_size = value;
         Ok(())
+    }
+    pub(crate) fn export_depth(&mut self, value: WavDepth) {
+        self.config.export_depth = value;
+    }
+    pub(crate) fn export_dither(&mut self, value: bool) {
+        self.config.export_dither = value;
+    }
+    pub(crate) fn export_sample_rate(&mut self, value: u32) {
+        self.config.export_sample_rate = value;
     }
     pub(crate) fn midi_input(&mut self, value: Option<String>) {
         self.config.midi_in_port = value;

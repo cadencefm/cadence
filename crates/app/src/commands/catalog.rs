@@ -728,8 +728,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "file.hub_export",
         "FILE",
         "Export WAV / Stems",
-        "Render 16-bit PCM master WAV and per-channel stems",
-        "export wav stems render audio mixdown 16-bit pcm",
+        "Render the master and per-channel stems as 16-bit, 24-bit or 32-bit float WAV",
+        "export wav stems render audio mixdown 16-bit 24-bit 32-bit float pcm dither",
         StaticPaletteOp::OpenFileHub(FileHubTab::Export),
     ),
     cmd(

@@ -13,6 +13,7 @@ use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{
     load_sample_file, write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice,
 };
+use cadence_core::wav::WavFormat;
 use std::path::Path;
 
 /// Synthesize a crisp 4-hit stereo percussive loop (`Kick`, `Hat`, `Snare`, `Perc`) at 44.1 kHz
@@ -73,7 +74,15 @@ fn write_four_hit_break_wav(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
-    write_wav_with_metadata(path, &left, Some(&right), sample_rate, &meta).unwrap();
+    write_wav_with_metadata(
+        path,
+        &left,
+        Some(&right),
+        sample_rate,
+        WavFormat::Pcm16 { dither: false },
+        &meta,
+    )
+    .unwrap();
     (left, right)
 }
 
@@ -527,10 +536,57 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
 }
 
 #[test]
+fn a_sample_reversed_twice_is_the_recording_again() {
+    use cadence_app::{HostIo, MemoryHostIo};
+    use cadence_core::sampler::encode_wav_with_metadata_bytes;
+    use std::sync::Arc;
+    let audio: Vec<f32> = (0..4_800)
+        .map(|i| 1.8 * (i as f32 * 0.037).sin() * (i as f32 / 4_800.0))
+        .collect();
+    for format in [
+        WavFormat::Pcm16 { dither: false },
+        WavFormat::Pcm24,
+        WavFormat::Float32,
+    ] {
+        let io = Arc::new(MemoryHostIo::new("/set"));
+        let recording = encode_wav_with_metadata_bytes(
+            &audio,
+            None,
+            48_000,
+            format,
+            &SampleMetadata::default(),
+        );
+        io.insert_file("/set/samples/source.wav", recording.unwrap());
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            "/set/project.json".into(),
+            Arc::clone(&io) as Arc<dyn HostIo>,
+        )
+        .unwrap();
+        app.apply(Action::CreateRack {
+            name: "Edited".into(),
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Sampler {
+                path: Some("samples/source.wav".into()),
+                label: None,
+            }),
+        })
+        .unwrap();
+        let heard = |app: &App| app.sample_bank()[0].1.left.clone();
+        let original = heard(&app);
+        app.press_keys(["g", "5", "q", "e", "3"]).unwrap();
+        assert!(heard(&app) != original);
+        app.press_keys(["q", "e", "3"]).unwrap();
+        assert!(heard(&app) == original, "{format:?} lost something");
+    }
+}
+
+#[test]
 fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_cleanly() {
     use cadence_app::{HostIo, MemoryHostIo};
     use cadence_core::dsp::{db_to_lin, DEFAULT_NORMALIZE_TARGET_DBFS};
     use cadence_core::sampler::encode_wav_with_metadata_bytes;
+    use cadence_core::wav::WavFormat;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -560,7 +616,14 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
         ],
         ..SampleMetadata::default()
     };
-    let wav_bytes = encode_wav_with_metadata_bytes(&left, Some(&right), sr, &meta).unwrap();
+    let wav_bytes = encode_wav_with_metadata_bytes(
+        &left,
+        Some(&right),
+        sr,
+        WavFormat::Pcm16 { dither: false },
+        &meta,
+    )
+    .unwrap();
     let src_abs = Path::new("/virtual/sample-ops/samples/source.wav");
     io.insert_file(src_abs, wav_bytes);
 
@@ -734,6 +797,7 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     use cadence_core::dsp::LivePeakRecorder;
     use cadence_core::runtime::{AudioInputStatus, AudioInputTelemetry, CapturePhase};
     use cadence_core::sampler::encode_wav_with_metadata_bytes;
+    use cadence_core::wav::WavFormat;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -846,9 +910,14 @@ fn sample_deck_live_recording_monitor_targets_active_zone_and_lands_back_in_samp
     // 3. Finalizing recording lands the new WAV directly back onto DeckKind::Sample ready to slice!
     let left: Vec<f32> = captured_stereo.iter().map(|f| f[0]).collect();
     let right: Vec<f32> = captured_stereo.iter().map(|f| f[1]).collect();
-    let rec_wav =
-        encode_wav_with_metadata_bytes(&left, Some(&right), 48_000, &SampleMetadata::default())
-            .unwrap();
+    let rec_wav = encode_wav_with_metadata_bytes(
+        &left,
+        Some(&right),
+        48_000,
+        WavFormat::Pcm16 { dither: false },
+        &SampleMetadata::default(),
+    )
+    .unwrap();
     io.insert_file(&req.output_path, rec_wav);
     let completed = CompletedRecording {
         request: req,

@@ -6,6 +6,7 @@ mod score;
 
 use anyhow::{ensure, Context, Result};
 use cadence::host::RenderReportDto;
+use cadence_core::wav::WavFormat;
 use cadence_core::{
     domain::{NoteGate, Velocity},
     dsp::{stereo_peak_db, stereo_rms_db},
@@ -13,7 +14,7 @@ use cadence_core::{
     rack::drum_midi::{BD, CH, CP, OH, SD},
     store::Destination,
 };
-use cadence_engine::audio::render_schedule_report;
+use cadence_engine::audio::{render_schedule_report, WavOutput};
 use clap::Parser;
 use recipes::SAMPLE_RATE;
 use score::{chord, Library, Part, Voicing};
@@ -198,8 +199,11 @@ impl Set {
             0,
             project.arrangement_steps() as u64,
             bank,
-            &Destination::unused(path.join("audio.wav")),
-            SAMPLE_RATE,
+            WavOutput {
+                destination: &Destination::unused(path.join("audio.wav")),
+                format: WavFormat::Pcm16 { dither: false },
+                sample_rate: SAMPLE_RATE,
+            },
         )?;
         let file = fs::File::create(path.join("report.json"))?;
         serde_json::to_writer_pretty(file, &RenderReportDto::from(&report))?;

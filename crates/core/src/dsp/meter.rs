@@ -37,17 +37,18 @@ impl StereoSignalMeter {
     #[inline]
     pub fn observe_frame(&mut self, frame: [f32; 2]) {
         self.non_finite |= !frame[0].is_finite() || !frame[1].is_finite();
-        self.observe(frame.map(|s| f64::from(sanitize_sample(s))));
+        self.observe_stored(frame.map(|s| f64::from(sanitize_sample(s))));
     }
 
     /// Measure the actual encoded samples using the symmetric Cadence i16 scale.
     #[inline]
     pub fn observe_pcm16(&mut self, pcm: [i16; 2]) {
-        self.observe(pcm.map(|sample| f64::from(sample) / f64::from(i16::MAX)));
+        self.observe_stored(pcm.map(|sample| f64::from(sample) / f64::from(i16::MAX)));
     }
 
+    /// Measure a frame as a [WAV writer](crate::wav::WavWriter::write_frame) stored it.
     #[inline]
-    fn observe(&mut self, frame: [f64; 2]) {
+    pub fn observe_stored(&mut self, frame: [f64; 2]) {
         self.frames += 1;
         self.cross += frame[0] * frame[1];
         for (ch, sample) in frame.into_iter().enumerate() {

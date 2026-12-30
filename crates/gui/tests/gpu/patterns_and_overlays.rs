@@ -728,10 +728,11 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             target: "afterglow-stems/".into(),
             files_written: 11,
             duration_sec: 120.0,
-            peak_left_db: -0.9,
-            peak_right_db: -1.1,
+            peak_left_db: 1.9,
+            peak_right_db: 2.3,
             rms_db: -11.4,
-            clips: 0,
+            clips: 1_204,
+            format: cadence_core::wav::WavFormat::Pcm24,
             sample_rate: 48_000,
         });
         render_checked(
@@ -1513,6 +1514,53 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             &light,
             0.15,
         );
+    });
+}
+
+#[test]
+fn gpu_export_tab_warns_and_reports_across_text_scales() {
+    with_gpu(1440, 860, |gpu| {
+        let over = AudioSnapshot {
+            rack_meters: vec![cadence_core::runtime::RackMeter {
+                clipped: true,
+                ..Default::default()
+            }],
+            ..AudioSnapshot::default()
+        };
+        for (id, name) in [
+            (ThemeId::CadenceDark, "dark"),
+            (ThemeId::StudioLight, "light"),
+        ] {
+            for percent in [85, 100, 150] {
+                let mut app = App::new_in_memory(Project::demo(), "song.json".into()).unwrap();
+                app.apply_config(cadence_core::config::UserConfig {
+                    theme: id,
+                    ui_scale: percent as f32 / 100.,
+                    export_depth: cadence_core::wav::WavDepth::Pcm16,
+                    ..Default::default()
+                })
+                .unwrap();
+                app.open_file_hub(FileHubTab::Export);
+                app.record_export_summary(ExportSummary {
+                    target: "/virtual/studio/material-sketch.wav".into(),
+                    files_written: 1,
+                    duration_sec: 120.0,
+                    peak_left_db: 1.9,
+                    peak_right_db: 2.3,
+                    rms_db: -11.4,
+                    clips: 1_204,
+                    format: app.config().export_format(),
+                    sample_rate: 48_000,
+                });
+                render_checked(
+                    gpu,
+                    &format!("export-over-{name}-{percent}.png"),
+                    &app.frame_view(&over, STATUS),
+                    &Theme::from_id(id),
+                    0.2,
+                );
+            }
+        }
     });
 }
 

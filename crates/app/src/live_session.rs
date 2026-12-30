@@ -317,6 +317,7 @@ mod document_context_tests {
             peak_right_db: -3.0,
             rms_db: -12.0,
             clips: 0,
+            format: cadence_core::wav::WavFormat::Pcm24,
             sample_rate: 48000,
         });
         assert!(app.status().contains("first.wav"));

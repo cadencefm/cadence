@@ -259,7 +259,9 @@ impl SheetOp {
             }
             ActiveOverlay::FileHub(current) => {
                 let preview = app.file_row_preview(current, row);
-                let Some(selected) = app.overlays_mut().select_file_hub_row(row, preview) else {
+                let depth = app.config().export_depth;
+                let Some(selected) = app.overlays_mut().select_file_hub_row(row, preview, depth)
+                else {
                     return Ok(Outcome::default());
                 };
                 if accept_preview || (activate && selected == crate::file_hub::HubRow::Command) {
@@ -524,7 +526,7 @@ mod tests {
         app.open_file_hub(FileHubTab::Export);
         let hub = app.overlays().file_hub().unwrap();
         let before = hub.cursor;
-        let count = hub.row_count();
+        let count = hub.row_count(app.config().export_depth);
         assert!(before + 1 < count);
         reject_row(&mut app, count);
         assert_eq!(app.overlays().file_hub().unwrap().cursor, before);

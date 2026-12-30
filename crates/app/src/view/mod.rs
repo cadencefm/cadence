@@ -513,6 +513,12 @@ impl DeckView {
     }
 }
 
+/// Whether Master has gone over full scale since its CLIP light was last cleared.
+pub(crate) fn master_clipped(snapshot: &AudioSnapshot) -> bool {
+    let master = snapshot.rack_meter(RackRef::Master);
+    master.is_some_and(|meter| meter.clipped)
+}
+
 pub(crate) fn output_observed(snapshot: &AudioSnapshot) -> bool {
     snapshot.sample_rate != 0 || !snapshot.waveform.is_empty() || !snapshot.rack_meters.is_empty()
 }
@@ -785,7 +791,7 @@ impl App {
         };
         let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
         let master_meter = snapshot.rack_meter(RackRef::Master);
-        let master_clipped = master_meter.is_some_and(|m| m.clipped);
+        let master_clipped = master_clipped(snapshot);
         let master_hot = master_meter.is_some_and(|m| m.hot);
         let status = self
             .feedback()

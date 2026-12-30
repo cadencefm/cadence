@@ -8,6 +8,7 @@ use cadence::host::{
     },
 };
 use cadence_app::{Action, App, KeySequence, KeyStep};
+use cadence_core::wav::{WavDepth, WavFormat};
 use cadence_core::{material::Project, sampler::SampleLibrary, store::Destination};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
@@ -107,6 +108,12 @@ struct Args {
     /// Output sample rate for offline rendering.
     #[arg(long, default_value_t = 48_000)]
     sample_rate: u32,
+    /// Bits kept for each sample by --render and --stems. 16 and 24 clip peaks above full scale.
+    #[arg(long, value_enum, default_value_t, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl"])]
+    bit_depth: BitDepth,
+    /// Leave out the faint noise that keeps fades smooth in a 16-bit file.
+    #[arg(long, conflicts_with_all = ["stdio", "render_kit", "list_midi", "ctl"])]
+    no_dither: bool,
     /// Apply JSONL musical operations before rendering/saving; no window is opened.
     #[arg(long, conflicts_with_all = ["stdio", "key_script", "render_kit", "list_midi", "ctl", "midi_in", "midi_out"])]
     script: Option<PathBuf>,
@@ -179,6 +186,39 @@ struct CtlArgs {
     session_dir: Option<PathBuf>,
     #[command(subcommand)]
     op: CtlCommand,
+}
+
+impl Args {
+    /// What `--render` and `--stems` write to `destination`.
+    fn wav_output<'a>(&self, destination: &'a Destination) -> audio::WavOutput<'a> {
+        audio::WavOutput {
+            destination,
+            format: WavFormat::new(self.bit_depth.into(), !self.no_dither),
+            sample_rate: self.sample_rate,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum BitDepth {
+    #[value(name = "16")]
+    Pcm16,
+    #[default]
+    #[value(name = "24")]
+    Pcm24,
+    /// 32-bit float
+    #[value(name = "32", alias = "float")]
+    Float32,
+}
+
+impl From<BitDepth> for WavDepth {
+    fn from(depth: BitDepth) -> Self {
+        match depth {
+            BitDepth::Pcm16 => Self::Pcm16,
+            BitDepth::Pcm24 => Self::Pcm24,
+            BitDepth::Float32 => Self::Float32,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -409,6 +449,8 @@ fn has_top_level_session_flags(args: &Args) -> bool {
         || args.take.is_some()
         || args.take_tail_bars != 2
         || args.sample_rate != 48_000
+        || args.bit_depth != BitDepth::default()
+        || args.no_dither
         || args.script.is_some()
         || args.key_script.is_some()
         || args.stdio
@@ -933,8 +975,7 @@ fn run() -> Result<()> {
             segment_banks,
             start_step,
             steps,
-            &Destination::replacing(path),
-            args.sample_rate,
+            args.wav_output(&Destination::replacing(path)),
         )?;
         if let Some(report_path) = &args.render_report {
             write_render_report(report_path, &report)?;
@@ -951,9 +992,8 @@ fn run() -> Result<()> {
         let report = audio::render_wav_with_samples_report(
             app.compiled_project(),
             app.sample_bank(),
-            &Destination::replacing(path),
+            args.wav_output(&Destination::replacing(path)),
             bars,
-            args.sample_rate,
         )?;
         if let Some(report_path) = &args.render_report {
             write_render_report(report_path, &report)?;
@@ -975,10 +1015,9 @@ fn run() -> Result<()> {
             app.flags(),
             &grooves,
             app.sample_bank(),
-            &Destination::replacing(stems_dir),
+            args.wav_output(&Destination::replacing(stems_dir)),
             0,
             stem_steps,
-            args.sample_rate,
         )?;
         eprintln!(
             "Rendered Master + {} channel stems ({} bars @ {} Hz) to {}",

@@ -130,13 +130,13 @@ Pitch a bright sample up an octave or two and compare it with **Anti-Alias** on 
 
 ### Editing a file
 
-Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. Undo restores the original file reference, crop, loop and cues. The new file is 16-bit. If a float recording peaks above full scale, use **Normalize** first, because the other edits clip those peaks. If you need only part of a recording, set the crop first and choose **Trim Sample Crop to New WAV** before processing the shorter file.
+Trim, Normalize, Reverse and Fade write a new WAV and switch the sampler to it. Undo restores the original file reference, crop, loop and cues. The new file is 32-bit float, so it keeps the finest detail and any peaks above full scale. Reverse a recording twice and you have the same audio again. A file edited from a 16-bit recording takes twice the space. If you need only part of it, set the crop first and choose **Trim Sample Crop to New WAV** before processing the shorter file.
 
 **Write Sample RIFF Cue/Loop Metadata** updates the source WAV in place. The audio frames stay intact. This writes root, loop and cue information to disk, outside the project’s undo history. Work on a copy if you need the original metadata.
 
 ## Bounce and move a project
 
-Use `T` → **Record & Bounce** → **Bounce…**. Choose **Bar range** for a passage of the arrangement, **Lane** for an isolated line through its instrument and effects, or **Node** for a Notes output through the active instrument. Choose **New Sampler**, **Replace Zone** or **New Zone + MIDI** and check whether to create a lane before committing. A bounce captures audio. [Freezing material](02-patterns-and-algebra.md#choose-the-scope-before-editing) captures the musical result for further note editing.
+Use `T` → **Record & Bounce** → **Bounce…**. Choose **Bar range** for a passage of the arrangement, **Lane** for an isolated line through its instrument and effects, or **Node** for a Notes output through the active instrument. Choose **New Sampler**, **Replace Zone** or **New Zone + MIDI** and check whether to create a lane before committing. A bounce captures the audio in 32-bit float, so a layer that runs hot keeps its peaks and you can turn it down later. [Freezing material](02-patterns-and-algebra.md#choose-the-scope-before-editing) captures the musical result for further note editing.
 
 Add sample and preset directories in **Settings**. Use **Reload External Presets** or **Reload Project Samples** after adding files. When moving the project, open **File Hub** → **Save & Bundle**. Save a portable bundle to collect the project and its referenced samples. Check **Inspect Sample Assets & Readiness** after reopening the copy.
 

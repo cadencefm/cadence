@@ -29,6 +29,7 @@ use cadence_core::take::{
     diff_project_edits, TakeChange, TakeEvent, TakeHeader, TakeJournal, TAKE_VERSION,
 };
 use cadence_core::timeline::Segment;
+use cadence_core::wav::WavDepth;
 use cadence_formats::bundle::save_portable_bundle;
 use cadence_formats::config::{
     load_user_config_from, load_user_config_from_diagnostic, parse_user_config_json,
@@ -396,6 +397,9 @@ fn rack_preset_and_midi_profile_and_filter_grooves_and_config_roundtrip_and_enfo
         audio_input_latency_ms: -4.5,
         audio_sample_rate: Some(48_000),
         audio_buffer_size: Some(512),
+        export_depth: WavDepth::Pcm16,
+        export_dither: false,
+        export_sample_rate: 96_000,
         midi_in_port: Some("Minilab3 MIDI".into()),
         midi_out_port: Some("Minilab3 MIDI".into()),
         midi_profile: "minilab3_daw".into(),

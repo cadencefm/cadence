@@ -680,6 +680,7 @@ pub enum Action {
     Export {
         to: Destination,
         bars: Option<u32>,
+        format: WavFormat,
     },
     /// Add or update a launchable node slot on `lane`.
     AddLaunchable {

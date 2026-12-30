@@ -11,6 +11,7 @@ use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_core::store::Destination;
+use cadence_core::wav::WavFormat;
 use cadence_engine::audio;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -472,6 +473,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 &trimmed.left,
                 trimmed.right.as_deref(),
                 opts.sample_rate,
+                WavFormat::Pcm16 { dither: false },
                 &meta,
             )?;
             let bytes = std::fs::metadata(&wav_path)
