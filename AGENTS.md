@@ -79,9 +79,11 @@ Run all applicable gates after your final edit and report exact results:
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo clippy --no-default-features --all-targets -- -D warnings`
-4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
-5. `cargo test -p cadence-engine --lib` (debug stack safety)
-6. `cargo test --workspace` (all unit, integration, and headless GPU suites)
-7. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
-8. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
-9. Say in the completion report what you fixed along the way and what you need the maintainer to decide.
+4. `cargo clippy --workspace -- -D warnings` (the program without the fixtures that tests and examples switch on)
+5. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+6. `cargo test -p cadence-engine --lib` (debug stack safety)
+7. `cargo test --workspace` (all unit, integration, and headless GPU suites)
+8. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
+9. `cargo run --locked --profile release-fast --no-default-features --example factory -- check` (required whenever touching `core`, `engine`, `formats`, `presets`, `factory-sources`, or `factory-samples`; [rebuild and review](docs/verification.md#factory-content-and-repeatability) any kit it reports)
+10. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying [`docs/spec/design-system.md`](docs/spec/design-system.md) compliance across `85%`, `100%`, and `150%` `ui_scale` and dark/light themes when changing chrome or layout metrics).
+11. Say in the completion report what you fixed along the way and what you need the maintainer to decide.
