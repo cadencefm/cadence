@@ -111,12 +111,18 @@ impl AdsrState {
     /// Fast ~3.5 ms choke fade for drum-kit choke groups.
     #[inline]
     pub fn choke(&mut self, sample_rate: f64) {
+        self.close_over(sample_rate, CHOKE_MS);
+    }
+
+    /// Close from the current level over `ms` instead of the envelope's own release.
+    #[inline]
+    pub fn close_over(&mut self, sample_rate: f64, ms: f64) {
         if self.stage != AdsrStage::Done {
             let sr = sanitize_sample_rate(sample_rate);
-            let frames = (CHOKE_MS * 0.001 * sr).round().max(1.0) as u64;
+            let frames = (ms * 0.001 * sr).round().max(1.0) as u64;
             self.stage = AdsrStage::Release;
             self.release_frames = frames;
-            self.release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+            self.release_coeff = decay_coeff_60db_ms(ms, sr);
             self.remaining = frames;
         }
     }
@@ -202,6 +208,17 @@ impl AdsrState {
         self.stage == AdsrStage::Done
     }
 
+    /// Frames until the envelope has closed by itself. Infinite while it waits for a note-off.
+    fn frames_left(&self) -> f64 {
+        match self.stage {
+            AdsrStage::Attack if self.one_shot => (self.remaining + self.decay_frames) as f64,
+            AdsrStage::Decay if self.one_shot => self.remaining as f64,
+            AdsrStage::Attack | AdsrStage::Decay | AdsrStage::Sustain => f64::INFINITY,
+            AdsrStage::Release => self.remaining as f64,
+            AdsrStage::Done => 0.0,
+        }
+    }
+
     #[inline]
     pub fn is_releasing(&self) -> bool {
         matches!(self.stage, AdsrStage::Release | AdsrStage::Done)
@@ -263,6 +280,14 @@ impl HoldDecayEnv {
     pub fn level(&self) -> f64 {
         self.level
     }
+}
+
+/// Frames an exponential decay takes from `level` to silence.
+fn frames_to_silence(level: f64, coeff: f64) -> f64 {
+    if level < ENV_SILENCE {
+        return 0.0;
+    }
+    ((ENV_SILENCE / level).ln() / coeff.ln()).max(0.0)
 }
 
 /// Evaluate a visual ADSR curve with true exponential decay & release (`-60 dB`)
@@ -644,6 +669,13 @@ impl ModularEnv {
     /// Fast ~3.5 ms choke fade for drum-kit choke groups. Cancels pending delay and bursts.
     #[inline]
     pub fn choke(&mut self, sample_rate: f64) {
+        self.close_over(sample_rate, CHOKE_MS);
+    }
+
+    /// Close from the current level over `ms`, in either trigger mode. Cancels pending delay and
+    /// bursts.
+    #[inline]
+    pub fn close_over(&mut self, sample_rate: f64, ms: f64) {
         let sr = sanitize_sample_rate(sample_rate);
         self.delay_remaining = 0;
         self.bursts_left = 0;
@@ -661,11 +693,11 @@ impl ModularEnv {
                     EnvMode::Adsr => {
                         self.adsr.level = self.level;
                         self.adsr.stage = AdsrStage::Attack;
-                        self.adsr.choke(sr);
+                        self.adsr.close_over(sr, ms);
                     }
                     EnvMode::HoldDecay => {
                         self.hd_level = self.level;
-                        self.hd_release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+                        self.hd_release_coeff = decay_coeff_60db_ms(ms, sr);
                         self.hd_releasing = true;
                         self.hd_done = false;
                     }
@@ -674,10 +706,10 @@ impl ModularEnv {
             return;
         }
         match self.params.mode {
-            EnvMode::Adsr => self.adsr.choke(sr),
+            EnvMode::Adsr => self.adsr.close_over(sr, ms),
             EnvMode::HoldDecay => {
                 if !self.hd_done {
-                    self.hd_release_coeff = decay_coeff_60db_ms(CHOKE_MS, sr);
+                    self.hd_release_coeff = decay_coeff_60db_ms(ms, sr);
                     self.hd_releasing = true;
                 }
             }
@@ -824,6 +856,39 @@ impl ModularEnv {
                 }
             }
         }
+    }
+
+    /// Frames until the envelope has closed by itself, counting any delay and bursts still to
+    /// come. Infinite while it waits for a note-off.
+    pub fn frames_left(&self) -> f64 {
+        let spacing = self.burst_spacing_frames;
+        let until_last_burst = match u64::from(self.bursts_left) {
+            left if !self.started => self.delay_remaining + left * spacing,
+            0 => {
+                return match self.params.mode {
+                    EnvMode::Adsr => self.adsr.frames_left(),
+                    EnvMode::HoldDecay if self.hd_done => 0.0,
+                    EnvMode::HoldDecay if self.hd_releasing => {
+                        frames_to_silence(self.hd_level, self.hd_release_coeff)
+                    }
+                    EnvMode::HoldDecay => {
+                        let hold = &self.hold_decay;
+                        f64::from(hold.hold_frames)
+                            + frames_to_silence(hold.level, hold.decay_coeff)
+                    }
+                };
+            }
+            left => self.burst_countdown + (left - 1) * spacing,
+        };
+        let last_burst = Self::new(
+            self.sample_rate,
+            ModularEnvParams {
+                delay_ms: 0.0,
+                bursts: 1,
+                ..self.params
+            },
+        );
+        until_last_burst as f64 + last_burst.frames_left()
     }
 
     #[inline]
@@ -1848,5 +1913,63 @@ mod tests {
             (adsr_first - hd_lvl).abs() < 0.02,
             "HoldDecay -> Adsr adopt must continue smoothly: src={hd_lvl}, got={adsr_first}"
         );
+    }
+
+    #[test]
+    fn an_envelope_knows_how_long_it_has_left() {
+        let sr = 48_000.0;
+        let count = |env: &mut ModularEnv| {
+            let mut frames = 0;
+            while !env.is_done() {
+                env.next(0.5);
+                frames += 1;
+            }
+            f64::from(frames)
+        };
+        for mode in [EnvMode::Adsr, EnvMode::HoldDecay] {
+            for (delay_ms, bursts) in [(0.0, 1), (40.0, 1), (0.0, 4), (40.0, 4)] {
+                let params = ModularEnvParams {
+                    mode,
+                    hold_ms: 12.0,
+                    decay_ms: 90.0,
+                    release_ms: 60.0,
+                    trigger_mode: TriggerMode::OneShot,
+                    delay_ms,
+                    bursts,
+                    burst_spacing_ms: 15.0,
+                    ..ModularEnvParams::default()
+                };
+                for elapsed in [0, 900, 2_500, 5_000] {
+                    let mut env = ModularEnv::new(sr, params);
+                    for _ in 0..elapsed {
+                        env.next(0.5);
+                    }
+                    let promised = env.frames_left();
+                    let took = count(&mut env);
+                    assert!(
+                        (promised - took).abs() <= 2.0,
+                        "{mode:?} delay {delay_ms} bursts {bursts} after {elapsed}: \
+                         promised {promised}, took {took}"
+                    );
+                }
+
+                let mut held = ModularEnv::new(
+                    sr,
+                    ModularEnvParams {
+                        trigger_mode: TriggerMode::Gate,
+                        ..params
+                    },
+                );
+                for _ in 0..4_000 {
+                    held.next(0.5);
+                }
+                if mode == EnvMode::Adsr {
+                    assert_eq!(held.frames_left(), f64::INFINITY, "waits for a note-off");
+                }
+                held.release();
+                let promised = held.frames_left();
+                assert!(promised + 2.0 >= count(&mut held), "{mode:?} release");
+            }
+        }
     }
 }

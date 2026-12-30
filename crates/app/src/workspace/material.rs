@@ -2,6 +2,7 @@
 use super::{DeckState, EditScope, Target, TileId, Workspace};
 use crate::layout::{Deck, MaterialEditScope, MaterialOccurrence, MaterialRackTab};
 use crate::selection::PatternSelection;
+use crate::view::RollHeight;
 use crate::{DeckKind, Id, NodeType, Project};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
@@ -113,13 +114,38 @@ impl crate::layout::MaterialRackState {
     }
 }
 
+/// The furthest a Notes lens can scroll from where it opened, in rows.
+const PITCH_SPAN: isize = 127;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MaterialPosition {
     step: usize,
     voice: usize,
     source: usize,
     selection: Arc<PatternSelection>,
-    pitch_lock: Option<(Id, EditScope, u8, u8)>,
+    held_pitches: Option<(Id, EditScope, PitchWindow)>,
+    clicked: Option<ClickedNote>,
+}
+
+/// The pitches a Notes lens shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PitchWindow {
+    /// Lowest and highest pitch with a row of its own.
+    pub range: (u8, u8),
+    /// The pitch to keep in the middle when the rows are too tall to fit. Otherwise the middle of
+    /// the range.
+    pub center: Option<u8>,
+}
+
+/// A selection made with the pointer, and the pitch that was in the middle of the lens. It stays
+/// there while the selection does, so a click never moves the rows under the hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClickedNote {
+    pub node: Id,
+    pub scope: EditScope,
+    pub step: usize,
+    pub midi: Option<u8>,
+    pub center: Option<u8>,
 }
 
 impl MaterialPosition {
@@ -135,13 +161,17 @@ impl MaterialPosition {
     pub(crate) fn selection(&self) -> &PatternSelection {
         &self.selection
     }
-    pub(crate) fn locked_range(&self, node: Id, scope: EditScope) -> Option<(u8, u8)> {
-        self.pitch_lock
-            .filter(|&(id, owner, ..)| id == node && owner == scope)
-            .map(|(_, _, lo, hi)| (lo, hi))
+    pub(crate) fn held_pitches(&self, node: Id, scope: EditScope) -> Option<PitchWindow> {
+        self.held_pitches
+            .filter(|&(id, owner, _)| id == node && owner == scope)
+            .map(|(.., window)| window)
     }
-    pub(super) fn clear_pitch_lock(&mut self) {
-        self.pitch_lock = None;
+    pub(crate) fn clicked(&self) -> Option<ClickedNote> {
+        self.clicked
+    }
+    pub(super) fn release_pitches(&mut self) {
+        self.held_pitches = None;
+        self.clicked = None;
     }
 
     fn focus_stage(&mut self, step: usize) {
@@ -197,7 +227,7 @@ impl DeckState {
             self.material.edit_scope = scope;
             self.material.center_patchbay();
             self.position.selection = Arc::default();
-            self.position.clear_pitch_lock();
+            self.position.release_pitches();
         }
     }
 
@@ -392,18 +422,29 @@ impl Workspace {
     pub(crate) fn reset_pitch_viewport(&mut self) {
         let state = self.pattern_state_mut();
         state.pattern_pitch_scroll = 0;
-        state.position.clear_pitch_lock();
+        state.position.release_pitches();
     }
 
-    pub(crate) fn lock_pitch_range(
-        &mut self,
-        node: Id,
-        scope: EditScope,
-        (lo, hi): (u8, u8),
-        midi: Option<u8>,
-    ) {
-        let (lo, hi) = midi.map_or((lo, hi), |m| (lo.min(m), hi.max(m)));
-        self.pattern_state_mut().position.pitch_lock = Some((node, scope, lo, hi));
+    /// Keep showing `window` until the lens changes material or its zoom is reset.
+    pub(crate) fn hold_pitches(&mut self, node: Id, scope: EditScope, window: PitchWindow) {
+        self.pattern_state_mut().position.held_pitches = Some((node, scope, window));
+    }
+
+    pub(crate) fn set_roll_height(&mut self, tile: TileId, height: RollHeight) {
+        if let Some(state) = self.material_viewport_mut(Some(tile)) {
+            state.roll_height = Some(height);
+        }
+    }
+
+    pub(crate) fn remember_click(&mut self, click: ClickedNote) {
+        self.pattern_state_mut().position.clicked = Some(click);
+    }
+
+    /// Scroll the Notes lens by whole rows, downward when positive.
+    pub(crate) fn scroll_pitches(&mut self, rows: isize) {
+        let state = self.pattern_state_mut();
+        state.pattern_pitch_scroll =
+            (state.pattern_pitch_scroll + rows).clamp(-PITCH_SPAN, PITCH_SPAN);
     }
 
     pub(crate) fn detach_material(
@@ -472,7 +513,6 @@ impl Workspace {
     ) -> bool {
         const FINE_PAN_SPAN: usize = 8;
         const COARSE_PAN_STEPS: isize = 4;
-        const PITCH_SPAN: isize = 127;
         let Some(state) = self.material_viewport_mut(tile) else {
             return false;
         };

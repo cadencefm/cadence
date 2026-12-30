@@ -1,5 +1,6 @@
 //! Semantic Pattern deck view (sparse NoteEvents, Rhythm, Values, Variation, Apply transforms, smooth multi-use playheads).
 use crate::layout::{MaterialEditScope, MaterialRackState, MaterialRackTab};
+use crate::workspace::{ClickedNote, PitchWindow};
 use crate::{kind_label, App, EditScope};
 use cadence_core::material::{
     Boundary, ContextMode, EvalContext, Id, NodeBody, NodeOverrideScope, NodeType, NodeValue,
@@ -57,9 +58,6 @@ pub struct PatternDeckView {
     pub selected_step_range: Option<(usize, usize)>,
     pub selected_pitch_range: Option<(u8, u8)>,
     pub selected_notes: Vec<(usize, u8)>,
-    /// True while the vertical pitch viewport is locked during pointer note authoring so the
-    /// piano roll does not auto-recenter around newly painted notes.
-    pub pitch_viewport_locked: bool,
     pub material_rack: Option<Box<MaterialRackView>>,
     pub transform_stage: Option<Box<TransformStageView>>,
     pub content: PatternContentView,
@@ -365,7 +363,10 @@ pub enum PatternContentView {
         compose_halo: Option<ComposeContinuationView>,
         /// True when the `/` rational Tuplet Subdivision Prompt (`÷2..5`) is active.
         tuplet_split_prompt: bool,
+        /// Lowest and highest pitch with a row of its own.
         pitch_range: (u8, u8),
+        /// The pitch to keep in the middle when the rows are too tall to fit.
+        pitch_center: Option<u8>,
         /// Compact `(midi, zone_name)` labels for multi-zone Kit instruments, sorted ascending by MIDI.
         zone_labels: Vec<(u8, String)>,
     },
@@ -575,6 +576,77 @@ fn append_sub_notes(
     sub_notes[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
 }
 
+/// Height of a Notes lens, counted in the smallest rows that can still be read and grabbed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RollHeight(f32);
+
+impl RollHeight {
+    /// The tallest a zoomed row gets, in smallest rows.
+    const TALLEST_ROW: f32 = 9.6;
+
+    pub fn new(smallest_rows: f32) -> Self {
+        Self(smallest_rows.max(1.0))
+    }
+
+    /// Height of each of `rows`, in smallest rows. They share the lens evenly until zoomed.
+    pub fn row(self, rows: usize, v_zoom: f32) -> f32 {
+        let even = (self.0 / rows.max(1) as f32).max(1.0);
+        if (v_zoom - 1.0).abs() <= 1e-4 {
+            even
+        } else {
+            (even * v_zoom).clamp(1.0, Self::TALLEST_ROW)
+        }
+    }
+
+    /// How many of `rows` fit from top to bottom.
+    pub fn fitting(self, rows: usize, v_zoom: f32) -> usize {
+        (self.0 / self.row(rows, v_zoom) + 1e-3).floor().max(1.0) as usize
+    }
+}
+
+/// The rows of a Notes lens that show, when only some of them fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PitchRows {
+    /// Lowest and highest pitch with a row, after scrolling beyond the first or last one.
+    pub range: (u8, u8),
+    pub top_row: usize,
+    pub fitting: usize,
+    /// Rows scrolled beyond the highest or lowest pitch there is, where the lens stops.
+    pub overscroll: isize,
+}
+
+impl PitchRows {
+    pub fn new((lo, hi): (u8, u8), center: Option<u8>, fitting: usize, scroll: isize) -> Self {
+        let rows = usize::from(hi.saturating_sub(lo)) + 1;
+        let last_top = rows.saturating_sub(fitting);
+        let top = center.map_or(last_top / 2, |midi| {
+            let row = usize::from(hi.saturating_sub(midi.clamp(lo, hi)));
+            row.saturating_sub(fitting / 2).min(last_top)
+        });
+        let wanted = (top as isize).saturating_add(scroll);
+        let top_row = wanted.clamp(0, last_top as isize);
+        // Beyond the first or last row, the whole range moves, up to the pitches there are.
+        let beyond = wanted - top_row;
+        let shift = beyond.clamp(isize::from(hi) - 127, isize::from(lo));
+        let shifted = |midi: u8| (isize::from(midi) - shift) as u8;
+        Self {
+            range: (shifted(lo), shifted(hi)),
+            top_row: top_row as usize,
+            fitting,
+            overscroll: beyond - shift,
+        }
+    }
+
+    pub fn top(&self) -> u8 {
+        self.range.1.saturating_sub(self.top_row as u8)
+    }
+
+    pub fn shows(&self, midi: u8) -> bool {
+        let (lo, top) = (self.range.0, self.top());
+        (lo..=top).contains(&midi) && usize::from(top - midi) < self.fitting
+    }
+}
+
 impl App {
     pub(super) fn build_pattern_view(
         &self,
@@ -664,7 +736,6 @@ impl App {
                 selected_step_range: None,
                 selected_pitch_range: None,
                 selected_notes: Vec::new(),
-                pitch_viewport_locked: false,
                 material_rack: None,
                 transform_stage: None,
                 content: PatternContentView::Empty,
@@ -1126,16 +1197,29 @@ impl App {
                         min_midi = min_midi.min(halo.anchor_midi);
                         max_midi = max_midi.max(halo.anchor_midi);
                     }
-                    let natural_pitch_range = resolve_notes_pitch_range(
-                        min_midi,
-                        max_midi,
-                        kit_layout.as_ref(),
-                        key_root,
-                    );
-                    let pitch_range = state
+                    let selected = selected_pitch(&steps);
+                    let window = state
                         .position
-                        .locked_range(node.id, scope)
-                        .unwrap_or(natural_pitch_range);
+                        .held_pitches(node.id, scope)
+                        .unwrap_or_else(|| PitchWindow {
+                            range: resolve_notes_pitch_range(
+                                min_midi,
+                                max_midi,
+                                kit_layout.as_ref(),
+                                key_root,
+                            ),
+                            center: state
+                                .position
+                                .clicked()
+                                .filter(|click| {
+                                    (click.node, click.scope, click.step, click.midi)
+                                        == (node.id, scope, cursor, selected)
+                                })
+                                .map_or(
+                                    selected.filter(|_| state.pattern_pitch_scroll == 0),
+                                    |click| click.center,
+                                ),
+                        });
                     let tuplet_split_prompt =
                         compose_halo.is_some() && state.bloom.choosing_tuplet();
                     PatternContentView::Notes {
@@ -1145,7 +1229,8 @@ impl App {
                         ghosts_visible: state.bloom.ghosts_visible(),
                         compose_halo,
                         tuplet_split_prompt,
-                        pitch_range,
+                        pitch_range: window.range,
+                        pitch_center: window.center,
                         zone_labels,
                     }
                 }
@@ -1241,7 +1326,6 @@ impl App {
             )
             .map(Box::new);
 
-        let pitch_viewport_locked = state.position.locked_range(node.id, scope).is_some();
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -1277,77 +1361,105 @@ impl App {
             selected_step_range,
             selected_pitch_range,
             selected_notes,
-            pitch_viewport_locked,
             material_rack,
             transform_stage,
             content,
         }
     }
 
-    /// Snapshot and freeze the active Pattern Notes vertical pitch viewport before a pointer
-    /// note edit so consecutive note placements stay pinned under the pointer without jumping.
-    pub(crate) fn lock_pattern_pitch_viewport_for_edit(&mut self, midi: Option<u8>) {
-        let Some(node_id) = self.selected_node() else {
-            return;
-        };
-        let scope = self.workspace().pattern_scope();
-        if let Some(bounds) = self
-            .workspace()
-            .pattern_state()
-            .position
-            .locked_range(node_id, scope)
-        {
-            self.workspace_mut()
-                .lock_pitch_range(node_id, scope, bounds, midi);
-            return;
-        }
-        let project = self.project();
-        let (key_root, key_scale) = self.editing_key();
-        let length = self.length_of(Some(node_id), scope).max(1);
-        let visible_steps = self.pattern_visible_steps_for_zoom(
-            length,
-            self.workspace().pattern_state().pattern_zoom(),
+    /// The pitches the focused Notes lens shows, and the one that is selected.
+    fn shown_pitches(&self) -> Option<(PitchWindow, Option<u8>)> {
+        let workspace = self.workspace();
+        let shown = self.build_pattern_view(
+            PatternViewTarget {
+                state: workspace.pattern_state(),
+                node_id: self.selected_node(),
+                scope: workspace.pattern_scope(),
+                focused: true,
+                pinned: false,
+            },
+            &AudioSnapshot::default(),
         );
-        let page_start = if self.workspace().pattern_state().pattern_free_pan {
-            self.workspace()
-                .pattern_state()
-                .pattern_step_scroll
-                .min(length.saturating_sub(visible_steps))
-        } else {
-            ((self.cursor() / visible_steps) * visible_steps).min(length.saturating_sub(1))
+        let PatternContentView::Notes {
+            steps,
+            pitch_range,
+            pitch_center,
+            ..
+        } = shown.content
+        else {
+            return None;
         };
-        let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
-        let mut min_midi = 127u8;
-        let mut max_midi = 0u8;
-        for step_index in page_start..page_start + page_steps {
-            if let Ok(NodeValue::Notes(evs)) = self.value_of(Some(node_id), scope, step_index) {
-                for ev in &evs {
-                    let m = ev.pitch.midi(key_root, key_scale);
-                    min_midi = min_midi.min(m);
-                    max_midi = max_midi.max(m);
-                    for ct in &ev.chord {
-                        let cm = ct.pitch.midi(key_root, key_scale);
-                        min_midi = min_midi.min(cm);
-                        max_midi = max_midi.max(cm);
-                    }
-                }
-            }
+        let window = PitchWindow {
+            range: pitch_range,
+            center: pitch_center,
+        };
+        Some((window, selected_pitch(&steps)))
+    }
+
+    /// Hold the pitches the focused Notes lens shows, so editing a note never moves the rows under
+    /// the pointer.
+    pub(crate) fn hold_shown_pitches(&mut self) {
+        let scope = self.workspace().pattern_scope();
+        let Some(node) = self.selected_node().filter(|_| !self.pitches_held()) else {
+            return;
+        };
+        if let Some((window, _)) = self.shown_pitches() {
+            self.workspace_mut().hold_pitches(node, scope, window);
         }
-        let node_rack = self.node_rack_id(node_id, scope);
-        let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-        if kit_layout.is_none() && self.workspace().bloom().ghosts_visible() {
-            let _ = self.collect_sibling_ghost_notes(
-                node_id,
-                scope,
-                self.workspace().material_state().occurrence,
-                page_start,
-                page_steps,
-                (&mut min_midi, &mut max_midi),
-            );
+    }
+
+    /// Do what a key or controller asks. If that chooses another note and an earlier drag or scroll
+    /// has left it out of view, fit the lens to the phrase again.
+    pub(crate) fn showing_chosen_note<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.chosen_note();
+        let done = act(self);
+        let after = self.chosen_note();
+        if before != after && after.is_some_and(|note| !note.shown) {
+            self.workspace_mut().reset_pitch_viewport();
         }
-        let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
-        self.workspace_mut()
-            .lock_pitch_range(node_id, scope, (lo, hi), midi);
+        done
+    }
+
+    /// The selected note, while the Notes lens is held or scrolled.
+    fn chosen_note(&self) -> Option<ChosenNote> {
+        let node = self.selected_node()?;
+        let state = self.workspace().pattern_state();
+        let scroll = state.pattern_pitch_scroll;
+        if scroll == 0 && !self.pitches_held() {
+            return None;
+        }
+        let (PitchWindow { range, center }, midi) = self.shown_pitches()?;
+        let midi = midi?;
+        let rows = usize::from(range.1.saturating_sub(range.0)) + 1;
+        let height = state
+            .roll_height
+            .unwrap_or_else(|| RollHeight::new(rows as f32));
+        let fitting = height.fitting(rows, state.pattern_v_zoom());
+        Some(ChosenNote {
+            node,
+            step: self.cursor(),
+            midi,
+            shown: PitchRows::new(range, center, fitting, scroll).shows(midi),
+        })
+    }
+
+    /// Select notes with the pointer, leaving the rows where they are.
+    pub(crate) fn click_notes<T>(&mut self, select: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.shown_pitches();
+        let selected = select(self);
+        if let (Some(node), Some((window, _)), Some((_, midi))) =
+            (self.selected_node(), before, self.shown_pitches())
+        {
+            let click = ClickedNote {
+                node,
+                scope: self.workspace().pattern_scope(),
+                step: self.cursor(),
+                midi,
+                center: window.center,
+            };
+            self.workspace_mut().remember_click(click);
+        }
+        selected
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2440,8 +2552,21 @@ impl App {
     }
 }
 
-/// Authoritative natural vertical pitch span `(lo, hi)` for a Pattern `Notes` page, shared by
-/// `build_pattern_view_for_tile` and `lock_pattern_pitch_viewport_for_edit` (SPOT).
+#[derive(Clone, Copy, PartialEq)]
+struct ChosenNote {
+    node: Id,
+    step: usize,
+    midi: u8,
+    shown: bool,
+}
+
+fn selected_pitch(steps: &[PatternNoteStep]) -> Option<u8> {
+    let step = steps.iter().find(|step| step.selected && step.active)?;
+    let voice = step.voices.iter().find(|voice| voice.selected);
+    Some(voice.map_or(step.midi, |voice| voice.midi))
+}
+
+/// The pitches that fit a page of notes, or a place to start when it has none.
 fn resolve_notes_pitch_range(
     min_midi: u8,
     max_midi: u8,

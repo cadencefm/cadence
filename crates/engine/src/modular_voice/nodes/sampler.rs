@@ -11,6 +11,7 @@ use cadence_core::dsp::{
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, ModuleSampleKey, SampleLoopMode, SamplerParams,
 };
+use cadence_core::runtime::{lookup_sample_in_bank, SampleBank};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct SamplerNode {
@@ -32,6 +33,30 @@ pub(in crate::modular_voice) struct SamplerNode {
 }
 
 impl SamplerNode {
+    /// A one-shot recording plays through, whatever its note does.
+    #[inline]
+    fn plays_through(&self) -> bool {
+        self.current.one_shot && self.current.loop_mode == SampleLoopMode::Off
+    }
+
+    /// Frames until this sampler falls silent by itself or with its note, which has `note` frames
+    /// left. Infinite while something else can start it again.
+    pub(in crate::modular_voice) fn frames_left(&self, bank: &SampleBank, note: f64) -> f64 {
+        let recording = if self.has_trig_in && !self.stopped {
+            f64::INFINITY
+        } else {
+            lookup_sample_in_bank(bank, self.sample_key).map_or(0.0, |(_, sample)| {
+                self.cursor
+                    .frames_left(sample, self.current.region(), self.last_step_ratio)
+            })
+        };
+        if self.plays_through() {
+            recording
+        } else {
+            recording.min(note)
+        }
+    }
+
     #[inline]
     pub(super) fn new(params: SamplerParams, sample_rate: f64) -> Self {
         Self {
@@ -97,14 +122,13 @@ impl VoiceModule for SamplerNode {
         let smp = self.target;
         self.release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, ctx.sample_rate);
         if ctx.eff_legato {
-            self.current.root_midi = smp.root_midi;
-            self.current.sample_start = smp.sample_start;
-            self.current.sample_end = smp.sample_end;
-            self.current.loop_mode = smp.loop_mode;
-            self.current.loop_start = smp.loop_start;
-            self.current.loop_end = smp.loop_end;
-            self.current.loop_xfade_ms = smp.loop_xfade_ms;
-            self.current.one_shot = smp.one_shot;
+            // Tuning and level glide from where they are. Everything else belongs to the new note.
+            self.current = SamplerParams {
+                coarse_semitones: self.current.coarse_semitones,
+                fine_cents: self.current.fine_cents,
+                level: self.current.level,
+                ..smp
+            };
             self.has_trig_in = ctx.has_trig_in;
             self.releasing = false;
             self.release_gain = 1.0;
@@ -153,9 +177,7 @@ impl VoiceModule for SamplerNode {
             .filter(|(k, _)| *k == self.sample_key)
         {
             Some(data)
-        } else if let Some((idx, data)) =
-            cadence_core::runtime::lookup_sample_in_bank(ctx.bank, self.sample_key)
-        {
+        } else if let Some((idx, data)) = lookup_sample_in_bank(ctx.bank, self.sample_key) {
             self.cached_bank_idx = Some(idx);
             Some(data)
         } else {
@@ -184,7 +206,9 @@ impl VoiceModule for SamplerNode {
                 (f64::from(sample.sample_rate) / sr) * semitones_to_ratio_f64(semis);
         }
         let step_ratio = self.last_step_ratio;
-        let raw = self.cursor.step(sample, smp.region(), step_ratio, sr);
+        let raw = self
+            .cursor
+            .step(ctx.reader, sample, smp.region(), step_ratio, sr);
         let mut gain = f64::from(smp.level);
         if self.releasing {
             gain *= self.release_gain;
@@ -199,9 +223,7 @@ impl VoiceModule for SamplerNode {
 
     #[inline]
     fn on_note_off(&mut self, has_lifetime_envs: bool) {
-        if !has_lifetime_envs
-            && !(self.current.one_shot && self.current.loop_mode == SampleLoopMode::Off)
-        {
+        if !has_lifetime_envs && !self.plays_through() {
             self.releasing = true;
         }
     }

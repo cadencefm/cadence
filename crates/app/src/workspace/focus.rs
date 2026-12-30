@@ -421,11 +421,11 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::layout::SplitAxis;
-    use crate::view::{AudioSnapshot, DeckView};
+    use crate::view::{AudioSnapshot, DeckView, PatternContentView};
     use crate::{Action, NodeBody, NoteEvent};
 
     #[test]
-    fn two_material_tiles_keep_distinct_voice_cursors_on_the_same_chord() {
+    fn two_material_tiles_keep_their_own_voice_and_pitch_rows_on_the_same_chord() {
         let mut app = App::new_in_memory(Project::demo(), "voices.json".into()).unwrap();
         app.apply(Action::CreateNode {
             name: Some("Two voices".into()),
@@ -441,10 +441,11 @@ mod tests {
         let first = app.layout().focus();
         app.toggle_tile_pin(first).unwrap();
         app.set_note_voice(usize::MAX);
-        app.lock_pattern_pitch_viewport_for_edit(Some(84));
+        app.hold_shown_pitches();
         app.split_tile(first, SplitAxis::Horizontal, Some(DeckKind::Pattern))
             .unwrap();
         let second = app.layout().focus();
+        app.select_or_insert_step_note(2, 96).unwrap();
         app.set_note_voice(0);
         let frame = app.frame_view(&AudioSnapshot::default(), "");
         let voice = |id| {
@@ -453,10 +454,13 @@ mod tests {
                 panic!("expected Material Rack")
             };
             assert_eq!(pattern.node_id, Some(node));
-            (pattern.selected_voice, pattern.pitch_viewport_locked)
+            let PatternContentView::Notes { pitch_range, .. } = pattern.content else {
+                panic!("expected notes")
+            };
+            (pattern.selected_voice, pitch_range.1 >= 96)
         };
-        assert_eq!(voice(first), (1, true));
-        assert_eq!(voice(second), (0, false));
+        assert_eq!(voice(first), (1, false));
+        assert_eq!(voice(second), (0, true));
         app.set_cursor(usize::MAX);
         assert_eq!((app.cursor(), app.note_voice()), (3, 0));
     }

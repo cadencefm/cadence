@@ -32,6 +32,10 @@ pub enum DragOp {
         to_step: usize,
         to_midi: u8,
     },
+    /// Follow a hand that dragged past the top or bottom of the Notes lens.
+    ScrollPatternPitches {
+        rows: isize,
+    },
     SetPatternNoteGate {
         step: usize,
         voice: usize,
@@ -150,7 +154,7 @@ impl DragOp {
                 delta_step,
                 delta_midi,
             } => {
-                app.lock_pattern_pitch_viewport_for_edit(None);
+                app.hold_shown_pitches();
                 let key = app.input().drag().group_key();
                 app.move_or_duplicate_selected_pattern_notes(
                     delta_step,
@@ -160,7 +164,7 @@ impl DragOp {
                 )
             }
             Self::PaintPatternNote { step, midi, gate } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(midi));
+                app.hold_shown_pitches();
                 let node = app.selected_node().unwrap_or(0);
                 let max_step = app.current_length().saturating_sub(1);
                 let key = app.input().drag().key(CoalesceKey::NodeStep {
@@ -175,7 +179,7 @@ impl DragOp {
                 to_step,
                 to_midi,
             } => {
-                app.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
+                app.hold_shown_pitches();
                 let node = app.selected_node().unwrap_or(0);
                 let key = app.input().drag().key(CoalesceKey::NodeStep {
                     node,
@@ -183,6 +187,11 @@ impl DragOp {
                     step: to_step,
                 });
                 app.move_or_duplicate_step_note(from, to_step, to_midi, false, Some(key))
+            }
+            Self::ScrollPatternPitches { rows } => {
+                app.hold_shown_pitches();
+                app.workspace_mut().scroll_pitches(rows);
+                Ok(Outcome::default())
             }
             Self::SetPatternNoteGate { step, voice, gate } => Self::adjust_voice(
                 app,
@@ -273,6 +282,7 @@ impl DragOp {
         let Some(node) = app.selected_node() else {
             return Ok(Outcome::default());
         };
+        app.hold_shown_pitches();
         let key = app.input().drag().key(CoalesceKey::NodeStep {
             node,
             scope: app.workspace().pattern_scope(),

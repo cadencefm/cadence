@@ -27,7 +27,7 @@ pub(super) use vco::VcoNode;
 use super::{ModuleParams, VoiceLockKey};
 use cadence_core::dsp::{
     midi_to_hz, sanitize_clamp_f64, semitones_to_ratio_f64, stereo_mid_f64, ModalResonator,
-    VoiceDrive,
+    SampleReader, VoiceDrive,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, PitchTracking};
 use cadence_core::runtime::SampleBank;
@@ -176,6 +176,7 @@ pub(super) struct ProcessCtx<'a> {
     pub fallback_env: f64,
     pub bank: &'a SampleBank,
     pub preview: Option<&'a Arc<SampleData>>,
+    pub reader: &'a SampleReader,
     pub resonator_banks: &'a mut [ModalResonator],
 }
 

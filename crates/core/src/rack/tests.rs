@@ -389,6 +389,28 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
     let g_out = compile_zone_graph(&z_out_cv).unwrap();
     assert!(g_out.env_gated_vcas.is_empty());
     assert_eq!(g_out.post_gate_tail_slots.as_ref(), &[g_out.out_slot]);
+    let vco = AudioSource {
+        slot: 0,
+        enveloped: true,
+    };
+    assert_eq!(g_out.audio_sources.as_ref(), &[vco]);
+
+    // A second cable that skips the envelope makes the source heard whatever the envelope does.
+    let mut leaking = z_out_cv.clone();
+    leaking.cables.retain(|cable| cable.to_module != 4);
+    leaking
+        .cables
+        .push(PatchCable::new(3, 2, 4, InPort::In, 1.0));
+    assert!(compile_zone_graph(&leaking).unwrap().audio_sources[0].enveloped);
+    leaking
+        .cables
+        .push(PatchCable::new(4, 1, 4, InPort::In, 1.0));
+    assert!(!compile_zone_graph(&leaking).unwrap().audio_sources[0].enveloped);
+
+    // A bypassed VCA lets the source straight through.
+    leaking.cables.pop();
+    leaking.modules[1].bypassed = true;
+    assert!(!compile_zone_graph(&leaking).unwrap().audio_sources[0].enveloped);
 
     // 2. Chained VCAs (Vca1 -> Vca2 -> Out): only frontier Vca2 is recorded in env_gated_vcas.
     let z_chain = make_zone(

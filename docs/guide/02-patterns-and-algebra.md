@@ -27,7 +27,7 @@ What happens if you reverse a phrase that’s mostly silence?
 2. Let the silence go by. The high note now comes in on step 12 and the line ends on the low note just before the next downbeat. Reverse reads all 16 steps backwards, including the 11 empty ones.
 3. Click **Active** in the Reverse panel to bypass it. Play from the start to hear the original entrance. Click **Bypassed** to bring back the pickup. The Notes stage still holds the five notes you played.
 
-Try dragging one of the original notes up or down in the Notes stage. Select Reverse again and find the same change at the opposite end of the bar. You can keep shaping the melody while you listen to it backwards.
+Try dragging one of the original notes up or down in the Notes stage. Keep going past the top or bottom to reach another octave, and the lens scrolls along with you. Select Reverse again and find the same change at the opposite end of the bar. You can keep shaping the melody while you listen to it backwards.
 
 ## Follow a chord into an arpeggio
 

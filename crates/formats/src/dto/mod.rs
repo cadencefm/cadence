@@ -720,6 +720,8 @@ pub struct SegmentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<(u64, u64)>,
     pub end: ChoiceDto<EndRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<u64>,
 }
 
 impl From<Segment> for SegmentDto {
@@ -729,6 +731,7 @@ impl From<Segment> for SegmentDto {
             song: seg.song,
             region: seg.region,
             end: seg.end.into(),
+            leaves: seg.leaves,
         }
     }
 }
@@ -740,6 +743,7 @@ impl From<SegmentDto> for Segment {
             song: dto.song,
             region: dto.region,
             end: dto.end.into_inner(),
+            leaves: dto.leaves,
         }
     }
 }

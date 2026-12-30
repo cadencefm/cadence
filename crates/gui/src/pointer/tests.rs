@@ -1326,8 +1326,159 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
 }
 
 #[test]
-fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_three_finger_tap_tracker_gates_cleanly(
-) {
+fn middle_click_plays_from_exactly_where_the_pointer_is() {
+    use cadence_app::ArrangeView;
+    let mut app = demo_app();
+    app.set_zoomed(true);
+    let mut ctrl = PointerController::new();
+    let mut click = |app: &mut App, name: &str, target: &dyn Fn(HitTarget) -> bool, across: f32| {
+        app.apply(Action::Play { playing: false }).unwrap();
+        let frame = snapshot_frame(app);
+        let theme = Theme::from_id(frame.chrome.theme);
+        let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+        let hits = dl.hits();
+        // The spot has to be the topmost thing there, as it is for a person.
+        let [x, y] = hits
+            .entries()
+            .iter()
+            .filter(|entry| target(entry.target))
+            .flat_map(|entry| {
+                let area = entry.bounds;
+                (1..40).map(move |row| {
+                    let down = row as f32 / 40.0;
+                    [area.x + area.w * across, area.y + area.h * down]
+                })
+            })
+            .find(|&[x, y]| hits.hit_test(x, y).is_some_and(|top| target(top.target)))
+            .unwrap_or_else(|| panic!("nowhere to click for {name}"));
+        let tile = app.layout().find_kind(DeckKind::Arrange);
+        let expected = find_arrange_view_for_tile(&frame, tile).and_then(|score| {
+            let ruler = hits
+                .entries()
+                .iter()
+                .find(|entry| entry.target == HitTarget::Arrange(ArrangeHit::Ruler))?;
+            Some(arrange_step_at_x(ruler.bounds, x, score))
+        });
+        let mods = PointerMods::default();
+        let button = PointerButtonKind::Middle;
+        ctrl.handle_event(PointerEvent::Move { x, y, mods }, app, &frame, hits);
+        for event in [
+            PointerEvent::ButtonDown { x, y, button, mods },
+            PointerEvent::ButtonUp { x, y, button, mods },
+        ] {
+            ctrl.handle_event(event, app, &frame, hits);
+        }
+        assert!(app.radial().is_none());
+        (app.playing(), app.song_step_heard(), expected)
+    };
+
+    app.open_deck(DeckKind::Arrange).unwrap();
+    type Spot = fn(ArrangeHit) -> bool;
+    let on_score = |hit, spot: Spot| matches!(hit, HitTarget::Arrange(on) if spot(on));
+    let along_the_song: [(&str, ArrangeView, Spot); 5] = [
+        ("placement", ArrangeView::Placements, |on| {
+            matches!(on, ArrangeHit::Placement { .. })
+        }),
+        ("open timeline", ArrangeView::Placements, |on| {
+            on == ArrangeHit::TimelineBody
+        }),
+        ("ruler", ArrangeView::Placements, |on| {
+            on == ArrangeHit::Ruler
+        }),
+        ("section", ArrangeView::Placements, |on| {
+            matches!(on, ArrangeHit::SectionBand { .. })
+        }),
+        ("overview lane", ArrangeView::Overview, |on| {
+            matches!(on, ArrangeHit::LaneTimelineRow { .. })
+        }),
+    ];
+    let chosen_section = |app: &App| match app.score_viewport().inline_focus {
+        cadence_app::layout::ScoreInlineFocus::Section(section) => Some(section),
+        _ => None,
+    };
+    for (name, view, spot) in along_the_song {
+        app.apply(Action::SetArrangeView { view }).unwrap();
+        let mut steps = Vec::new();
+        for across in [0.3, 0.7] {
+            let target = |hit| on_score(hit, spot);
+            let (playing, step, expected) = click(&mut app, name, &target, across);
+            assert!(playing, "{name}");
+            assert_eq!(Some(step), expected.map(u64::from), "{name} at {across}");
+            let section = app.project().instance_at(step).map(|(_, section)| section);
+            let section = section.filter(|_| name == "section").map(|s| s.id);
+            assert_eq!(chosen_section(&app), section, "{name} at {across}");
+            steps.push(step);
+        }
+        assert!(steps[0] < steps[1], "{name} ignored the pointer: {steps:?}");
+    }
+
+    let cards: Vec<(u64, u64)> = {
+        let project = app.project();
+        let mut first_visits: Vec<_> = project.placed_sections().collect();
+        first_visits.sort_by_key(|(visit, _)| visit.start_step);
+        let mut seen = std::collections::BTreeSet::new();
+        first_visits.retain(|(_, section)| seen.insert(section.id));
+        let starts = first_visits.iter();
+        starts
+            .map(|(visit, section)| (section.id, u64::from(visit.start_step)))
+            .collect()
+    };
+    assert!(cards.len() > 1);
+    for (section, start) in cards {
+        let card = |hit| {
+            matches!(hit, HitTarget::Arrange(ArrangeHit::FormSectionCard { section_id, .. })
+                if section_id == section)
+        };
+        let (playing, step, _) = click(&mut app, "section card", &card, 0.5);
+        assert_eq!((playing, step), (true, start));
+        assert_eq!(chosen_section(&app), Some(section));
+    }
+
+    let lane_name = |hit| matches!(hit, HitTarget::Arrange(ArrangeHit::LaneHeader { .. }));
+    let (playing, ..) = click(&mut app, "lane name", &lane_name, 0.5);
+    assert!(!playing, "a lane's name is no place in the song");
+
+    let start = app.project().bar_map().bar_start(3);
+    app.apply(Action::CueBar { bar: 2 }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::Advance { steps: 40 }).unwrap();
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+    app.open_deck(DeckKind::Take).unwrap();
+    let second_bar = |hit| hit == HitTarget::Take(TakeHit::BarCard(1));
+    let (playing, step, _) = click(&mut app, "take bar", &second_bar, 0.5);
+    assert_eq!((playing, step), (true, start));
+    assert_eq!(
+        chosen_section(&app),
+        None,
+        "no section is under the pointer"
+    );
+
+    app.open_deck(DeckKind::Orbit).unwrap();
+    let start_of = |hit| match hit {
+        HitTarget::Orbit(OrbitHit::PartPill { start_step, .. }) => Some(u64::from(start_step)),
+        _ => None,
+    };
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+    let mut starts: Vec<u64> = dl
+        .hits()
+        .entries()
+        .iter()
+        .filter_map(|entry| start_of(entry.target))
+        .collect();
+    starts.dedup();
+    assert!(!starts.is_empty());
+    for start in starts {
+        let part = |hit| start_of(hit) == Some(start);
+        let (playing, step, _) = click(&mut app, "Orbit part", &part, 0.5);
+        assert_eq!((playing, step), (true, start));
+    }
+}
+
+#[test]
+fn middle_click_toggles_phrase_bloom_or_plays_from_the_pointer_and_middle_drag_pans() {
     let mut app = demo_app();
     let frame = snapshot_frame(&app);
     let theme = Theme::from_id(frame.chrome.theme);
@@ -1341,7 +1492,7 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
     let mut ctrl = PointerController::new();
     assert_eq!(app.mode_name(), "STUDIO");
 
-    // 1. Stationary Middle-Click (< 4px jitter) on Arrange opens the Target Pie cleanly.
+    // 1. A still Middle-Click (< 4px jitter) on the Score plays from there.
     ctrl.handle_event(
         PointerEvent::ButtonDown {
             x: tx,
@@ -1374,11 +1525,9 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
         &frame,
         dl.hits(),
     );
-    assert!(
-        app.radial().is_some(),
-        "stationary Middle-Click outside Pattern Notes opens Target Pie"
-    );
-    app.press_keys(["Esc"]).unwrap();
+    assert!(app.radial().is_none());
+    assert!(app.playing());
+    app.apply(Action::Play { playing: false }).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 2. Stationary Middle-Click on editable Pattern Notes toggles `Phrase Bloom` (`COMPOSE`) ON and OFF.
@@ -4136,6 +4285,370 @@ fn roll_note_positions(app: &App, id: u64) -> Vec<(u32, u8, u8)> {
             .collect::<Vec<_>>();
     notes.sort_unstable();
     notes
+}
+
+/// The Notes lens under a hand that drags notes through it.
+struct NoteDrag {
+    app: App,
+    id: u64,
+    controller: PointerController,
+    frame: FrameView,
+    drawn: DisplayList,
+    height: f32,
+    mods: PointerMods,
+}
+
+/// What the lens shows: its lowest and highest pitch, and the height of a row.
+type Rows = (u8, u8, f32);
+
+impl NoteDrag {
+    /// A 16-step phrase in D minor with these `(step, pitch)` notes.
+    fn new(notes: &[(u32, u8)], zoom: f32, scroll: isize) -> Self {
+        Self::in_window(900.0, notes, zoom, scroll)
+    }
+
+    fn in_window(height: f32, notes: &[(u32, u8)], zoom: f32, scroll: isize) -> Self {
+        use cadence_core::material::{NodeBody, NoteEvent};
+        let mut project = Project::empty();
+        project.root_midi = 62;
+        project.scale = vec![0, 2, 3, 5, 7, 8, 10];
+        let mut app = App::new_in_memory(project, "drag.json".into()).unwrap();
+        app.apply(Action::CreateNode {
+            name: Some("Phrase".into()),
+            body: NodeBody::Notes {
+                length_steps: 16,
+                events: notes
+                    .iter()
+                    .map(|&(step, midi)| NoteEvent::midi(step, midi))
+                    .collect(),
+            },
+        })
+        .unwrap();
+        let id = app.selected_node().unwrap();
+        app.apply(Action::SelectNode { node: id }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+        app.set_zoomed(true);
+        app.apply_pointer_op(ViewportOp::ZoomDeckVertical {
+            deck: DeckKind::Pattern,
+            factor: zoom,
+        })
+        .unwrap();
+        app.scroll_deck(DeckKind::Pattern, 0.0, scroll as f32);
+        let (frame, drawn) = Self::draw(&app, height);
+        Self {
+            app,
+            id,
+            controller: PointerController::new(),
+            frame,
+            drawn,
+            height,
+            mods: PointerMods::default(),
+        }
+    }
+
+    fn draw(app: &App, height: f32) -> (FrameView, DisplayList) {
+        let frame = snapshot_frame(app);
+        let drawn = build_display_list(&frame, 1440.0, height, 1.0, &Theme::cadence_dark());
+        (frame, drawn)
+    }
+
+    fn redraw(&mut self) {
+        (self.frame, self.drawn) = Self::draw(&self.app, self.height);
+        self.controller
+            .sync_hover_with_app(&mut self.app, &self.frame, self.drawn.hits());
+    }
+
+    fn key(&mut self, key: &str) {
+        self.app.press_keys([key]).unwrap();
+        self.redraw();
+    }
+
+    fn send(&mut self, event: PointerEvent) {
+        self.controller
+            .handle_event(event, &mut self.app, &self.frame, self.drawn.hits());
+    }
+
+    fn press(&mut self, step: usize, pitch: u8) -> [f32; 2] {
+        let at = self
+            .drawn
+            .hits()
+            .entries()
+            .iter()
+            .find(|entry| {
+                matches!(entry.target, HitTarget::Pattern(PatternHit::NoteBar { step: s, midi, .. })
+                    if (s, midi) == (step, pitch))
+            })
+            .unwrap()
+            .bounds
+            .center();
+        self.button(at, true);
+        self.redraw();
+        at
+    }
+
+    fn button(&mut self, [x, y]: [f32; 2], down: bool) {
+        let (button, mods) = (PointerButtonKind::Left, self.mods);
+        self.send(if down {
+            PointerEvent::ButtonDown { x, y, button, mods }
+        } else {
+            PointerEvent::ButtonUp { x, y, button, mods }
+        });
+    }
+
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.send(PointerEvent::Move {
+            x,
+            y,
+            mods: self.mods,
+        });
+    }
+
+    fn roll(&self) -> Rect {
+        self.drawn
+            .hits()
+            .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+            .unwrap()
+            .bounds
+    }
+
+    fn layout(&self) -> crate::decks::pattern::PianoRollPitchLayout {
+        let (frame, drawn) = Self::draw(&self.app, self.height);
+        let roll = drawn
+            .hits()
+            .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+            .unwrap()
+            .bounds;
+        let (zoom, scroll) = pattern_slot_zoom_scroll(&frame, None);
+        let view = find_pattern_view(&frame).unwrap();
+        crate::decks::pattern::PianoRollPitchLayout::from_view(roll, view, zoom, scroll).unwrap()
+    }
+
+    fn rows(&self) -> Rows {
+        let layout = self.layout();
+        let roll = self.roll();
+        (
+            layout.midi_at_y(roll.bottom()),
+            layout.midi_at_y(roll.y),
+            layout.row_h,
+        )
+    }
+
+    fn pitches(&self) -> Vec<u8> {
+        roll_note_positions(&self.app, self.id)
+            .into_iter()
+            .map(|(_, midi, _)| midi)
+            .collect()
+    }
+}
+
+#[test]
+fn a_note_dragged_past_the_edge_scrolls_the_lens_and_keeps_the_rows_the_same_size() {
+    for zoom in [1.0, 1.6, 2.0] {
+        for scroll in [0, -2, 3] {
+            // The window can receive several moves before it draws the next frame.
+            for moves_per_frame in [1, 3] {
+                let case = (zoom, scroll, moves_per_frame);
+                let mut drag = NoteDrag::new(&[(0, 60)], zoom, scroll);
+                let start = drag.rows();
+                let row_h = start.2;
+                let roll = drag.roll();
+                let [x, y] = drag.press(0, 60);
+                assert_eq!(drag.rows(), start, "{case:?} press");
+
+                let mut moves = 0;
+                let mut go = |drag: &mut NoteDrag, y: f32| {
+                    for _ in 0..3 {
+                        drag.move_to(x, y);
+                        moves += 1;
+                        if moves % moves_per_frame == 0 {
+                            drag.redraw();
+                        }
+                    }
+                    (drag.pitches()[0], drag.rows())
+                };
+
+                assert_eq!(go(&mut drag, y - row_h), (61, start), "{case:?} inside");
+                let mut last = start.1;
+                for past in 1..=9 {
+                    let y = roll.y - (past as f32 - 0.5) * row_h;
+                    let (pitch, rows) = go(&mut drag, y);
+                    assert_eq!(pitch, last + 1, "{case:?} up {past}");
+                    assert_eq!((rows.1, rows.2), (pitch, row_h), "{case:?} up {past}");
+                    last = pitch;
+                }
+                assert_eq!(go(&mut drag, y + row_h), (59, start), "{case:?} back");
+
+                for past in 1..=9 {
+                    let y = roll.bottom() + (past as f32 - 0.5) * row_h;
+                    let (pitch, rows) = go(&mut drag, y);
+                    assert_eq!(pitch, start.0 - past, "{case:?} down {past}");
+                    assert_eq!(rows.2, row_h, "{case:?} down {past}");
+                    let layout = drag.layout();
+                    let bottom = layout.y_for_midi(pitch) + row_h;
+                    assert!(
+                        bottom <= roll.bottom() + 0.5 && bottom > roll.bottom() - row_h - 0.5,
+                        "{case:?} down {past}: the note shows whole, in the last row"
+                    );
+                }
+                assert_eq!(go(&mut drag, roll.y - 500.0 * row_h).0, 127, "{case:?}");
+                assert_eq!(drag.rows().1, 127, "{case:?}");
+                assert_eq!(
+                    go(&mut drag, roll.bottom() + 500.0 * row_h).0,
+                    0,
+                    "{case:?}"
+                );
+                assert_eq!(go(&mut drag, y), (60, start), "{case:?} home");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_note_dragged_sideways_keeps_its_pitch_when_the_lens_shows_only_some_of_the_rows() {
+    let mut drag = NoteDrag::new(&[(0, 60), (4, 66), (8, 84)], 2.0, 0);
+    let start = drag.rows();
+    // Clicking the note first leaves it in the same place for the next press.
+    let at = drag.press(4, 66);
+    drag.button(at, false);
+    drag.redraw();
+    assert_eq!(drag.rows(), start);
+    let [x, y] = drag.press(4, 66);
+    assert_eq!([x, y], at);
+    for dx in [8.0, 90.0, 180.0] {
+        drag.move_to(x + dx, y);
+        drag.redraw();
+        assert_eq!(drag.pitches(), [60, 66, 84]);
+        assert_eq!(drag.rows(), start);
+    }
+}
+
+#[test]
+fn a_wheel_turned_during_a_note_drag_leaves_the_note_under_the_hand() {
+    let mut drag = NoteDrag::new(&[(0, 60)], 1.6, 0);
+    let roll = drag.roll();
+    let [x, y] = drag.press(0, 60);
+    drag.move_to(x, roll.y - 40.0);
+    drag.move_to(x, y - 1.0);
+    drag.redraw();
+    let mods = drag.mods;
+    drag.send(PointerEvent::Wheel {
+        x,
+        y,
+        delta_x: 0.0,
+        delta_y: 3.0,
+        mods,
+    });
+    let turned = drag.rows();
+    drag.move_to(x, y);
+    drag.redraw();
+    assert_eq!(drag.rows(), turned);
+    assert_eq!(drag.pitches()[0], drag.layout().midi_at_y(y));
+    assert_ne!(drag.pitches()[0], 60);
+}
+
+#[test]
+fn framing_the_lens_during_a_note_drag_leaves_the_note_under_the_hand() {
+    for key in ["f", "Ctrl+0"] {
+        let mut drag = NoteDrag::new(&[(0, 60), (4, 64)], 1.6, 0);
+        let roll = drag.roll();
+        let [x, _] = drag.press(0, 60);
+        drag.move_to(x, roll.y - 300.0);
+        drag.redraw();
+        assert_ne!(drag.app.pattern_pitch_scroll(), 0);
+        drag.key(key);
+        assert_eq!(drag.app.pattern_pitch_scroll(), 0, "{key}");
+        let framed = drag.rows();
+        let y = roll.y + roll.h * 0.4;
+        drag.move_to(x, y);
+        drag.redraw();
+        assert_eq!(drag.rows(), framed, "{key}");
+        assert_eq!(drag.pitches()[0], drag.layout().midi_at_y(y), "{key}");
+    }
+}
+
+#[test]
+fn a_note_dragged_down_from_a_lens_scrolled_beyond_the_highest_pitch_brings_it_along() {
+    let mut drag = NoteDrag::new(&[(0, 120)], 1.6, -60);
+    let (bottom, _, row_h) = drag.rows();
+    let roll = drag.roll();
+    let [x, _] = drag.press(0, 120);
+    drag.move_to(x, roll.bottom() + 0.5 * row_h);
+    drag.redraw();
+    let pitch = drag.pitches()[0];
+    assert_eq!(pitch, bottom - 1);
+    assert!(drag.layout().shown.shows(pitch));
+}
+
+#[test]
+fn undoing_a_note_drag_shows_the_note_in_a_lens_too_short_for_every_row() {
+    let mut drag = NoteDrag::in_window(420.0, &[(0, 66), (4, 24), (8, 108)], 1.0, 0);
+    let [x, y] = drag.press(0, 66);
+    let (bottom, top, row_h) = drag.rows();
+    drag.move_to(x, y - 2.0 * row_h);
+    drag.button([x, y - 2.0 * row_h], false);
+    drag.redraw();
+    assert_eq!(drag.pitches(), [68, 24, 108]);
+    // Half a lens away: gone from view, though still among all the pitches the phrase spans.
+    drag.app
+        .scroll_deck(DeckKind::Pattern, 0.0, f32::from(top - bottom) / 2.0 + 4.0);
+    drag.redraw();
+    let shown = |drag: &NoteDrag, pitch| drag.layout().shown.shows(pitch);
+    assert!(!shown(&drag, 66) && !shown(&drag, 68), "{:?}", drag.rows());
+    drag.key("Ctrl+z");
+    assert_eq!(drag.pitches(), [66, 24, 108]);
+    assert!(shown(&drag, 66), "{:?}", drag.rows());
+}
+
+#[test]
+fn a_group_or_a_copy_dragged_past_the_edge_moves_together_and_stays_visible() {
+    for copy in [false, true] {
+        let mut drag = NoteDrag::new(&[(0, 60), (2, 64)], 1.6, 0);
+        drag.app
+            .apply_pointer_op(MaterialOp::MarqueeSelectPatternNotes {
+                start_step: 0,
+                end_step: 3,
+                min_midi: 58,
+                max_midi: 66,
+            })
+            .unwrap();
+        drag.redraw();
+        let (_, top, row_h) = drag.rows();
+        let roll = drag.roll();
+        drag.mods.alt = copy;
+        let [x, y] = drag.press(0, 60);
+        drag.move_to(x, y - row_h);
+        let at = roll.y - 2.5 * row_h;
+        drag.move_to(x, at);
+        drag.redraw();
+        let hand = top + 3;
+        assert_eq!(drag.rows().1, hand);
+        if copy {
+            assert_eq!(drag.pitches(), [60, 64], "a copy lands when it is dropped");
+            let theme = Theme::cadence_dark();
+            let (_, ghosts) = drag
+                .controller
+                .active_duplicate_ghost_rects(&drag.drawn, &theme)
+                .unwrap();
+            let [_, ghost_y] = ghosts[0].center();
+            assert_eq!(drag.layout().midi_at_y(ghost_y), hand);
+        } else {
+            assert_eq!(drag.pitches(), [hand, hand + 4]);
+        }
+        // The whole group stops when its highest note runs out of pitches.
+        drag.move_to(x, roll.y - 500.0 * row_h);
+        drag.redraw();
+        drag.button([x, roll.y - 500.0 * row_h], false);
+        let mut pitches = drag.pitches();
+        pitches.sort_unstable();
+        let expected: &[u8] = if copy {
+            &[60, 64, 123, 127]
+        } else {
+            &[123, 127]
+        };
+        assert_eq!(pitches, expected);
+        drag.app.apply(Action::Undo).unwrap();
+        assert_eq!(drag.pitches(), [60, 64]);
+    }
 }
 
 #[test]

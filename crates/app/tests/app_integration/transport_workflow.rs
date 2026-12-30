@@ -4,6 +4,7 @@ use cadence_app::{workflow::SoundChoice, Action, App, DeckKind, PlacedSound};
 use cadence_core::{
     live::Change,
     material::{Launchable, PhaseMode, Project, VoiceSlots},
+    mixer::RackRef,
     music::{EndRule, NoteEvent},
     rack::RackTemplate,
     runtime::TransportIntent,
@@ -486,6 +487,43 @@ fn section_keys_always_use_timeline_segments_and_backspace_cancels() {
 }
 
 #[test]
+fn a_queued_jump_carries_the_length_of_what_it_leaves_and_a_middle_click_does_not() {
+    use cadence_app::pointer::{ScoreOp, SongSpot};
+    let playing_in_seed = || {
+        let mut a = demo_app();
+        a.apply(Action::Play { playing: true }).unwrap();
+        a.observe_transport(20, 21, true, false);
+        a
+    };
+    let leaves = |a: &App| a.live().pending_timeline().map(|(_, seg)| seg.leaves);
+
+    let mut a = playing_in_seed();
+    a.press_keys(["Alt+2", "Alt+2"]).unwrap();
+    assert_eq!(leaves(&a), Some(Some(64)), "Seed is four bars");
+    a.observe_transport(33, 34, true, false);
+    assert_eq!(a.live().heard_segment().leaves, Some(64), "once it lands");
+
+    let mut a = playing_in_seed();
+    a.apply(Action::CueBar { bar: 8 }).unwrap();
+    assert_eq!(leaves(&a), Some(Some(64)), "a cued bar");
+
+    let mut a = playing_in_seed();
+    a.apply(Action::SetLoopRegion {
+        start_step: 16,
+        length_steps: 16,
+    })
+    .unwrap();
+    a.press_keys(["Alt+2"]).unwrap();
+    assert_eq!(leaves(&a), Some(Some(16)), "a one-bar loop");
+
+    let mut a = playing_in_seed();
+    a.apply_pointer_op(ScoreOp::PlayFrom(SongSpot::Step(100)))
+        .unwrap();
+    assert_eq!(a.live().heard_segment().song, 100);
+    assert_eq!(a.live().heard_segment().leaves, None, "a middle click");
+}
+
+#[test]
 fn a_section_key_while_overriding_remaps_the_arrangement_on_its_boundary() {
     let mut a = demo_app();
     add_lane_launchable(&mut a, "Lead", "Motif");
@@ -551,4 +589,152 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         "the change lands at the end of the pass"
     );
     assert_eq!(a.song_position(pass_end + 16), third + 16);
+}
+
+#[test]
+fn shift_space_pauses_in_place_and_ends_everything_that_sounds() {
+    for jam in [false, true] {
+        let mut app = app();
+        if jam {
+            app.press_keys(["Ctrl+j"]).unwrap();
+            assert!(app.is_jam());
+            press(&mut app, 'z', KeyEventKind::Press);
+            assert!(!app.held_midi_notes().is_empty());
+        }
+        let place = (app.transport_step(), app.transport_next());
+        assert!(app.playing());
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+
+        assert_eq!(
+            out.transport,
+            [
+                TransportIntent::Play { playing: false },
+                TransportIntent::FadeSources
+            ]
+        );
+        assert!(!app.playing());
+        assert!(app.held_midi_notes().is_empty());
+        assert_eq!((app.transport_step(), app.transport_next()), place);
+
+        // Again while paused, it silences whatever was played since and stays paused.
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert_eq!(out.transport, [TransportIntent::FadeSources]);
+        assert!(!app.playing());
+
+        app.press_keys(["Space"]).unwrap();
+        assert!(app.playing());
+        assert_eq!((app.transport_step(), app.transport_next()), place);
+    }
+}
+
+#[test]
+fn shift_space_leaves_an_audition_to_fade_with_everything_else() {
+    let mut app = demo_app();
+    let rack = app.project().racks[0].id;
+    app.open_rack(RackRef::Rack(rack)).unwrap();
+    app.press_keys(["a"]).unwrap();
+    assert!(app.is_any_auditioning());
+
+    let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+
+    assert!(!app.is_any_auditioning());
+    assert!(
+        out.audition.is_none(),
+        "stopping it separately cuts its tail"
+    );
+    assert_eq!(out.transport, [TransportIntent::FadeSources]);
+}
+
+#[test]
+fn shift_space_pauses_and_never_plays_with_a_panel_open() {
+    type Open = fn(&mut App);
+    let panels: [(&str, Open); 6] = [
+        ("Help", |app| drop(app.press_keys(["?"]).unwrap())),
+        ("File Hub", |app| drop(app.press_keys(["Ctrl+o"]).unwrap())),
+        ("Sample Browser", |app| {
+            drop(app.press_keys(["Ctrl+b"]).unwrap())
+        }),
+        ("Sound presets", |app| {
+            drop(app.open_preset_browser_view().unwrap())
+        }),
+        ("Event card", |app| {
+            let view = cadence_app::ArrangeView::Roll;
+            app.apply(Action::SetArrangeView { view }).unwrap();
+            app.set_arrange_cursor(app.selected_lane(), 0);
+            app.press_keys(["Enter"]).unwrap();
+            assert!(app.is_arrangement_inspection());
+        }),
+        ("Pie", |app| drop(app.press_keys(["q"]).unwrap())),
+    ];
+    for (name, open) in panels {
+        let mut app = app();
+        assert!(app.playing());
+        let studio = app.mode_name();
+        open(&mut app);
+        let panel = app.mode_name();
+        assert_ne!(panel, studio, "{name}");
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert!(!app.playing(), "{name}");
+        assert_eq!(
+            out.transport,
+            [
+                TransportIntent::Play { playing: false },
+                TransportIntent::FadeSources
+            ],
+            "{name}"
+        );
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+        assert!(!app.playing(), "{name}");
+        assert_eq!(out.transport, [TransportIntent::FadeSources], "{name}");
+        assert_eq!(app.mode_name(), panel, "{name} stays open");
+    }
+}
+
+#[test]
+fn playing_from_a_spot_starts_there_whether_or_not_the_song_is_playing() {
+    use cadence_app::pointer::{ScoreOp, SongSpot};
+    let mut app = demo_app();
+    let project = app.project();
+    let visit = project
+        .instances
+        .iter()
+        .find(|visit| visit.start_step > 0)
+        .unwrap();
+    let (visit, visit_start) = (visit.id, visit.start_step);
+    let bar_starts = [2, 3].map(|bar| project.bar_map().bar_start(bar) as u32);
+    let song_steps = project.arrangement_steps() as u32;
+
+    app.apply(Action::CueBar { bar: 2 }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::Advance { steps: 40 }).unwrap();
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+
+    for (spot, step) in [
+        (SongSpot::Step(37), 37),
+        // The take starts in the song's third bar.
+        (SongSpot::TakeBar(0), bar_starts[0]),
+        (SongSpot::TakeBar(1), bar_starts[1]),
+        (SongSpot::Visit(visit), visit_start),
+    ] {
+        for playing in [false, true] {
+            app.apply(Action::Play { playing }).unwrap();
+            let out = app.apply_pointer_op(ScoreOp::PlayFrom(spot)).unwrap();
+            assert!(app.playing());
+            assert_eq!(app.song_step_heard(), u64::from(step), "{spot:?}");
+            assert!(out
+                .transport
+                .contains(&TransportIntent::Play { playing: true }));
+        }
+    }
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    let out = app
+        .apply_pointer_op(ScoreOp::PlayFrom(SongSpot::Step(song_steps)))
+        .unwrap();
+    assert!(out.transport.is_empty() && !app.playing());
 }

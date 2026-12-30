@@ -105,6 +105,19 @@ impl App {
         Ok(out)
     }
 
+    /// Pause where the song is and end every source that is sounding, however it was started. Their
+    /// tails ring on. When the song is already paused, only the sources end.
+    pub(crate) fn pause_and_fade(&mut self) -> Result<Outcome> {
+        let mut out = self.release_all_notes();
+        self.forget_preview_audition();
+        self.set_status("Paused · tails ring out");
+        if self.session().performance().playing {
+            out.merge(self.apply_play(false)?);
+        }
+        out.transport.push(TransportIntent::FadeSources);
+        Ok(out)
+    }
+
     pub(crate) fn apply_restart_loop(&mut self) -> Result<Outcome> {
         let mut out = self.release_held();
         if self.is_solo_auditioning() {

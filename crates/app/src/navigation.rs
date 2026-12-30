@@ -531,7 +531,9 @@ impl App {
                 self.select_at_cursor();
             }
             Some(layout::DeckKind::Pattern) => {
-                self.set_cursor(self.cursor().saturating_add_signed(delta));
+                self.showing_chosen_note(|app| {
+                    app.set_cursor(app.cursor().saturating_add_signed(delta));
+                });
             }
             Some(layout::DeckKind::Mixer) => {
                 let ids = self.all_racks();

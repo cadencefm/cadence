@@ -24,6 +24,16 @@ pub enum BankPane {
     Material,
 }
 
+/// A place in the song that a lens shows under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongSpot {
+    Step(u32),
+    /// The song bar heard during this bar of the take. A take's bars count from its own start.
+    TakeBar(usize),
+    /// The start of one visit to a section.
+    Visit(Id),
+}
+
 /// Domain entity currently hovered under the GUI cursor for hover-first left-hand verb targeting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HoveredEntity {

@@ -265,9 +265,8 @@ impl std::fmt::Display for TimeSignature {
 crate::define_choice_enum! {
     /// What song playback does at the end of the arrangement.
     ///
-    /// Note on `EndRule::Stop`: when song transport reaches the end of the arrangement,
-    /// transport halts (`playing = false`) and active sequencer/one-shot voices enter a
-    /// click-free fast release rather than ringing unboundedly past the stopped transport.
+    /// A song that stops ends the samples it was playing, and their tails ring. A song that loops
+    /// ends only those that last longer than one pass. A song that continues lets them all play on.
     #[derive(Default)]
     pub enum EndRule [array] {
         /// Return to the start.

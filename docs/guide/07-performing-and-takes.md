@@ -27,8 +27,11 @@ Toggle Jam with `Cmd/Ctrl+J`. Use the on-screen controls or play the keys below.
 | `<` and `>` | Lower or raise the keyboard octave |
 | `Tab` and `Shift+Tab` | Move between banks of ten lanes and sections |
 | `Space`, `Backspace`, `Home` | Play or pause, cancel the latest pending change, stop and return to the start |
+| `Shift+Space` | Pause and fade every sounding note and sample |
 
 For example, press `Q` then `2` for the first lane’s second slot. Press `W` then `1` for the next lane’s first slot. A lane key followed by a piano note lets you focus that instrument and play it.
+
+Cut to silence without losing your place. `Space` pauses the song, but a chord you’re holding or a long sample you launched by hand plays on. `Shift+Space` pauses the song and lets go of those too. Held notes take their own release, samples fade, and the echoes and reverb ring out into the quiet. Press `Space` to carry on from the same spot. The same keys work in Studio. To put it on a pad, open **Devices** → **MIDI**, press `C` and choose **Transport · Pause & Fade**.
 
 ## Perform from Studio
 

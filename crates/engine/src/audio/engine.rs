@@ -3,7 +3,7 @@
 mod offline;
 
 use super::input::InputMonitorDrain;
-use super::scheduler::{StepAction, StepScheduler};
+use super::scheduler::{Departure, StepAction, StepScheduler};
 use super::shared::*;
 use super::voice_pool::{LiveNote, VoiceBlockOut, VoicePool, ZoneTriggerCtx};
 #[cfg(test)]
@@ -521,16 +521,36 @@ impl Engine {
         self.shared.output.next_step.store(step, Ordering::Release);
     }
 
+    /// The song leaves the place it was playing. The samples it was feeding end there and their
+    /// tails ring. A loop or a jump lets a sample ring through when it is over within the passage
+    /// that ends there, as a drum hit is, so nothing longer can pile up or play over what follows.
+    /// Every stop, jump and cue comes through here, whatever made it.
+    fn leave_song_position(&mut self, departure: Departure) {
+        let ring_through = match departure {
+            Departure::Away => None,
+            Departure::Onward { passage } => {
+                Some(passage as f64 * step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
+            }
+        };
+        self.voice_pool
+            .end_transport_recordings(&self.samples, ring_through);
+    }
+
+    fn stop_playing(&mut self) {
+        self.leave_song_position(Departure::Away);
+        self.shared.playing.store(false, Ordering::Release);
+    }
+
     fn apply_transport(&mut self, intent: TransportIntent, sequence: u64) {
         match intent {
-            TransportIntent::Play { playing } => {
-                if playing {
-                    self.shared.clear_overload_latch();
-                }
-                self.shared.playing.store(playing, Ordering::Release);
+            TransportIntent::Play { playing: true } => {
+                self.shared.clear_overload_latch();
+                self.shared.playing.store(true, Ordering::Release);
             }
+            TransportIntent::Play { playing: false } => self.stop_playing(),
             TransportIntent::Seek { step } => self.seek_to_step(step),
             TransportIntent::Reset { step } => self.hard_reset(step, sequence),
+            TransportIntent::FadeSources => self.voice_pool.end_sources(),
         }
     }
 
@@ -687,9 +707,7 @@ impl Engine {
             return;
         }
         if tag == 5 {
-            if let Some(intent) = unpack_transport_intent(event.packed >> 3) {
-                self.apply_transport(intent, event.sequence);
-            }
+            self.apply_transport(unpack_transport_intent(event.packed >> 3), event.sequence);
             return;
         }
         if tag == 4 {
@@ -852,7 +870,7 @@ impl Engine {
                 self.scheduler.seek(stop);
                 self.set_active_bpm(bpm_for_step(&self.project, stop));
                 self.control_counter = 0;
-                self.shared.playing.store(false, Ordering::Release);
+                self.stop_playing();
                 self.shared
                     .output
                     .step_position
@@ -861,6 +879,9 @@ impl Engine {
                 return;
             }
             StepAction::Trigger(step) => {
+                if let Some(departure) = self.scheduler.follow_song(self.project.song_step(step)) {
+                    self.leave_song_position(departure);
+                }
                 self.set_active_bpm(bpm_for_step(&self.project, step));
                 self.sync_capture_gate_for_step(step);
                 self.trigger_song_step(step);

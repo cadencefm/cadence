@@ -675,6 +675,10 @@ impl App {
             let (start, end) = smp.crop_bounds(sample.frames);
             (start, end, "Sample".into())
         };
+        let preview = SamplePreview {
+            anti_alias: smp.anti_alias,
+            ..SamplePreview::region(sample.clone(), a_start, a_end)
+        };
         let dur_ms =
             (a_end.saturating_sub(a_start) as f64 / f64::from(sample.sample_rate.max(1))) * 1000.0;
         let target = preview::PreviewAuditionTarget::SampleSlice {
@@ -684,11 +688,7 @@ impl App {
             start_frame: a_start,
             end_frame: a_end,
         };
-        self.toggle_sample_preview(
-            target,
-            SamplePreview::region(sample, a_start, a_end),
-            format!("{label} ({dur_ms:.0}ms)"),
-        )
+        self.toggle_sample_preview(target, preview, format!("{label} ({dur_ms:.0}ms)"))
     }
 
     pub(crate) fn handle_sample_deck_enter(

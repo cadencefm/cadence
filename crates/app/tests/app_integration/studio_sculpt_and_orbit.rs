@@ -1,6 +1,6 @@
 //! End-to-end integration tests for Cadence's modeless bimanual studio workflow:
 //! 1. Hover-first single-key left-hand verbs (`W`, `S`, `E`, `0`, `R`, `A`, `D`, `F`, `X`,
-//!    `Q`, `V`, `C`, `Shift+Space`) targeting `HoveredContext` without forcing a click first,
+//!    `Q`, `V`, `C`) targeting `HoveredContext` without forcing a click first,
 //!    with clean fallback to the active deck's focused selection.
 //! 2. Left-hand `Phrase Bloom` Continuation Halo (`C` toggle, `W E R T` Step/Skip/5th/Oct ↑,
 //!    `S D F G` Step/Skip/5th/Oct ↓, `A` Repeat, `X` Rest, `1..4` duration, `.` dotted,
@@ -14,7 +14,7 @@
 
 use super::common::{hermetic_app, snap_view};
 use cadence_app::layout::DeckKind;
-use cadence_app::pointer::{HoveredContext, HoveredEntity};
+use cadence_app::pointer::HoveredContext;
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
 use cadence_app::{Action, App, ArrangeView, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
@@ -128,43 +128,11 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Hovering an Arrange placement and pressing `Shift+Space` cues playback from that placement's bar/step!
-    let lane0 = app.project().lanes[0].id;
-    let pl_on_later_step = app
-        .project()
-        .lanes
-        .iter()
-        .flat_map(|l| l.placements.iter().map(move |p| (l.id, p)))
-        .find(|(_, p)| p.start_step > 0)
-        .map(|(lid, p)| (lid, p.id, p.start_step as u32));
-    if let Some((lid, pid, start_step)) = pl_on_later_step {
-        app.set_hovered_context(Some(HoveredContext {
-            cursor_pos: [480.0, 210.0],
-            deck: Some(DeckKind::Arrange),
-            tile: None,
-            param: None,
-            entity: Some(HoveredEntity::ArrangePlacement {
-                lane_id: lid,
-                placement_id: pid,
-                start_step,
-            }),
-            radial_target: Some(RadialTarget::ArrangePlacement {
-                lane_id: lid,
-                placement_id: pid,
-                start_step,
-            }),
-        }));
-        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
-        assert!(
-            !out.transport.is_empty(),
-            "`Shift+Space` must cue transport from the hovered placement step"
-        );
-        app.apply(Action::Play { playing: false }).unwrap();
-    }
-
-    // 3. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
+    // 2. Clearing `HoveredContext` falls back cleanly to focused deck selection (`W` mutes lane 0 on Arrange,
     //    `V` opens `LENS · SCORE`).
     app.set_hovered_context(None);
+    app.open_deck(DeckKind::Arrange).unwrap();
+    let lane0 = app.project().lanes[0].id;
     app.set_arrange_cursor(Some(lane0), 0);
     let muted_before = app.flags().lane_muted(lane0);
     app.press_keys(["w"]).unwrap();

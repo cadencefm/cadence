@@ -1,12 +1,13 @@
 use super::*;
 use crate::audio::engine::Engine;
-use crate::audio::shared::{KeyAction, Shared};
+use crate::audio::shared::{KeyAction, ProjectPublication, Shared};
 use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
-    Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
+    Lane, LiveFlags, LiveSegment, Modulation, Node, NodeBody, Placement, Project, TransformOp,
+    ValuePoint, ValueUnit,
 };
-use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
+use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend, MAX_EFFECT_DEVICES};
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
 use cadence_core::params::{ParamRef, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
@@ -18,6 +19,7 @@ use cadence_core::rack::{
 use cadence_core::sampler::{SampleData, SampleLoopMode, SampleMetadata};
 use cadence_core::score::LiveWindow;
 use cadence_core::store::Destination;
+use cadence_core::timeline::Segment;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1308,6 +1310,725 @@ fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations(
         "{peaks:?}"
     );
     assert!((peaks[0] - peaks[2]).abs() < 0.01, "{peaks:?}");
+}
+
+/// One rack for each way a source can be shaped, whether it still sounds just after its sources
+/// end, and whether it plays on when only the transport's recordings do.
+fn racks_with_every_kind_of_source() -> Vec<(&'static str, RackPatch, bool, bool)> {
+    use cadence_core::rack::{LfoModule, LfoShape, ResonatorMode, ResonatorModule};
+    let rack = |modules: Vec<ModuleKind>, cables: &[(u16, u16, InPort)]| {
+        let mut rack = RackPatch::default_sampler();
+        rack.panel_pins.clear();
+        let modules = (1..).zip(modules);
+        rack.zones[0].modules = modules
+            .map(|(id, kind)| RackModule::new(id, "Module", kind))
+            .collect();
+        rack.zones[0].cables = (1..)
+            .zip(cables)
+            .map(|(id, &(from, to, port))| PatchCable::new(id, from, to, port, 1.0))
+            .collect();
+        rack
+    };
+    let sampler = |one_shot| {
+        ModuleKind::Sampler(SamplerModule {
+            path: Some("./test.wav".into()),
+            one_shot,
+            ..SamplerModule::default()
+        })
+    };
+    let out = || ModuleKind::Out(OutModule::default());
+    let bare = [(1, 2, InPort::In)];
+    let through = [(1, 2, InPort::In), (2, 3, InPort::In)];
+    let released_over = |release_ms| {
+        ModuleKind::Env(EnvModule {
+            mode: EnvMode::Adsr,
+            sustain: 1.0,
+            release_ms,
+            ..EnvModule::default()
+        })
+    };
+    let vco = || ModuleKind::Vco(VcoModule::default());
+    let beside_an_enveloped_synth = |source| {
+        rack(
+            vec![
+                source,
+                vco(),
+                ModuleKind::Vca(VcaModule::default()),
+                out(),
+                released_over(5.0),
+            ],
+            &[
+                (1, 4, InPort::In),
+                (2, 3, InPort::In),
+                (3, 4, InPort::In),
+                (5, 3, InPort::Cv),
+            ],
+        )
+    };
+    let resonator = ModuleKind::Resonator(ResonatorModule {
+        mode: ResonatorMode::String,
+        decay_ms: 900.0,
+        mix: 1.0,
+        ..ResonatorModule::default()
+    });
+
+    vec![
+        (
+            "one-shot",
+            rack(vec![sampler(true), out()], &bare),
+            false,
+            false,
+        ),
+        (
+            "gated sample",
+            rack(vec![sampler(false), out()], &bare),
+            false,
+            false,
+        ),
+        (
+            "retriggered one-shot",
+            rack(
+                vec![sampler(true), out(), ModuleKind::Lfo(LfoModule::default())],
+                &[(1, 2, InPort::In), (3, 1, InPort::TrigIn)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "sample under an envelope that retriggers itself",
+            rack(
+                vec![
+                    sampler(false),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(180.0),
+                    ModuleKind::Lfo(LfoModule {
+                        shape: LfoShape::Square,
+                        rate_hz: 8.0,
+                        ..LfoModule::default()
+                    }),
+                ],
+                &[
+                    (1, 2, InPort::In),
+                    (2, 3, InPort::In),
+                    (4, 2, InPort::Cv),
+                    (5, 4, InPort::TrigIn),
+                ],
+            ),
+            true,
+            false,
+        ),
+        (
+            "one-shot into a resonator",
+            rack(vec![sampler(true), resonator.clone(), out()], &through),
+            true,
+            false,
+        ),
+        (
+            "one-shot under a one-shot envelope",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    ModuleKind::Env(EnvModule {
+                        decay_ms: 8_000.0,
+                        trigger_mode: TriggerMode::OneShot,
+                        ..EnvModule::default()
+                    }),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "sample with a release",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            true,
+            false,
+        ),
+        ("synth", RackPatch::default_synth(), true, true),
+        (
+            "bare sample beside an enveloped synth",
+            beside_an_enveloped_synth(sampler(true)),
+            false,
+            false,
+        ),
+        (
+            "bare sample beside a long release that shapes nothing",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                ],
+                &[(1, 3, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "bare oscillator beside an enveloped synth",
+            beside_an_enveloped_synth(vco()),
+            false,
+            true,
+        ),
+        (
+            "sample through a VCA its envelope never closes",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule {
+                        bias: 0.5,
+                        ..VcaModule::default()
+                    }),
+                    out(),
+                    released_over(5.0),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "synth with tremolo and a release",
+            rack(
+                vec![
+                    vco(),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                    ModuleKind::Lfo(LfoModule {
+                        rate_hz: 20.0,
+                        ..LfoModule::default()
+                    }),
+                ],
+                &[
+                    (1, 2, InPort::In),
+                    (2, 3, InPort::In),
+                    (4, 2, InPort::Cv),
+                    (5, 2, InPort::Cv),
+                ],
+            ),
+            true,
+            true,
+        ),
+        (
+            "bare oscillator into a resonator",
+            rack(vec![vco(), resonator, out()], &through),
+            true,
+            true,
+        ),
+    ]
+}
+
+/// Time for a voice's own DC filter to settle once its sources are silent.
+const SETTLE_MS: u32 = 50;
+
+struct SourceStage {
+    engine: Engine,
+    shared: Arc<Shared>,
+    rate: u32,
+}
+
+impl SourceStage {
+    /// A song holding one long note on `rack`, whose samples are 20 s of a 220 Hz tone.
+    fn new(name: &str, rack: RackPatch) -> Self {
+        let score = Self::song(rack, 4, 0, 64.0)
+            .compile()
+            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        Self::at(score, 0, 20.0)
+    }
+
+    /// `bars` bars with one note, at `step` and `gate` steps long.
+    fn song(rack: RackPatch, bars: u32, step: u32, gate: f32) -> Project {
+        let mut hit = note(step, 1);
+        hit.gate = NoteGate::new(gate).unwrap();
+        let mut project = rack_project(64, vec![hit], rack);
+        project.bars = cadence_core::domain::BarCount::new(bars as usize).unwrap();
+        project.lanes[0].placements[0].length_steps = bars * 16;
+        project.root_midi = 60;
+        project
+    }
+
+    /// Ready to play `score` from `step`, with samples that last `seconds`.
+    fn at(score: ScoreWindow, step: u64, seconds: f64) -> Self {
+        let rate = 24_000;
+        let frames = (seconds * f64::from(rate)) as usize;
+        let sample = synthetic_sample(frames, rate, 220.0);
+        let bank = vec![(module_sample_key(1, 1, 1), sample)];
+        let shared = Shared::new_arc();
+        let engine = Engine::new_at_step(score, bank, rate, step, Arc::clone(&shared));
+        Self {
+            engine,
+            shared,
+            rate,
+        }
+    }
+
+    fn peak_within(&mut self, ms: u32) -> f32 {
+        (0..ms * self.rate / 1_000).fold(0.0_f32, |peak, _| {
+            let [l, r] = self.engine.next_frame();
+            peak.max(l.abs()).max(r.abs())
+        })
+    }
+
+    fn heard_within(&mut self, ms: u32) -> bool {
+        self.peak_within(ms) > 0.003
+    }
+
+    fn next_step(&self) -> u64 {
+        self.shared.output.next_step.load(Ordering::Acquire)
+    }
+
+    fn send(&mut self, intent: TransportIntent) {
+        assert!(self.shared.push_transport(intent));
+        crate::test_heap::assert_no_heap_operations(|| self.engine.poll_controls());
+    }
+
+    fn publish(&mut self, score: ScoreWindow) {
+        self.shared.project_slot.publish(ProjectPublication {
+            prepared_effects: self.shared.prepare_effects(&score, false),
+            project: Some(Box::new(score)),
+            samples: None,
+            retired_effects: Vec::with_capacity(MAX_EFFECT_DEVICES),
+            generation: self.shared.input_generation.load(Ordering::Acquire),
+        });
+    }
+
+    fn key(&mut self, action: KeyAction, midi: u8) {
+        assert!(self.shared.push_note(action, 1, midi, 0.9, None));
+        self.engine.poll_controls();
+    }
+}
+
+#[test]
+fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
+    for (name, rack, rings, plays_on) in racks_with_every_kind_of_source() {
+        let mut stage = SourceStage::new(name, rack);
+        stage.send(TransportIntent::Play { playing: true });
+        assert!(stage.heard_within(300), "{name} never sounded");
+        stage.send(TransportIntent::Play { playing: false });
+        stage.heard_within(SETTLE_MS);
+        let sounds = rings || plays_on;
+        assert_eq!(stage.heard_within(60), sounds, "{name} just after Stop");
+        stage.heard_within(2_500);
+        assert_eq!(stage.heard_within(100), plays_on, "{name} long after Stop");
+
+        // Notes played by hand don't depend on the transport.
+        stage.key(KeyAction::Press, 60);
+        assert!(stage.heard_within(200), "{name} ignored a key");
+        stage.send(TransportIntent::Play { playing: false });
+        stage.heard_within(2_500);
+        assert!(stage.heard_within(100), "{name} lost a held key");
+    }
+}
+
+/// The live score of `song` as `timeline` leads through it, from transport step `base`.
+fn score_along(song: &Project, base: u64, timeline: &[Segment]) -> ScoreWindow {
+    let flags = LiveFlags::default();
+    let segments: Vec<_> = timeline
+        .iter()
+        .map(|&segment| LiveSegment {
+            from: segment.from,
+            song,
+            flags: &flags,
+            active: &[],
+            timeline: Some(segment),
+            audition: None,
+            live_values: &[],
+        })
+        .collect();
+    song.compile_live_window(&flags, base, 8, &segments)
+        .unwrap()
+}
+
+/// A jump that lands at transport step `at`, on song step `to`, from a passage of `leaves` steps.
+fn jump(at: u64, to: u64, leaves: u64) -> Segment {
+    Segment {
+        leaves: Some(leaves),
+        ..Segment::new(at, to, None, EndRule::Loop)
+    }
+}
+
+#[test]
+fn the_song_ends_long_samples_wherever_it_leaves_its_place() {
+    use EndRule::{Continue, Loop, Stop};
+    // The note starts at step 28, half a second before the song leaves step 32, and sounds for
+    // longer than the four seconds of a pass.
+    let cases = [
+        (
+            "stops at its end",
+            2,
+            vec![Segment::new(0, 0, None, Stop)],
+            true,
+        ),
+        ("loops", 2, vec![Segment::new(0, 0, None, Loop)], true),
+        (
+            "loops a section",
+            4,
+            vec![Segment::new(0, 0, Some((0, 32)), Stop)],
+            true,
+        ),
+        (
+            "is played from elsewhere",
+            4,
+            vec![
+                Segment::new(0, 0, None, Loop),
+                Segment::new(32, 2, None, Loop),
+            ],
+            true,
+        ),
+        (
+            "jumps to another section",
+            4,
+            vec![Segment::new(0, 0, None, Loop), jump(32, 2, 32)],
+            true,
+        ),
+        (
+            "runs on past its end",
+            2,
+            vec![Segment::new(0, 0, None, Continue)],
+            false,
+        ),
+        (
+            "gets a loop around the place it is playing",
+            2,
+            vec![
+                Segment::new(0, 0, None, Continue),
+                Segment::new(30, 30, Some((0, 128)), Continue),
+            ],
+            false,
+        ),
+    ];
+    for (name, rack, rings, plays_on) in racks_with_every_kind_of_source() {
+        for (what, bars, timeline, leaves) in &cases {
+            let song = SourceStage::song(rack.clone(), *bars, 28, 64.0);
+            let mut stage = SourceStage::at(score_along(&song, 0, timeline), 28, 20.0);
+            stage.send(TransportIntent::Play { playing: true });
+            assert!(stage.heard_within(500), "{name} never sounded");
+            stage.heard_within(SETTLE_MS);
+            assert_eq!(
+                stage.heard_within(60),
+                rings || plays_on || !leaves,
+                "{name} just after the song {what}"
+            );
+            stage.heard_within(2_500);
+            assert_eq!(
+                stage.heard_within(100),
+                plays_on || !leaves,
+                "{name} long after the song {what}"
+            );
+        }
+    }
+}
+
+/// Hits that are over within a four-second pass, however long their recordings are, with the length
+/// of the recording in seconds and of the note in steps.
+fn hits_over_within_a_pass() -> Vec<(&'static str, RackPatch, f64, f32)> {
+    let sampler = |one_shot, root_midi| {
+        ModuleKind::Sampler(SamplerModule {
+            path: Some("./test.wav".into()),
+            one_shot,
+            root_midi,
+            ..SamplerModule::default()
+        })
+    };
+    let bare = |sampler| {
+        let mut rack = RackPatch::default_kit();
+        let zone = &mut rack.zones[0];
+        zone.voice.pitch_tracking = PitchTracking::Chromatic;
+        zone.modules = vec![
+            RackModule::new(1, "Sampler", sampler),
+            RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+        ];
+        zone.cables = vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)];
+        rack
+    };
+    let shaped = |sampler, env: EnvModule| {
+        let mut rack = bare(sampler);
+        let zone = &mut rack.zones[0];
+        zone.modules.push(RackModule::new(
+            3,
+            "Vca",
+            ModuleKind::Vca(VcaModule::default()),
+        ));
+        zone.modules
+            .push(RackModule::new(4, "Env", ModuleKind::Env(env)));
+        zone.cables = vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 2, InPort::In, 1.0),
+            PatchCable::new(3, 4, 3, InPort::Cv, 1.0),
+        ];
+        rack
+    };
+    let short_decay = |mode| EnvModule {
+        mode,
+        decay_ms: 400.0,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    };
+    let clap = EnvModule {
+        delay_ms: 60.0,
+        bursts: 4,
+        burst_spacing_ms: 30.0,
+        ..short_decay(EnvMode::HoldDecay)
+    };
+    let gated = EnvModule {
+        mode: EnvMode::Adsr,
+        sustain: 1.0,
+        release_ms: 300.0,
+        ..EnvModule::default()
+    };
+    vec![
+        ("a drum hit", bare(sampler(true, 60)), 0.4, 1.0),
+        (
+            "a hit almost a pass long",
+            bare(sampler(true, 60)),
+            3.9,
+            1.0,
+        ),
+        (
+            "a long recording an octave up",
+            bare(sampler(true, 48)),
+            7.0,
+            1.0,
+        ),
+        (
+            "a long recording under a short decay",
+            shaped(sampler(true, 60), short_decay(EnvMode::Adsr)),
+            20.0,
+            1.0,
+        ),
+        (
+            "a long recording under a clap envelope",
+            shaped(sampler(true, 60), clap),
+            20.0,
+            1.0,
+        ),
+        (
+            "a short note on a long recording",
+            bare(sampler(false, 60)),
+            20.0,
+            3.0,
+        ),
+        (
+            "a short note under an envelope",
+            shaped(sampler(false, 60), gated),
+            20.0,
+            3.0,
+        ),
+    ]
+}
+
+#[test]
+fn loops_and_jumps_let_a_hit_ring_through_exactly_as_if_the_song_ran_on() {
+    // The hit is on the last step of two bars. The song leaves them 125 ms later, and the hit is
+    // due again 3.875 s after that.
+    let play = |rack: &RackPatch, seconds, gate, timeline: &[Segment]| {
+        let song = SourceStage::song(rack.clone(), 2, 31, gate);
+        let mut stage = SourceStage::at(score_along(&song, 0, timeline), 31, seconds);
+        stage.send(TransportIntent::Play { playing: true });
+        let before = stage.peak_within(120);
+        let after: Vec<_> = (0..stage.rate * 3)
+            .map(|_| stage.engine.next_frame())
+            .collect();
+        (before, after)
+    };
+    let whole = |end| [Segment::new(0, 0, None, end)];
+    let section = [Segment::new(0, 0, Some((0, 32)), EndRule::Stop)];
+    let cue = [
+        Segment::new(0, 0, None, EndRule::Loop),
+        Segment::new(32, 0, None, EndRule::Loop),
+    ];
+    for (name, rack, seconds, gate) in hits_over_within_a_pass() {
+        let (before, runs_on) = play(&rack, seconds, gate, &whole(EndRule::Continue));
+        assert!(before > 0.003, "{name} never sounded");
+        assert!(
+            play(&rack, seconds, gate, &whole(EndRule::Loop)).1 == runs_on,
+            "{name} was cut by the song's loop"
+        );
+        assert!(
+            play(&rack, seconds, gate, &section).1 == runs_on,
+            "{name} was cut by a section's loop"
+        );
+        let jumps = [Segment::new(0, 0, None, EndRule::Loop), jump(32, 0, 32)];
+        assert!(
+            play(&rack, seconds, gate, &jumps).1 == runs_on,
+            "{name} was cut by a jump"
+        );
+        // Going back to the start by hand is neither, however alike the steps look.
+        assert!(
+            play(&rack, seconds, gate, &cue).1 != runs_on,
+            "{name} rang through a cue"
+        );
+    }
+
+    let (_, rack, ..) = hits_over_within_a_pass().remove(0);
+    let peak = |frames: &[[f32; 2]]| {
+        frames
+            .iter()
+            .flatten()
+            .fold(0.0_f32, |peak, v| peak.max(v.abs()))
+    };
+    let settled = 24 * SETTLE_MS as usize;
+    // A recording a little longer than the pass would still be sounding when it is due again. One
+    // that outlasts the bar a jump leaves would play over what follows, however long the song is.
+    let leaves_a_bar = [Segment::new(0, 0, None, EndRule::Loop), jump(32, 0, 16)];
+    for (seconds, timeline) in [(4.1, &whole(EndRule::Loop)[..]), (2.1, &leaves_a_bar)] {
+        let (_, runs_on) = play(&rack, seconds, 1.0, &whole(EndRule::Continue));
+        let (_, leaves) = play(&rack, seconds, 1.0, timeline);
+        assert!(peak(&runs_on[settled..]) > 0.003, "{seconds} s");
+        assert!(peak(&leaves[settled..]) < 0.003, "{seconds} s");
+    }
+}
+
+#[test]
+fn playing_from_a_new_place_ends_the_songs_samples_and_plays_the_note_it_lands_on() {
+    for (name, mut rack, rings, plays_on) in racks_with_every_kind_of_source() {
+        // A mono voice could otherwise slide from the note that is ending and stay silent.
+        rack.zones[0].voice.voice_mode = VoiceMode::Mono;
+        rack.zones[0].voice.legato = true;
+        let song = SourceStage::song(rack, 4, 60, 64.0);
+        for (to, lands_on_a_note) in [(8, false), (60, true)] {
+            let start = Segment::new(0, 0, None, EndRule::Loop);
+            let mut stage = SourceStage::at(score_along(&song, 0, &[start]), 60, 20.0);
+            stage.send(TransportIntent::Play { playing: true });
+            assert!(stage.heard_within(300), "{name} never sounded");
+            let now = stage.next_step();
+            // Running on past the end keeps the song from leaving its place a second time.
+            let cue = Segment::new(now, to, None, EndRule::Continue);
+            stage.publish(score_along(&song, now, &[cue]));
+            stage.send(TransportIntent::Seek { step: now });
+            stage.send(TransportIntent::Play { playing: true });
+
+            stage.heard_within(SETTLE_MS);
+            assert_eq!(
+                stage.heard_within(60),
+                rings || plays_on || lands_on_a_note,
+                "{name} just after playing from {to}"
+            );
+            stage.heard_within(2_500);
+            assert_eq!(
+                stage.heard_within(100),
+                plays_on || lands_on_a_note,
+                "{name} long after playing from {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_loop_leaves_samples_played_by_hand_alone() {
+    for (name, rack, ..) in racks_with_every_kind_of_source() {
+        let mut song = SourceStage::song(rack, 4, 0, 64.0);
+        song.lanes.clear();
+        let timeline = [Segment::new(0, 0, None, EndRule::Loop)];
+        let mut stage = SourceStage::at(score_along(&song, 0, &timeline), 60, 20.0);
+        stage.send(TransportIntent::Play { playing: true });
+        stage.key(KeyAction::Press, 60);
+        assert!(stage.heard_within(500), "{name} never sounded");
+        stage.heard_within(1_000);
+        assert!(stage.heard_within(100), "{name} stopped at the loop");
+    }
+}
+
+#[test]
+fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
+    for (name, rack, rings, _) in racks_with_every_kind_of_source() {
+        for by_hand in [false, true] {
+            let mut stage = SourceStage::new(name, rack.clone());
+            if by_hand {
+                stage.key(KeyAction::Press, 60);
+            } else {
+                stage.send(TransportIntent::Play { playing: true });
+            }
+            assert!(stage.heard_within(300), "{name} never sounded");
+            let step = stage.next_step();
+            stage.send(TransportIntent::FadeSources);
+            // Letting go of the key afterwards must not cut the tail it left.
+            stage.key(KeyAction::Release, 60);
+            assert_eq!(stage.next_step(), step, "{name} moved the playhead");
+            assert_eq!(stage.shared.playing.load(Ordering::Acquire), !by_hand);
+            stage.heard_within(SETTLE_MS);
+            assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
+            stage.heard_within(2_500);
+            assert!(!stage.heard_within(100), "{name} long after the fade");
+            assert_eq!(stage.next_step() > step, !by_hand, "{name} playback");
+
+            stage.key(KeyAction::Press, 62);
+            assert!(stage.heard_within(200), "{name} ignored the next key");
+        }
+    }
+}
+
+#[test]
+fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
+    for (name, rack, rings, _) in racks_with_every_kind_of_source() {
+        let mut stage = SourceStage::new(name, rack);
+        stage.key(KeyAction::Cue(RackAudition::Note), 60);
+        assert!(
+            (0..30).any(|_| stage.heard_within(10)),
+            "{name} never sounded"
+        );
+        assert!(stage.shared.audition_active(), "{name}");
+        stage.send(TransportIntent::FadeSources);
+        assert!(!stage.shared.audition_active(), "{name}");
+        stage.heard_within(SETTLE_MS);
+        assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
+        stage.heard_within(2_500);
+        assert!(!stage.heard_within(100), "{name} long after the fade");
+    }
+}
+
+#[test]
+fn fading_sources_never_brings_back_a_note_that_is_ending() {
+    for (name, rack, ..) in racks_with_every_kind_of_source() {
+        let peak_after_release = |fade: bool| {
+            let mut stage = SourceStage::new(name, rack.clone());
+            stage.key(KeyAction::Press, 60);
+            assert!(stage.heard_within(300), "{name} never sounded");
+            stage.key(KeyAction::Release, 60);
+            stage.heard_within(5);
+            if fade {
+                stage.send(TransportIntent::FadeSources);
+            }
+            stage.peak_within(20)
+        };
+        let (faded, released) = (peak_after_release(true), peak_after_release(false));
+        assert!(
+            faded <= released * 1.01,
+            "{name}: {faded} after the fade, {released} without it"
+        );
+    }
+}
+
+#[test]
+fn fading_sources_forgets_held_keys() {
+    let mut rack = RackPatch::default_synth();
+    rack.zones[0].voice.voice_mode = VoiceMode::Mono;
+    let mut stage = SourceStage::new("mono", rack);
+    stage.key(KeyAction::Press, 60);
+    stage.key(KeyAction::Press, 64);
+    assert!(stage.heard_within(200));
+    stage.send(TransportIntent::FadeSources);
+    stage.heard_within(2_500);
+    // Letting go of the next key would otherwise return to one that was held before the fade.
+    stage.key(KeyAction::Press, 67);
+    assert!(stage.heard_within(200));
+    stage.key(KeyAction::Release, 67);
+    stage.heard_within(2_500);
+    assert!(!stage.heard_within(200));
 }
 
 #[test]
@@ -6152,6 +6873,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     clamped_spec.loop_mode = SampleLoopMode::Forward;
     clamped_spec.loop_xfade_ms = 250.0;
     clamped_spec.level = 2.0;
+    clamped_spec.anti_alias = false;
     let clamped_zone = build_preview_sample_zone(&clamped_spec);
     let ModuleKind::Sampler(smp) = &clamped_zone.modules[0].kind else {
         panic!("expected Sampler module in preview zone");
@@ -6160,7 +6882,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     assert_eq!(smp.fine_cents, 100.0);
     assert_eq!(smp.loop_xfade_ms, 100.0);
     assert_eq!(smp.level, 1.0);
-    assert!(!smp.one_shot);
+    assert!(!smp.one_shot && !smp.anti_alias);
 
     // Non-finite inputs sanitize to clean defaults (0.0 for fine/xfade, 1.0 for level).
     let mut nan_spec = SamplePreview::full(Arc::clone(&sample));
@@ -6174,7 +6896,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     assert_eq!(nan_smp.fine_cents, 0.0);
     assert_eq!(nan_smp.loop_xfade_ms, 0.0);
     assert_eq!(nan_smp.level, 1.0);
-    assert!(nan_smp.one_shot);
+    assert!(nan_smp.one_shot && nan_smp.anti_alias);
 }
 
 #[test]

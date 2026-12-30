@@ -10,13 +10,13 @@ use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
     glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate,
     smooth_step_f32, smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator,
-    CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    SampleReader, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
-    cable_signal_level, denormalize_cable_amount, module_sample_key, CompiledCable, CompiledOp,
-    CompiledZoneGraph, DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule,
-    LoFiModule, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule, OutPort,
+    cable_signal_level, denormalize_cable_amount, module_sample_key, AudioSource, CompiledCable,
+    CompiledOp, CompiledZoneGraph, DriveModule, EnvModule, FilterMode, FilterModule, InPort,
+    LfoModule, LoFiModule, ModuleKind, ModuleKindTag, ModuleParam, NoiseModule, OutModule, OutPort,
     PitchTracking, RackZone, ResonatorModule, SampleLoopMode, TriggerMode, UpdatePolicy, VcaModule,
     VcoModule, VoiceMode, VoiceSettings, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
     MAX_RESONATORS_PER_ZONE,
@@ -194,6 +194,8 @@ pub struct ModularVoice {
     active: bool,
     released: bool,
     sample_rate: f64,
+    /// Taken when the voice is made, because building it allocates.
+    reader: &'static SampleReader,
     bpm: f64,
     age: u64,
     gate_frames: Option<u32>,
@@ -220,6 +222,8 @@ pub struct ModularVoice {
     fallback_env: f64,
     fallback_releasing: bool,
     fallback_release_coeff: f64,
+    /// Every source has been told to end, so nothing may start another.
+    sources_ended: bool,
     sampler_only: bool,
     sampler_only_one_shot: bool,
     any_sampler_has_trig_in: bool,
@@ -241,6 +245,11 @@ pub struct ModularVoice {
     post_gate_tail_count: usize,
     sampler_slots: [u8; MAX_MODULES_PER_ZONE],
     sampler_slot_count: usize,
+    audio_sources: [AudioSource; MAX_MODULES_PER_ZONE],
+    audio_source_count: usize,
+    /// Level of each source once they have been told to end.
+    source_gain: [f64; MAX_MODULES_PER_ZONE],
+    source_fade_coeff: f64,
 
     // Smoothed cable attenuverters and heap-hosted per-slot module nodes (pre-allocated once).
     cable_current: [f32; MAX_CABLES_PER_ZONE],
@@ -269,6 +278,7 @@ impl ModularVoice {
             active: false,
             released: true,
             sample_rate: sr,
+            reader: SampleReader::shared(),
             bpm: DEFAULT_TEMPO_BPM,
             age: 0,
             gate_frames: None,
@@ -293,6 +303,7 @@ impl ModularVoice {
             fallback_env: 0.0,
             fallback_releasing: false,
             fallback_release_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
+            sources_ended: false,
             sampler_only: false,
             sampler_only_one_shot: false,
             any_sampler_has_trig_in: false,
@@ -312,6 +323,10 @@ impl ModularVoice {
             post_gate_tail_count: 0,
             sampler_slots: [0; MAX_MODULES_PER_ZONE],
             sampler_slot_count: 0,
+            audio_sources: [AudioSource::default(); MAX_MODULES_PER_ZONE],
+            audio_source_count: 0,
+            source_gain: [1.0; MAX_MODULES_PER_ZONE],
+            source_fade_coeff: decay_coeff_60db_ms(FAST_RELEASE_MS, sr),
             cable_current: [0.0; MAX_CABLES_PER_ZONE],
             cable_target: [0.0; MAX_CABLES_PER_ZONE],
             nodes: vec![ModuleNode::default(); MAX_MODULES_PER_ZONE].into_boxed_slice(),
@@ -382,6 +397,13 @@ impl ModularVoice {
                 }
             }
             return (max_env * self.velocity) as f32;
+        }
+        if self.sources_ended {
+            let loudest = self.audio_sources[..self.audio_source_count]
+                .iter()
+                .map(|source| self.source_gain[usize::from(source.slot)])
+                .fold(0.0, f64::max);
+            return (loudest * self.velocity) as f32;
         }
         if self.sampler_only && self.sampler_slot_count > 0 {
             let mut max_s = 0.0_f64;
@@ -622,6 +644,10 @@ impl ModularVoice {
         self.sampler_slots[..self.sampler_slot_count]
             .copy_from_slice(&graph.sampler_slots[..self.sampler_slot_count]);
 
+        self.audio_source_count = graph.audio_sources.len().min(MAX_MODULES_PER_ZONE);
+        self.audio_sources[..self.audio_source_count]
+            .copy_from_slice(&graph.audio_sources[..self.audio_source_count]);
+
         same_topology
     }
 
@@ -800,6 +826,9 @@ impl ModularVoice {
         self.fallback_env = 1.0;
         self.fallback_releasing = false;
         self.fallback_release_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sr);
+        self.sources_ended = false;
+        self.source_gain = [1.0; MAX_MODULES_PER_ZONE];
+        self.source_fade_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, sr);
 
         let clock = if start.clock_seconds.is_finite() {
             start.clock_seconds.max(0.0)
@@ -970,16 +999,18 @@ impl ModularVoice {
         }
     }
 
+    /// Whether a note-off means nothing to this voice, because one-shots finish their natural decay.
+    fn plays_through(&self) -> bool {
+        self.sampler_only_one_shot || self.all_lifetime_envs_one_shot(false)
+    }
+
     /// Standard note-off release: honors `TriggerMode::OneShot` envelopes and
     /// `Sampler.one_shot` pads so one-shots finish their natural decay.
     pub fn note_off(&mut self) {
-        if !self.active || self.sampler_only_one_shot {
+        if !self.active || self.sources_ended || self.plays_through() {
             return;
         }
         let has_lifetime_envs = self.lifetime_env_count > 0;
-        if has_lifetime_envs && self.all_lifetime_envs_one_shot(false) {
-            return;
-        }
         self.released = true;
         if !has_lifetime_envs {
             self.fallback_releasing = true;
@@ -1003,6 +1034,99 @@ impl ModularVoice {
         for node in &mut self.nodes[..self.op_count] {
             node.on_force_release(sr, rel_coeff);
         }
+    }
+
+    /// End every source in this voice and let whatever they feed ring on. An envelope that shapes
+    /// the note closes over its sources with its own release, or a short fade when it is one-shot
+    /// and has none, and what still gets past it then fades. A source with no envelope between it
+    /// and `Out` fades at once.
+    pub fn end_sources(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.released = true;
+        self.sources_ended = true;
+        let shapes_note = &self.lifetime_envs[..self.lifetime_env_count];
+        for (slot, node) in self.nodes[..self.op_count].iter_mut().enumerate() {
+            match node {
+                ModuleNode::Env(env) if shapes_note.contains(&(slot as u8)) => {
+                    env.close(self.sample_rate, FAST_RELEASE_MS);
+                }
+                ModuleNode::Env(_) => node.on_note_off(!shapes_note.is_empty()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Fade the sources that have been told to end, once no envelope is left to do it for them.
+    /// True when none of them is heard any more.
+    #[inline]
+    fn fade_sources(&mut self, envs_done: bool) -> bool {
+        let mut silent = envs_done || self.audio_source_count > 0;
+        for source in &self.audio_sources[..self.audio_source_count] {
+            let slot = usize::from(source.slot);
+            let gain = &mut self.source_gain[slot];
+            if envs_done || !source.enveloped {
+                *gain *= self.source_fade_coeff;
+                if *gain < TAIL_SILENCE_FLOOR_F64 {
+                    *gain = 0.0;
+                }
+            }
+            let ran_out = match &mut self.nodes[slot] {
+                ModuleNode::Sampler(node) => {
+                    if *gain == 0.0 {
+                        node.cursor.stop();
+                    }
+                    !self.any_sampler_has_trig_in && !node.cursor.is_playing()
+                }
+                _ => false,
+            };
+            silent &= *gain == 0.0 || ran_out;
+        }
+        silent
+    }
+
+    /// Whether the note is shaped where it leaves the voice, for want of an envelope of its own.
+    #[inline]
+    fn gated_at_out(&self) -> bool {
+        self.lifetime_env_count == 0 && !self.sampler_only && !self.sources_ended
+    }
+
+    /// How long this voice's recordings sound in all, in frames from the start of its note until
+    /// each has run out, been let go or been closed by its envelope. Releases and tails come after.
+    pub fn recording_frames(&self, bank: &SampleBank) -> f64 {
+        let note = match self.gate_frames {
+            _ if self.released => 0.0,
+            Some(gate) if !self.plays_through() => u64::from(gate).saturating_sub(self.age) as f64,
+            _ => f64::INFINITY,
+        };
+        let envelopes = self.lifetime_envs[..self.lifetime_env_count]
+            .iter()
+            .filter_map(|&slot| match &self.nodes[usize::from(slot)] {
+                ModuleNode::Env(env) => Some(env.frames_left(note)),
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        let left = self.audio_sources[..self.audio_source_count]
+            .iter()
+            .filter_map(|source| {
+                let ModuleNode::Sampler(node) = &self.nodes[usize::from(source.slot)] else {
+                    return None;
+                };
+                let left = node.frames_left(bank, note);
+                Some(if source.enveloped {
+                    left.min(envelopes)
+                } else {
+                    left
+                })
+            })
+            .fold(0.0, f64::max);
+        self.age as f64 + left
+    }
+
+    /// Whether this voice reads a recording.
+    pub fn has_sampler(&self) -> bool {
+        self.sampler_slot_count > 0
     }
 
     /// Fast ~3.5 ms choke fade for drum-kit choke groups (cancels pending bursts & pre-delay).
@@ -1113,8 +1237,8 @@ impl ModularVoice {
 
         let op_count = self.op_count;
         let cable_count = self.cable_count;
-        let use_fallback_gate = (self.lifetime_env_count == 0 && !self.sampler_only)
-            || (self.fallback_releasing && !self.all_env_gates_closed());
+        let use_fallback_gate =
+            self.gated_at_out() || (self.fallback_releasing && !self.all_env_gates_closed());
         let mut pctx = ProcessCtx {
             sample_rate: self.sample_rate,
             bpm: self.bpm,
@@ -1127,6 +1251,7 @@ impl ModularVoice {
             fallback_env: self.fallback_env,
             bank,
             preview,
+            reader: self.reader,
             resonator_banks: &mut self.resonator_banks,
         };
 
@@ -1158,6 +1283,11 @@ impl ModularVoice {
                         wet[1] + (dry[1] - wet[1]) * b,
                     ]
                 }
+            };
+            let out = if self.sources_ended {
+                out.map(|v| v * self.source_gain[s])
+            } else {
+                out
             };
             let flushed = [flush_denormal_f64(out[0]), flush_denormal_f64(out[1])];
             self.slots[s] = flushed;
@@ -1278,7 +1408,7 @@ impl ModularVoice {
 
     #[inline]
     fn max_tail_resonator_decay_ms(&self, use_post_gate_only: bool) -> f64 {
-        if self.lifetime_env_count == 0 && !self.sampler_only {
+        if self.gated_at_out() {
             // Fallback gate attenuates `Out` directly; no resonator sits post-gate.
             return 0.0;
         }
@@ -1350,8 +1480,11 @@ impl ModularVoice {
             && !self.all_env_gates_closed()
             && self.fallback_env <= TAIL_SILENCE_FLOOR_F64;
 
+        let sources_silent = self.sources_ended && self.fade_sources(envs_done);
         let sources_done = if forced_fallback_closed {
             true
+        } else if self.sources_ended {
+            sources_silent
         } else if self.lifetime_env_count > 0 {
             let auto_finish_on_samplers = self.sampler_only && !self.any_sampler_has_trig_in;
             envs_done || (auto_finish_on_samplers && samplers_done)
@@ -1390,7 +1523,7 @@ impl ModularVoice {
 
     #[inline]
     fn tails_quiet(&self, envs_done: bool) -> bool {
-        if (self.lifetime_env_count == 0 && !self.sampler_only)
+        if self.gated_at_out()
             || (self.fallback_releasing
                 && !self.all_env_gates_closed()
                 && self.fallback_env <= TAIL_SILENCE_FLOOR_F64)

@@ -1307,7 +1307,7 @@ fn empty_sound_design_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
 }
 
 #[test]
-fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
+fn painting_a_note_keeps_the_rows_still_and_spells_it_in_the_key() {
     let mut project = Project::empty();
     project.root_midi = 62; // D4 Minor (prefers flats: Bb, Eb, Db, Gb)
     project.scale = vec![0, 2, 3, 5, 7, 8, 10];
@@ -1331,7 +1331,6 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
         crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
         _ => panic!("expected Notes content"),
     };
-    assert!(!pat_before.pitch_viewport_locked);
 
     // Painting a high flat note (Db5 = 73) freezes the vertical pitch range instead of recentering,
     // and spells voice readout in flats (`Db5`, never `C#5`).
@@ -1346,20 +1345,210 @@ fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
             _ => None,
         })
         .expect("Pattern deck view");
-    let locked_range = match pat_after.content {
+    let painted_range = match pat_after.content {
         crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
         _ => panic!("expected Notes content"),
     };
     assert_eq!(
-        locked_range, initial_range,
+        painted_range, initial_range,
         "painting a note inside the visible frame must not shift pitch rows under pointer"
     );
-    assert!(pat_after.pitch_viewport_locked);
     let readout = pat_after.voice_readout.as_deref().unwrap_or("");
     assert!(
         readout.contains("D♭5") && !readout.contains("C#5") && !readout.contains("C♯5"),
         "D4 Minor toolbar readout must spell D♭5, got: {readout}"
     );
+}
+
+/// A phrase in the Material Rack with these `(step, pitch)` notes.
+fn phrase_app(notes: &[(u32, u8)]) -> App {
+    use cadence_core::music::NoteEvent;
+    let mut app = App::new_in_memory(Project::empty(), "rows.json".into()).unwrap();
+    app.apply(Action::CreateNode {
+        name: Some("Phrase".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: notes
+                .iter()
+                .map(|&(step, midi)| NoteEvent::midi(step, midi))
+                .collect(),
+        },
+    })
+    .unwrap();
+    let node = app.selected_node().unwrap();
+    app.apply(Action::SelectNode { node }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app
+}
+
+/// The pitches the Notes lens has rows for, and the one it keeps in the middle.
+fn pitch_window(app: &App) -> ((u8, u8), Option<u8>) {
+    let frame = app.frame_view(&AudioSnapshot::default(), "");
+    let content = frame.decks.iter().find_map(|deck| match &deck.view {
+        crate::view::DeckView::Pattern(pattern) => Some(&pattern.content),
+        _ => None,
+    });
+    let Some(crate::view::PatternContentView::Notes {
+        pitch_range,
+        pitch_center,
+        ..
+    }) = content
+    else {
+        panic!("expected notes, got {content:?}");
+    };
+    (*pitch_range, *pitch_center)
+}
+
+#[test]
+fn a_click_keeps_the_rows_still_and_a_key_brings_the_selected_note_back_to_the_middle() {
+    let mut app = phrase_app(&[(0, 60), (4, 66), (8, 84)]);
+    assert_eq!(pitch_window(&app).1, Some(60));
+    app.apply_pointer_op(MaterialOp::SelectPatternNote { step: 4, voice: 0 })
+        .unwrap();
+    assert_eq!(app.cursor(), 4);
+    assert_eq!(pitch_window(&app).1, Some(60));
+    app.move_selection(4);
+    assert_eq!(pitch_window(&app).1, Some(84));
+    app.apply_pointer_op(MaterialOp::ClickPatternNoteCell {
+        step: 2,
+        midi: 70,
+        voice: None,
+    })
+    .unwrap();
+    assert_eq!(pitch_window(&app).1, Some(84));
+}
+
+#[test]
+fn a_note_chosen_without_the_pointer_comes_back_into_view_after_the_lens_has_scrolled_away() {
+    let mut app = phrase_app(&[(0, 60), (1, 62), (2, 90)]);
+    let fitted = pitch_window(&app);
+    let scroll = |app: &mut App, rows| {
+        app.apply_pointer_op(DragOp::ScrollPatternPitches { rows })
+            .unwrap();
+        app.pattern_pitch_scroll()
+    };
+    // Both low notes are still in view, so stepping between them moves nothing.
+    assert_eq!(scroll(&mut app, 1), 1);
+    app.move_selection(1);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (1, 1));
+
+    // A drag that ended far above leaves only the high note in view.
+    assert_eq!(scroll(&mut app, -21), -20);
+    app.move_selection(1);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (2, -20));
+    app.move_selection(-2);
+    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
+    assert_eq!(pitch_window(&app), fitted);
+
+    // A key that chooses no note leaves the lens alone. Undoing the drag brings its note back,
+    // whichever way it is asked for.
+    let undo: [fn(&mut App); 2] = [
+        |app| drop(app.press_keys(["Ctrl+z"]).unwrap()),
+        |app| drop(app.apply(Action::Undo).unwrap()),
+    ];
+    for undo in undo {
+        app.apply_pointer_op(DragOp::MovePatternNote {
+            from: PatternNoteSource::Hit {
+                step: 0,
+                midi: 60,
+                voice: 0,
+            },
+            to_step: 0,
+            to_midi: 110,
+        })
+        .unwrap();
+        assert_eq!(scroll(&mut app, -20), -20);
+        app.press_keys(["Shift+Space"]).unwrap();
+        assert_eq!(app.pattern_pitch_scroll(), -20);
+        undo(&mut app);
+        assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
+        assert_eq!(pitch_window(&app), fitted);
+    }
+}
+
+#[test]
+fn no_gesture_over_the_notes_moves_the_rows_under_the_hand() {
+    use crate::pointer::{HoveredContext, HoveredEntity};
+    let point = |app: &mut App, note: bool| {
+        let node_id = app.selected_node().unwrap();
+        let entity = if note {
+            HoveredEntity::PatternNote {
+                node_id,
+                step: 8,
+                voice: 0,
+            }
+        } else {
+            HoveredEntity::PatternStep { node_id, step: 8 }
+        };
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: app.layout().find_kind(DeckKind::Pattern),
+            deck: Some(DeckKind::Pattern),
+            entity: Some(entity),
+            param: None,
+            radial_target: None,
+        }));
+    };
+    type Gesture<'a> = (&'a str, Box<dyn Fn(&mut App) + 'a>);
+    let op = |op: PointerOp| -> Box<dyn Fn(&mut App)> {
+        Box::new(move |app| drop(app.apply_pointer_op(op.clone()).unwrap()))
+    };
+    let mut gestures: Vec<Gesture> = vec![
+        (
+            "ruler",
+            op(MaterialOp::SelectPatternStep { step: 8 }.into()),
+        ),
+        (
+            "ruler drag",
+            op(MaterialOp::MarqueeSelectPatternSteps {
+                start_step: 8,
+                end_step: 9,
+            }
+            .into()),
+        ),
+        (
+            "ruler Shift+click",
+            op(MaterialOp::ExtendPatternStepSelection { step: 8 }.into()),
+        ),
+        (
+            "velocity",
+            op(DragOp::SetPatternNoteVelocity {
+                step: 8,
+                voice: 0,
+                velocity: 0.3,
+            }
+            .into()),
+        ),
+        (
+            "length",
+            op(DragOp::SetPatternNoteGate {
+                step: 8,
+                voice: 0,
+                gate: 2.0,
+            }
+            .into()),
+        ),
+    ];
+    for key in ["q", "x", "e", "w", "s", "a", "r"] {
+        for note in [true, false] {
+            gestures.push((
+                key,
+                Box::new(move |app| {
+                    point(app, note);
+                    app.press_keys([key]).unwrap();
+                }),
+            ));
+        }
+    }
+    for (name, gesture) in gestures {
+        let mut app = phrase_app(&[(0, 60), (4, 66), (8, 84)]);
+        let shown = pitch_window(&app);
+        gesture(&mut app);
+        // Extending a selection leaves the cursor where the selection started.
+        let cursor = if name == "ruler Shift+click" { 0 } else { 8 };
+        assert_eq!(app.cursor(), cursor, "{name}");
+        assert_eq!(pitch_window(&app), shown, "{name}");
+    }
 }
 
 #[test]

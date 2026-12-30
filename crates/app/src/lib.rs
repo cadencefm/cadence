@@ -507,6 +507,11 @@ impl App {
         self.workspace_mut().update_mixer_viewport(tile, capacity);
     }
 
+    /// Report how tall a tile's Notes lens was drawn.
+    pub fn set_roll_height(&mut self, tile: layout::TileId, height: view::RollHeight) {
+        self.workspace_mut().set_roll_height(tile, height);
+    }
+
     /// Reconcile cursor windows once all visible tiles have received their dimensions.
     pub fn sync_viewport_metrics(&mut self) {
         self.workspace_mut().invalidate_score_page();
@@ -600,6 +605,21 @@ impl App {
         self.workspace().sample()
     }
 
+    /// How far the active Notes lens is scrolled, in rows.
+    pub fn pattern_pitch_scroll(&self) -> isize {
+        self.workspace().pattern_state().pattern_pitch_scroll
+    }
+    /// Whether an edit or a drag keeps the Notes lens on the pitches it shows. Framing the lens
+    /// again lets go of them.
+    pub fn pitches_held(&self) -> bool {
+        self.selected_node().is_some_and(|node| {
+            let workspace = self.workspace();
+            let position = &workspace.pattern_state().position;
+            position
+                .held_pitches(node, workspace.pattern_scope())
+                .is_some()
+        })
+    }
     pub fn score_viewport(&self) -> &layout::ScoreLensState {
         self.workspace().score_state()
     }

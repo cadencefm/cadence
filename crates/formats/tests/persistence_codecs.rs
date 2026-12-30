@@ -652,6 +652,20 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
     let reencoded = write_take_jsonl(&sealed).unwrap();
     assert_eq!(parse_take_jsonl(&reencoded, false).unwrap().events.len(), 2);
 
+    // A jump keeps the length of the passage it leaves, which decides what rings through it.
+    let segment = Segment {
+        leaves: Some(64),
+        ..Segment::new(32, 128, None, project.end)
+    };
+    let mut jumps = loaded.clone();
+    jumps.events[0].change = TakeChange::Segment { segment };
+    let bytes = write_take_jsonl(&jumps).unwrap();
+    let reread = parse_take_jsonl(&bytes, false).unwrap();
+    assert!(matches!(
+        reread.events[0].change,
+        TakeChange::Segment { segment: read } if read == segment
+    ));
+
     // Crash simulation: strip TakeEnd and append partial JSON line.
     let text = fs::read_to_string(&live_path).unwrap();
     let mut lines: Vec<&str> = text.lines().collect();
@@ -1141,6 +1155,7 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         loop_end: 3000,
         loop_xfade_ms: 8.5,
         one_shot: false,
+        anti_alias: false,
         level: 0.85,
         slices: vec![
             SampleSlice::new(100, Some("Hit 1".into())),

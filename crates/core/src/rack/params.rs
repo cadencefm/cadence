@@ -662,7 +662,7 @@ macro_rules! define_module_params {
 }
 
 define_module_params! {
-    // VCO (0..11)
+    // VCO
     Waveform       => ("waveform",         "Wave",          OnTrigger,  (Choice Waveform),                                   Plain),
     Tune           => ("tune",             "Tune",          Continuous, (Linear -48.0, 48.0),                                Semitones),
     Fine           => ("fine",             "Fine",          Continuous, (Linear -100.0, 100.0),                              Cents),
@@ -674,7 +674,7 @@ define_module_params! {
     UnisonVoices   => ("unison_voices",    "Unison",        OnTrigger,  (Int 1, 7),                                          Plain),
     UnisonDetune   => ("unison_detune",    "Detune",        Continuous, (Linear 0.0, 50.0),                                  Cents),
     UnisonWidth    => ("unison_width",     "Width",         Continuous, (Linear 0.0, 1.0),                                   Percent),
-    // Sampler (11..20)
+    // Sampler
     RootMidi       => ("root_midi",        "Root",          OnTrigger,  (Int 0, 127),                                        Note),
     CoarseTune     => ("coarse_tune",      "Coarse",        Continuous, (Int -48, 48),                                       Semitones),
     SampleStart    => ("sample_start",     "Start",         OnTrigger,  Frame,                                               Plain),
@@ -684,11 +684,12 @@ define_module_params! {
     LoopEnd        => ("loop_end",         "Loop End",      OnTrigger,  Frame,                                               Plain),
     LoopXfade      => ("loop_xfade",       "Loop XFade",    Structural, (Linear 0.0, 100.0),                                 Ms),
     OneShot        => ("one_shot",         "One-Shot",      Structural, Boolean,                                             Plain),
-    // Noise (20..23)
+    AntiAlias      => ("anti_alias",       "Anti-Alias",    OnTrigger,  Boolean,                                             Plain),
+    // Noise
     NoiseColor     => ("noise_color",      "Color",         OnTrigger,  (Choice NoiseColor),                                 Plain),
     HighpassHz     => ("highpass_hz",      "Highpass",      Continuous, (Log 20.0, 18_000.0),                                Hz),
     LowpassHz      => ("lowpass_hz",       "Lowpass",       Continuous, (Log 20.0, 20_000.0),                                Hz),
-    // Env (23..33)
+    // Env
     EnvMode        => ("env_mode",         "Env Mode",      OnTrigger,  (Choice EnvMode),                                    Plain),
     Attack         => ("attack",           "Attack",        OnTrigger,  (Log 0.1, 10_000.0),                                 Ms),
     Hold           => ("hold",             "Hold",          OnTrigger,  (Linear 0.0, 500.0),                                 Ms),
@@ -699,14 +700,14 @@ define_module_params! {
     DelayMs        => ("delay_ms",         "Pre-Delay",     OnTrigger,  (Linear 0.0, 500.0),                                 Ms),
     Bursts         => ("bursts",           "Bursts",        OnTrigger,  (Int 1, 8),                                          Plain),
     BurstSpacingMs => ("burst_spacing_ms", "Burst Spacing", OnTrigger,  (Linear 2.0, 50.0),                                  Ms),
-    // LFO (33..39)
+    // LFO
     LfoShape       => ("lfo_shape",        "Shape",         OnTrigger,  (Choice LfoShape),                                   Plain),
     LfoRate        => ("lfo_rate",         "Rate",          Continuous, (Log 0.01, 40.0),                                    Hz),
     LfoSync        => ("lfo_sync",         "Sync",          OnTrigger,  Boolean,                                             Plain),
     LfoDivision    => ("lfo_division",     "Division",      OnTrigger,  Division,                                            Plain),
     LfoRetrigger   => ("lfo_retrigger",    "Retrigger",     OnTrigger,  Boolean,                                             Plain),
     LfoBipolar     => ("lfo_bipolar",      "Bipolar",       OnTrigger,  Boolean,                                             Plain),
-    // Filter (39..46)
+    // Filter
     FilterMode     => ("filter_mode",      "Mode",          OnTrigger,  (Choice FilterMode),                                 Plain),
     Cutoff         => ("cutoff",           "Cutoff",        Continuous, (Log 20.0, 20_000.0),                                Hz),
     Resonance      => ("resonance",        "Resonance",     Continuous, (Linear 0.0, 0.95),                                  Percent),
@@ -714,22 +715,22 @@ define_module_params! {
     KeyTrack       => ("key_track",        "Key Track",     Continuous, (Linear 0.0, 1.0),                                   Percent),
     VelAmount      => ("vel_amount",       "Vel Mod",       Continuous, (Linear 0.0, 4.0),                                   Octaves),
     Mix            => ("mix",              "Mix",           Continuous, (Linear 0.0, 1.0),                                   Percent),
-    // VCA (46..48)
+    // VCA
     VcaGain        => ("vca_gain",         "Gain",          Continuous, (Linear 0.0, 2.0),                                   Percent),
     VcaBias        => ("vca_bias",         "Bias",          Continuous, (Linear 0.0, 1.0),                                   Percent),
-    // Drive (48..52)
+    // Drive
     DriveMode      => ("drive_mode",       "Mode",          OnTrigger,  (Choice DriveMode),                                  Plain),
     Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  BipolarPercent),
     ToneHz         => ("tone_hz",          "Tone",          Continuous, (Log DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ),          Hz),
     OutputDb       => ("output_db",        "Output",        Continuous, (Linear DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),   Db),
-    // LoFi (52..54)
+    // LoFi
     Bits           => ("bits",             "Bits",          Continuous, (Linear LOFI_MIN_BITS, LOFI_MAX_BITS),               Bits),
     SampleRateHz   => ("sample_rate_hz",   "Clock",         Continuous, (Log LOFI_MIN_RATE_HZ, LOFI_MAX_RATE_HZ),            Hz),
-    // Out (54..57)
+    // Out
     GainDb         => ("gain_db",          "Gain",          Continuous, (Linear OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB),           Db),
     Pan            => ("pan",              "Pan",           Continuous, (Linear -1.0, 1.0),                                  Pan),
     Spread         => ("spread",           "Spread",        Continuous, (Linear 0.0, 1.0),                                   Percent),
-    // Resonator (57..62)
+    // Resonator
     ResonatorMode  => ("resonator_mode",   "Mode",          OnTrigger,  (Choice ResonatorMode),                              Plain),
     Structure      => ("structure",        "Structure",     Continuous, (Linear 0.0, 1.0),                                   Percent),
     ResonatorDecay => ("resonator_decay",  "Decay",         Continuous, (Log RESONATOR_MIN_DECAY_MS, RESONATOR_MAX_DECAY_MS), Ms),
@@ -1052,6 +1053,7 @@ impl ModuleParam {
                 LoopEnd:     "loop_end" | "lpend",
                 LoopXfade:   "xfade" | "loop_xfade",
                 OneShot:     "one_shot" | "oneshot" | "trigger" | "trig",
+                AntiAlias:   "anti_alias" | "antialias" | "anti_aliasing" | "aa",
                 Level:       "level" | "gain",
             },
             Noise => {

@@ -360,9 +360,9 @@ impl Performance {
 
     /// Queue a change. Song and flag changes never overtake one another. A
     /// launch or release replaces any pending launch or release for the same lane.
-    pub fn enqueue(&mut self, at: u64, change: Change, label: String) -> u64 {
+    pub fn enqueue(&mut self, at: u64, mut change: Change, label: String) -> u64 {
         let mut at = at;
-        match &change {
+        match &mut change {
             Change::Song { .. } => {
                 if let Some(last) = self
                     .pending
@@ -388,8 +388,11 @@ impl Performance {
             Change::ReleaseAll => Arc::make_mut(&mut self.pending)
                 .retain(|p| !matches!(p.change, Change::Launch { .. } | Change::Release { .. })),
             // One timeline remap waits at a time: the newest replaces it.
-            Change::Timeline { .. } => Arc::make_mut(&mut self.pending)
-                .retain(|p| !matches!(p.change, Change::Timeline { .. })),
+            Change::Timeline { segment } => {
+                Arc::make_mut(&mut self.pending)
+                    .retain(|p| !matches!(p.change, Change::Timeline { .. }));
+                segment.leaves = self.passage_before(segment.from);
+            }
             _ => {
                 if let Some(lane) = Self::lane_of(&change) {
                     Arc::make_mut(&mut self.pending)
@@ -411,6 +414,25 @@ impl Performance {
         }
         self.sequence += 1;
         id
+    }
+
+    /// How many steps the loop or section that leads up to `transport` lasts, or the whole song
+    /// outside both. Past the song's end there is none.
+    fn passage_before(&self, transport: u64) -> Option<u64> {
+        let project = &self.state.project;
+        let song_length = project.arrangement_steps() as u64;
+        let segment = self.heard_segment();
+        let step = segment.song_step(transport.checked_sub(1)?, song_length)?;
+        let looped = segment
+            .region
+            .filter(|&(start, length)| (start..start + length).contains(&step))
+            .map(|(_, length)| length);
+        let section = || {
+            project
+                .instance_at(step)
+                .map(|(_, section)| u64::from(section.length_steps))
+        };
+        Some(looped.or_else(section).unwrap_or(song_length))
     }
 
     /// Cancel the most recent pending change, or all of them.
@@ -856,10 +878,50 @@ mod tests {
         assert!(perf.pending.is_empty());
         assert_eq!(perf.active().len(), 1);
         assert_eq!(perf.last_launch(lane0), Some(launch0));
-        assert_eq!(perf.heard_segment(), jump_seg);
+        // The jump left the demo's four-bar Seed section.
+        let landed_seg = Segment {
+            leaves: Some(64),
+            ..jump_seg
+        };
+        assert_eq!(perf.heard_segment(), landed_seg);
         assert!(perf.heard_flags().lane_muted(lane1));
         assert!(perf.heard_flags().rack_muted(RackRef::Rack(r0)));
         assert!(perf.heard_flags().rack_muted(RackRef::Master));
+    }
+
+    #[test]
+    fn a_queued_jump_knows_how_long_the_passage_it_leaves_lasts() {
+        use crate::material::{Section, SectionInstance};
+        use crate::music::EndRule;
+
+        // Two sections of 16 and 32 steps, then a bar outside both.
+        let mut project = Project::empty();
+        project.bars = crate::domain::BarCount::new(4).unwrap();
+        project.sections = vec![Section::new(1, "A", 16), Section::new(2, "B", 32)];
+        project.instances = vec![
+            SectionInstance::new(3, 1, 0),
+            SectionInstance::new(4, 2, 16),
+        ];
+        let from = |heard: Segment, at: u64| {
+            let mut perf = Performance::new(&project);
+            perf.playing = true;
+            perf.next_step = at;
+            perf.set_segment(heard);
+            assert_eq!(perf.heard_segment().leaves, None, "a cue");
+            let segment = Segment::new(at, 0, None, EndRule::Loop);
+            perf.enqueue(at, Change::Timeline { segment }, "jump".into());
+            perf.pending_timeline().unwrap().1.leaves
+        };
+        let song = Segment::new(0, 0, None, EndRule::Continue);
+        assert_eq!(from(song, 8), Some(16), "inside A");
+        assert_eq!(from(song, 16), Some(16), "at the end of A");
+        assert_eq!(from(song, 17), Some(32), "just inside B");
+        assert_eq!(from(song, 56), Some(64), "outside both, in the song");
+        assert_eq!(from(song, 72), None, "past the song's end");
+
+        let looping = Segment::new(0, 0, Some((16, 8)), EndRule::Loop);
+        assert_eq!(from(looping, 12), Some(16), "on the way in to a loop");
+        assert_eq!(from(looping, 40), Some(8), "inside the loop");
     }
 
     #[test]

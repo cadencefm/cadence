@@ -77,6 +77,12 @@ impl ModuleKindTag {
         )
     }
 
+    /// True for modules that go on making a signal of their own until something stops them.
+    #[inline]
+    pub const fn is_source(self) -> bool {
+        matches!(self, Self::Vco | Self::Sampler | Self::Noise | Self::Lfo)
+    }
+
     /// True for every module kind except the zone's mandatory terminal `Out` module.
     #[inline]
     pub const fn is_bypassable(self) -> bool {
@@ -162,6 +168,7 @@ impl ModuleKindTag {
                 ModuleParam::LoopEnd,
                 ModuleParam::LoopXfade,
                 ModuleParam::OneShot,
+                ModuleParam::AntiAlias,
                 ModuleParam::Level,
             ],
             Self::Noise => &[
@@ -296,6 +303,8 @@ pub struct SamplerParams {
     pub loop_end: usize,
     pub loop_xfade_ms: f32,
     pub one_shot: bool,
+    /// Remove treble that would fold back as false tones when the recording plays faster.
+    pub anti_alias: bool,
     pub level: f32,
 }
 
@@ -312,6 +321,7 @@ impl Default for SamplerParams {
             loop_end: 0,
             loop_xfade_ms: 4.0,
             one_shot: true,
+            anti_alias: true,
             level: 1.0,
         }
     }
@@ -341,6 +351,7 @@ impl SamplerParams {
             loop_start: self.loop_start,
             loop_end: self.loop_end,
             loop_xfade_ms: self.loop_xfade_ms,
+            anti_alias: self.anti_alias,
         }
     }
 
@@ -410,6 +421,7 @@ impl SamplerParams {
             ModuleParam::LoopEnd => Some(self.loop_end as f32),
             ModuleParam::LoopXfade => Some(self.loop_xfade_ms),
             ModuleParam::OneShot => Some(if self.one_shot { 1.0 } else { 0.0 }),
+            ModuleParam::AntiAlias => Some(if self.anti_alias { 1.0 } else { 0.0 }),
             ModuleParam::Level => Some(self.level),
             _ => None,
         }
@@ -438,6 +450,7 @@ impl SamplerParams {
             }
             ModuleParam::LoopXfade => self.loop_xfade_ms = value,
             ModuleParam::OneShot => self.one_shot = value >= 0.5,
+            ModuleParam::AntiAlias => self.anti_alias = value >= 0.5,
             ModuleParam::Level => self.level = value,
             _ => bail!("Unsupported module parameter"),
         }
@@ -620,6 +633,8 @@ pub struct SamplerModule {
     pub loop_end: usize,
     pub loop_xfade_ms: f32,
     pub one_shot: bool,
+    /// Remove treble that would fold back as false tones when the recording plays faster.
+    pub anti_alias: bool,
     pub level: f32,
     /// Optional slice / cue markers (sorted ascending by frame), synced from/to RIFF `cue `/`labl`.
     pub slices: Vec<SampleSlice>,
@@ -640,6 +655,7 @@ impl Default for SamplerModule {
             loop_end: p.loop_end,
             loop_xfade_ms: p.loop_xfade_ms,
             one_shot: p.one_shot,
+            anti_alias: p.anti_alias,
             level: p.level,
             slices: Vec::new(),
         }
@@ -711,24 +727,44 @@ impl SamplerModule {
             loop_end: self.loop_end,
             loop_xfade_ms: self.loop_xfade_ms,
             one_shot: self.one_shot,
+            anti_alias: self.anti_alias,
             level: self.level,
         }
     }
 
-    /// Overwrite all synthesis parameters in place while preserving `path`.
+    /// Overwrite all synthesis parameters while keeping the file and its slices.
     #[inline]
-    pub fn apply_params(&mut self, p: SamplerParams) {
-        self.root_midi = p.root_midi;
-        self.coarse_semitones = p.coarse_semitones;
-        self.fine_cents = p.fine_cents;
-        self.sample_start = p.sample_start;
-        self.sample_end = p.sample_end;
-        self.loop_mode = p.loop_mode;
-        self.loop_start = p.loop_start;
-        self.loop_end = p.loop_end;
-        self.loop_xfade_ms = p.loop_xfade_ms;
-        self.one_shot = p.one_shot;
-        self.level = p.level;
+    pub fn apply_params(&mut self, params: SamplerParams) {
+        let SamplerParams {
+            root_midi,
+            coarse_semitones,
+            fine_cents,
+            sample_start,
+            sample_end,
+            loop_mode,
+            loop_start,
+            loop_end,
+            loop_xfade_ms,
+            one_shot,
+            anti_alias,
+            level,
+        } = params;
+        *self = Self {
+            path: self.path.take(),
+            root_midi,
+            coarse_semitones,
+            fine_cents,
+            sample_start,
+            sample_end,
+            loop_mode,
+            loop_start,
+            loop_end,
+            loop_xfade_ms,
+            one_shot,
+            anti_alias,
+            level,
+            slices: std::mem::take(&mut self.slices),
+        };
     }
 
     #[inline]
@@ -1911,6 +1947,7 @@ mod tests {
             loop_end: 3000,
             loop_xfade_ms: 8.5,
             one_shot: false,
+            anti_alias: false,
             level: 0.85,
             slices: vec![
                 SampleSlice::new(100, Some("Hit 1".into())),

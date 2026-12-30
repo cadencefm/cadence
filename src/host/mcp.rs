@@ -283,7 +283,7 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["left", "right", "middle", "back", "forward"],
                         "default": "left",
-                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles Phrase Bloom Compose Halo on Pattern Notes or opens Target Pie elsewhere while middle-drag pans 2D canvases; 'right' click opens Capsule Radial / Parameter Bind Pie or steps back inside an open sub-ring while right-drag aims/fires radial Marking-Menu rays — Sculpt sliders adjust via explicit Left-Drag)."
+                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles Phrase Bloom Compose Halo on Pattern Notes and plays the song from the clicked spot on the Score, a take or an Orbit, while middle-drag pans 2D canvases; 'right' click opens Capsule Radial / Parameter Bind Pie or steps back inside an open sub-ring while right-drag aims/fires radial Marking-Menu rays — Sculpt sliders adjust via explicit Left-Drag)."
                     },
                     "delta_x": {
                         "type": "number",

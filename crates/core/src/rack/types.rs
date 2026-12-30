@@ -1813,18 +1813,17 @@ impl RackPatch {
             zone.choke_group = choke;
             zone.voice.pitch_tracking = PitchTracking::Fixed;
             if let Some(ModuleKind::Sampler(smp)) = zone.modules.first_mut().map(|m| &mut m.kind) {
-                smp.path = source.path.clone();
-                smp.root_midi = midi;
-                smp.coarse_semitones = source.coarse_semitones;
-                smp.fine_cents = source.fine_cents;
-                smp.sample_start = r_start;
-                smp.sample_end = r_end;
-                smp.loop_mode = crate::sampler::SampleLoopMode::Off;
-                smp.loop_start = r_start;
-                smp.loop_end = r_end;
-                smp.one_shot = true;
-                smp.level = source.level;
-                smp.slices.clear();
+                *smp = SamplerModule {
+                    root_midi: midi,
+                    sample_start: r_start,
+                    sample_end: r_end,
+                    loop_mode: crate::sampler::SampleLoopMode::Off,
+                    loop_start: r_start,
+                    loop_end: r_end,
+                    one_shot: true,
+                    slices: Vec::new(),
+                    ..source.clone()
+                };
             }
             zones.push(zone);
         }

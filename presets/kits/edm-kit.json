@@ -39,6 +39,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -98,6 +99,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -157,6 +159,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -216,6 +219,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -275,6 +279,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -334,6 +339,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -394,6 +400,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -453,6 +460,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -512,6 +520,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -571,6 +580,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },
@@ -631,6 +641,7 @@
               "loop_end": 0,
               "loop_xfade_ms": 4.0,
               "one_shot": true,
+              "anti_alias": true,
               "level": 1.0
             }
           },

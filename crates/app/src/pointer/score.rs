@@ -5,6 +5,8 @@ use crate::verbs::ObjectVerb;
 /// Score commands dispatched through [`App::apply_pointer_op`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScoreOp {
+    /// Play the song from where the pointer is.
+    PlayFrom(SongSpot),
     SeekArrangeStep {
         step: u32,
     },
@@ -110,6 +112,7 @@ pub enum ScoreOp {
 impl ScoreOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
+            Self::PlayFrom(spot) => app.play_from(spot),
             Self::SeekArrangeStep { step } => {
                 let max_step = app.doc().project().arrangement_steps().saturating_sub(1) as u32;
                 let clamped = step.min(max_step);

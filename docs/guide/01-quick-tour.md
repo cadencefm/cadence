@@ -96,7 +96,7 @@ cargo run --release -- --project examples/afterglow/project.json
 ![Score and Material Rack with the Output monitor visible](../screenshots/01-arrange.png)
 
 1. Tap `Z` → `D` → `1` to apply **Compose**, or click **Palette** and search for **Layout: Compose**. The **Score** shows the song over time. The **Material Rack** shows the music behind a selection.
-2. Press `Space` to play. Watch the position display and the playhead. Press `Home` to stop and return to the start.
+2. Press `Space` to play. Watch the position display and the playhead. Press `Home` to stop and return to the start. To hear one moment, middle-click it on the Score and the song plays from there.
 3. Find the **Lead** lane. Select one of its colored spans, called a **placement**. Its name identifies the material it plays. Look at the stage strip in the Material Rack. A single source might be the whole phrase. A longer strip shows the operations that produce it.
 4. Select a source stage, then select a later stage. Compare the notes that enter and leave the operation. Use the monitor pin on a stage to keep its result visible while you inspect another.
 5. Click **Sound Rack** beside the placement or in the Material Rack. The button names the instrument when space allows. Press `Esc` to return to the stage and step you were inspecting. To work on music and sound side by side, use `Z` → `D` → `2` for **Sound Design**. Select a module, move a dial and undo with `Cmd/Ctrl+Z`.

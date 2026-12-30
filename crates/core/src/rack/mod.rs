@@ -20,7 +20,7 @@ pub use crate::mixer::DriveMode;
 pub use crate::sampler::SampleLoopMode;
 
 pub use compile::{
-    compile_zone_graph, CompiledCable, CompiledOp, CompiledZoneGraph, PATCHBAY_COLUMNS,
+    compile_zone_graph, AudioSource, CompiledCable, CompiledOp, CompiledZoneGraph, PATCHBAY_COLUMNS,
 };
 pub use layers::{MatchedZones, RackAudition};
 pub use modules::{

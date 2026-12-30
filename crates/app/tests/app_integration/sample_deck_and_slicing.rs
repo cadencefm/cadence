@@ -172,6 +172,23 @@ fn riff_cue_slices_import_into_sampler_and_normal_nav_never_mutates() {
         .expect("a on Sample deck must emit SamplePreview");
     assert_eq!(preview.sample_start, sv2.slices[2].frame);
     assert_eq!(preview.sample_end, sv2.slices[2].end_frame);
+    assert!(preview.anti_alias);
+
+    // An audition reads the recording the way the sampler is set to.
+    app.apply(Action::SetParam {
+        address: cadence_core::params::ParamRef::Module {
+            rack: sv2.rack_id,
+            zone: sv2.zone_id,
+            module: sv2.module_id,
+            param: cadence_core::rack::ModuleParam::AntiAlias,
+        },
+        value: 0.0,
+    })
+    .unwrap();
+    app.press_keys(["a"]).unwrap();
+    let audition = app.press_keys(["a"]).unwrap().pop().unwrap();
+    let preview = audition.audition.as_ref().and_then(|c| c.sample_preview());
+    assert!(!preview.expect("the second press plays again").anti_alias);
 
     // Also verify `Q → f → v` (Open Sample Deck) from Sound Rack jumps straight into Sample Deck!
     app.press_keys(["3"]).unwrap();

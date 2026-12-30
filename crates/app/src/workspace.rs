@@ -21,7 +21,9 @@ pub(crate) mod mixer;
 pub(crate) use bloom::Bloom;
 pub use mixer::MixerUiState;
 mod material;
-pub(crate) use material::{MaterialPick, MaterialPosition, MaterialRange};
+pub(crate) use material::{
+    ClickedNote, MaterialPick, MaterialPosition, MaterialRange, PitchWindow,
+};
 mod rack;
 pub use rack::RackUiState;
 pub(crate) use rack::{RackCheckpoint, ZoneChoice};

@@ -118,6 +118,10 @@ Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`
 
 Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 
+A **One-Shot** sample plays through, however short its note is, so one trigger can start a whole recording. A drum hit rings through when a loop starts over or the song jumps to another section, so the last snare before a change keeps its full length. A recording that lasts longer than the loop or section it’s leaving stops there, so it never piles up on itself or plays over the next part. Pausing, stopping or playing from somewhere new stops every recording the song was playing. Echoes and reverb always ring out. A sample you start from a key keeps going, because your playing doesn’t depend on the transport. Press `Shift+Space` to pause the song and fade out everything that’s sounding, that sample included. The echoes and reverb still ring out.
+
+Pitch a bright sample up an octave or two and compare it with **Anti-Alias** on and off. On keeps cymbals and vocals clean as they rise. Off lets their treble fold back down as gritty, metallic tones that move against the note. Each note uses the setting it starts with, so you can switch while the song plays. Neither setting changes a sample played at its own pitch and sample rate.
+
 ![Sample lens with waveform, overview, crop, loop and slice markers](../screenshots/18-sample-deck.png)
 
 1. For a recorded break, try **Auto-Slice Sample Transients**. Adjust sensitivity and minimum gap to avoid double hits. For even divisions use **Grid-Slice Sample Regions**.

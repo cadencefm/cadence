@@ -347,6 +347,8 @@ pub struct SamplerModuleDto {
     pub loop_xfade_ms: f32,
     #[serde(default = "default_true")]
     pub one_shot: bool,
+    #[serde(default = "default_true")]
+    pub anti_alias: bool,
     #[serde(default = "default_one")]
     pub level: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -367,6 +369,7 @@ impl From<&SamplerModule> for SamplerModuleDto {
             loop_end: m.loop_end,
             loop_xfade_ms: m.loop_xfade_ms,
             one_shot: m.one_shot,
+            anti_alias: m.anti_alias,
             level: m.level,
             slices: m.slices.iter().map(Into::into).collect(),
         }
@@ -387,6 +390,7 @@ impl From<SamplerModuleDto> for SamplerModule {
             loop_end: dto.loop_end,
             loop_xfade_ms: dto.loop_xfade_ms,
             one_shot: dto.one_shot,
+            anti_alias: dto.anti_alias,
             level: dto.level,
             slices: dto.slices.into_iter().map(Into::into).collect(),
         }

@@ -329,6 +329,38 @@ impl VoicePool {
             })
     }
 
+    /// End the recordings that the transport is feeding to the notes it started, except those that
+    /// sound for no longer than `ring_through` frames from start to finish. Notes played by hand
+    /// and auditions don't depend on the transport.
+    pub(super) fn end_transport_recordings(
+        &mut self,
+        bank: &SampleBank,
+        ring_through: Option<f64>,
+    ) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
+                if voice.origin != VoiceOrigin::Sequencer || !voice.modular.has_sampler() {
+                    continue;
+                }
+                let rings = ring_through
+                    .is_some_and(|frames| voice.modular.recording_frames(bank) <= frames);
+                if !rings {
+                    voice.end_sources();
+                }
+            }
+        }
+    }
+
+    /// End every source that is sounding, however it was started. What it feeds rings on.
+    pub(super) fn end_sources(&mut self) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
+                voice.end_sources();
+            }
+        }
+        self.held_notes.fill(HeldNotes::default());
+    }
+
     pub(super) fn release_all_live(&mut self) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {

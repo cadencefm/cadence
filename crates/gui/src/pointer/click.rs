@@ -511,53 +511,6 @@ impl PointerController {
         radial_target_for_hit(target, bounds, [x, y], tile, frame)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn open_stationary_target_pie(
-        &mut self,
-        x: f32,
-        y: f32,
-        app: &mut App,
-        frame: &FrameView,
-        hits: &HitMap,
-        outcome: &mut Outcome,
-        redraw: &mut bool,
-    ) -> Option<RadialRequest> {
-        let entry = hits.hit_test(x, y).copied()?;
-        if matches!(entry.target, HitTarget::Overlay(_) | HitTarget::Radial(_)) {
-            if hits.overlay_matches(frame) {
-                act_on_sheet(frame, SheetOp::Dismiss, app, outcome, redraw);
-            }
-            self.last_radial_request = None;
-            return None;
-        }
-        let rad_target = self.select_for_menu(
-            (entry.target, entry.bounds),
-            [x, y],
-            app,
-            frame,
-            hits,
-            outcome,
-            redraw,
-        )?;
-        apply_op(
-            app,
-            OverlayOp::OpenRadial {
-                target: rad_target,
-                anchor_x: x,
-                anchor_y: y,
-            },
-            outcome,
-            redraw,
-        );
-        let req = RadialRequest {
-            target: entry.target,
-            anchor_x: x,
-            anchor_y: y,
-        };
-        self.last_radial_request = Some(req);
-        Some(req)
-    }
-
     /// Open the bound menu at the pointer and retain its trigger through release.
     pub fn begin_key_pie(
         &mut self,
@@ -1071,7 +1024,7 @@ pub(super) fn act_on_ring(
     act_on_sheet(frame, SheetOp::Ring(action), app, outcome, redraw);
 }
 
-fn act_on_sheet(
+pub(super) fn act_on_sheet(
     frame: &FrameView,
     action: SheetOp,
     app: &mut App,

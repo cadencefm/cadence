@@ -124,8 +124,8 @@ pub use pattern::{
     MaterialPatchbayView, MaterialRackView, MaterialSideInputPillView, MaterialStageChipView,
     MaterialStreamKind, MaterialTraceStageView, PatternConsumerChip, PatternContentView,
     PatternDeckView, PatternNoteStep, PatternPlayhead, PatternRhythmStep, PatternSourceChip,
-    PatternVoiceView, SourcePreviewKind, SubStepNoteView, TransformControlView, TransformStageView,
-    TransformUpstreamPreview,
+    PatternVoiceView, PitchRows, RollHeight, SourcePreviewKind, SubStepNoteView,
+    TransformControlView, TransformStageView, TransformUpstreamPreview,
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
 pub(crate) use take::{take_description, take_length};

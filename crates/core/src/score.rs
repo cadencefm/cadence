@@ -40,6 +40,15 @@ impl LiveWindow {
     }
 }
 
+/// The place in the song that one transport step plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SongStep {
+    /// Counts on past the end of a song that continues, and returns to an earlier step at a loop.
+    pub step: u64,
+    /// Where a loop starts over or a jump lands, how many steps the passage before it lasted.
+    pub ended: Option<u64>,
+}
+
 /// One resolved chord tone attached to a `ScoreEvent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ResolvedChordTone {
@@ -309,6 +318,8 @@ pub struct ScoreWindow {
     pub(crate) notes: Arc<Notes>,
     /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
     pub step_bpm: Vec<f64>,
+    /// In a live window, the place in the song each slot plays. Empty for a whole arrangement.
+    pub(crate) song_steps: Vec<SongStep>,
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Grouped by rack, zone and sampler. Read at note-on only.
@@ -453,6 +464,22 @@ impl ScoreWindow {
             }
             Some((abs_step % len as u64) as usize)
         }
+    }
+
+    /// The place in the song that transport step `abs_step` plays, or `None` outside a live window.
+    #[inline]
+    pub fn song_step(&self, abs_step: u64) -> Option<SongStep> {
+        if self.live_window.is_some() {
+            return self.song_steps.get(self.step_slot(abs_step)?).copied();
+        }
+        let step = self
+            .step_slot(abs_step)
+            .map_or(abs_step, |slot| slot as u64);
+        let starts_over = step == 0 && abs_step > 0;
+        Some(SongStep {
+            step,
+            ended: starts_over.then_some(self.arrangement_steps() as u64),
+        })
     }
 
     /// Zero-allocation slice of all events (including sub-step events) firing during `abs_step`.
@@ -641,6 +668,7 @@ impl ScoreWindow {
                         .chain(graph.env_gated_vcas.iter())
                         .chain(graph.post_gate_tail_slots.iter())
                         .chain(graph.sampler_slots.iter())
+                        .chain(graph.audio_sources.iter().map(|source| &source.slot))
                     {
                         ensure!(
                             usize::from(slot) < op_count,
@@ -675,6 +703,10 @@ impl ScoreWindow {
         ensure!(
             self.step_bpm.is_empty() || self.step_bpm.len() == self.notes.step_ranges.len(),
             "Score step_bpm length must be empty or match step_ranges"
+        );
+        ensure!(
+            self.song_steps.len() == self.live_window.map_or(0, |_| self.notes.step_ranges.len()),
+            "A live score needs the song step of every slot"
         );
         for &bpm in &self.step_bpm {
             crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
@@ -837,6 +869,7 @@ mod tests {
             mixer: MixerState::default(),
             notes: Arc::new(Notes::from_steps(vec![Vec::new(); 16], vec![], vec![]).unwrap()),
             step_bpm: Vec::new(),
+            song_steps: Vec::new(),
             mod_lanes: Vec::new(),
             frame_lanes: Vec::new(),
         };

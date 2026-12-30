@@ -608,6 +608,7 @@ impl Project {
             mixer,
             buckets: vec![Vec::new(); length],
             step_bpm: vec![self.bpm.as_f64(); length],
+            song_steps: Vec::new(),
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
@@ -1042,6 +1043,7 @@ pub(super) struct ScoreBuilder {
     /// one Voice Rack at the same instant arrive in lane order.
     buckets: Vec<Vec<(usize, ScoreEvent)>>,
     pub(super) step_bpm: Vec<f64>,
+    pub(super) song_steps: Vec<crate::score::SongStep>,
     locks: Vec<ParamLock>,
     mod_lanes: VoiceAutomation,
     provenance: Vec<EventOrigin>,
@@ -1203,6 +1205,7 @@ impl ScoreBuilder {
             mixer: self.mixer,
             notes,
             step_bpm: self.step_bpm,
+            song_steps: self.song_steps,
             mod_lanes: self.mod_lanes.normalized,
             frame_lanes: self.mod_lanes.frames,
         };

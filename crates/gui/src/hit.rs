@@ -9,7 +9,7 @@ use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
 use cadence_app::layout::{DeckKind, GraphWindow, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::LensSource;
-use cadence_app::view::{DevicesTab, MixerSlot, NodeParam, RackRef, RackTab};
+use cadence_app::view::{DevicesTab, MixerSlot, NodeParam, RackRef, RackTab, RollHeight};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
 const QUAD_BEZIER_COARSE_SAMPLES: usize = 16;
@@ -869,6 +869,7 @@ pub struct HitMap {
     overlay_stamp: Option<cadence_app::pointer::OverlayStamp>,
     lens_sources: Vec<LensSource>,
     graph_windows: Vec<(TileId, GraphWindow)>,
+    roll_heights: Vec<(TileId, RollHeight)>,
     frame_scale: Option<f32>,
     entries: Vec<HitEntry>,
 }
@@ -881,6 +882,7 @@ impl HitMap {
             overlay_stamp: None,
             lens_sources: Vec::new(),
             graph_windows: Vec::new(),
+            roll_heights: Vec::new(),
             frame_scale: None,
             entries: Vec::with_capacity(cap),
         }
@@ -903,6 +905,7 @@ impl HitMap {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.graph_windows.clear();
+        self.roll_heights.clear();
         self.lens_sources.clear();
         self.overlay_stamp = None;
         self.frame_scale = None;
@@ -931,19 +934,34 @@ impl HitMap {
         })
     }
 
-    /// Each pane emits its DeckBody before its controls. Keep the graph's
-    /// measured window with that pane even if several show the same patch.
-    pub(crate) fn record_graph_window(&mut self, window: GraphWindow) {
-        if let Some(tile) = self
-            .entries
+    /// The pane being drawn. Each one emits its DeckBody before its controls.
+    fn current_tile(&self) -> Option<TileId> {
+        self.entries
             .iter()
             .rev()
             .find_map(|entry| match entry.target {
                 HitTarget::Chrome(ChromeHit::DeckBody { tile, .. }) => Some(tile),
                 _ => None,
             })
-        {
+    }
+
+    /// Keep the graph's measured window with its pane even if several show the same patch.
+    pub(crate) fn record_graph_window(&mut self, window: GraphWindow) {
+        if let Some(tile) = self.current_tile() {
             self.graph_windows.push((tile, window));
+        }
+    }
+
+    pub(crate) fn record_roll_height(&mut self, height: RollHeight) {
+        if let Some(tile) = self.current_tile() {
+            self.roll_heights.push((tile, height));
+        }
+    }
+
+    /// Tell the app what the frame showed, where only drawing it gives the size.
+    pub(crate) fn report_drawn_sizes(&self, app: &mut cadence_app::App) {
+        for &(tile, height) in &self.roll_heights {
+            app.set_roll_height(tile, height);
         }
     }
 

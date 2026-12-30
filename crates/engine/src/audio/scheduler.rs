@@ -4,7 +4,7 @@ use cadence_core::dsp::mix_seed;
 use cadence_core::material::MAX_LINKS;
 use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, SongStep};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;
@@ -35,6 +35,15 @@ pub(super) enum StepAction {
     StopAt(u64),
     /// Trigger the score events for the returned absolute step and advance.
     Trigger(u64),
+}
+
+/// How the song leaves the place it was playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Departure {
+    /// It stops, or the musician plays from somewhere else.
+    Away,
+    /// A passage of this many steps is over: a loop starts over, or a jump lands.
+    Onward { passage: u64 },
 }
 
 /// A short decimal tempo can be represented by an integer number of
@@ -69,6 +78,8 @@ pub(super) struct StepScheduler {
     frame_ticks: f64,
     step_ticks: f64,
     last_abs_step: u64,
+    /// The song step that would carry straight on from the last one played.
+    next_song_step: Option<u64>,
     pending_sub: Box<[Option<PendingSubEvent>]>,
     pending_count: usize,
     earliest_fire_frame: u64,
@@ -92,6 +103,7 @@ impl StepScheduler {
             frame_ticks: 1.,
             step_ticks,
             last_abs_step: 0,
+            next_song_step: None,
             pending_sub,
             pending_count: 0,
             earliest_fire_frame: u64::MAX,
@@ -154,6 +166,18 @@ impl StepScheduler {
         self.step_start_ticks = -self.step_ticks;
         self.step_start_frame = self.frame;
         self.clear_pending();
+    }
+
+    /// Follow the song to its next step, and say how it got there if it didn't carry straight on.
+    /// Comparing steps finds every loop, jump and cue, so none has to announce itself.
+    pub(super) fn follow_song(&mut self, song_step: Option<SongStep>) -> Option<Departure> {
+        let next = song_step.map(|at| at.step + 1);
+        let expected = std::mem::replace(&mut self.next_song_step, next)?;
+        let at = song_step.filter(|at| at.step != expected)?;
+        Some(
+            at.ended
+                .map_or(Departure::Away, |passage| Departure::Onward { passage }),
+        )
     }
 
     #[inline]

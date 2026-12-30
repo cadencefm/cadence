@@ -50,6 +50,15 @@ pub struct CompiledCable {
     pub feedback: bool,
 }
 
+/// A source that is heard at `Out`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioSource {
+    /// Execution slot of the source.
+    pub slot: u8,
+    /// True when a lifetime envelope shapes every path from the source to `Out`.
+    pub enveloped: bool,
+}
+
 /// Flat, zero-allocation compiled DSP program and Patchbay layout for one [`RackZone`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledZoneGraph {
@@ -81,6 +90,8 @@ pub struct CompiledZoneGraph {
     pub post_gate_tail_slots: Box<[u8]>,
     /// Execution slots of `Sampler` modules in this zone (for voice lifetime when no Env gates audio).
     pub sampler_slots: Box<[u8]>,
+    /// Every source on an audio path to `Out`, in execution order.
+    pub audio_sources: Box<[AudioSource]>,
     /// SPOT Patchbay column index (`0..=3`) per execution slot (`column_layout.len() == ops.len()`).
     pub column_layout: Box<[u8]>,
 }
@@ -392,6 +403,40 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         post_gate_tail_slots.sort_unstable();
     }
 
+    // Walk back from `Out` again, stopping wherever a lifetime envelope takes part in the level.
+    // Sources the walk reaches are heard whatever the envelopes do.
+    let shaped = |slot: usize| {
+        let op = &ops[slot];
+        let first = usize::from(op.in_cable_start);
+        !slot_bypassed(slot)
+            && compiled_cables[first..first + usize::from(op.in_cable_len)]
+                .iter()
+                .any(|c| c.to_port == InPort::Cv && lifetime_envs.contains(&c.from_slot))
+    };
+    let mut bare = vec![false; n];
+    bare[usize::from(out_slot)] = true;
+    let mut queue = vec![out_slot];
+    while let Some(dst) = queue.pop() {
+        if shaped(usize::from(dst)) {
+            continue;
+        }
+        let op = &ops[usize::from(dst)];
+        let first = usize::from(op.in_cable_start);
+        for c in &compiled_cables[first..first + usize::from(op.in_cable_len)] {
+            if c.to_port == InPort::In && !bare[usize::from(c.from_slot)] {
+                bare[usize::from(c.from_slot)] = true;
+                queue.push(c.from_slot);
+            }
+        }
+    }
+    let audio_sources: Box<[AudioSource]> = (0..n)
+        .filter(|&slot| on_audio_chain[slot] && ops[slot].kind.is_source())
+        .map(|slot| AudioSource {
+            slot: slot as u8,
+            enveloped: !bare[slot],
+        })
+        .collect();
+
     let mut module_slot_by_id: Vec<(u16, u8)> = ops
         .iter()
         .enumerate()
@@ -428,6 +473,7 @@ pub fn compile_zone_graph(zone: &RackZone) -> Result<CompiledZoneGraph> {
         env_gated_vcas: env_gated_vcas.into_boxed_slice(),
         post_gate_tail_slots: post_gate_tail_slots.into_boxed_slice(),
         sampler_slots: sampler_slots.into_boxed_slice(),
+        audio_sources,
         column_layout,
     })
 }

@@ -64,7 +64,7 @@ impl App {
         if key.kind == KeyEventKind::Repeat {
             return Ok(Outcome::default());
         }
-        let Some(verb) = JamVerb::resolve(key.code) else {
+        let Some(verb) = JamVerb::resolve(key) else {
             return match key.code {
                 KeyCode::Char(c) if SECTION_KEYS.contains(&c) => self.number_key(c),
                 KeyCode::Char(c) if LANE_KEYS.contains(&c.to_ascii_lowercase()) => {
@@ -77,6 +77,7 @@ impl App {
         match verb {
             JamVerb::Leave => Ok(self.leave_jam()),
             JamVerb::Play => self.toggle_play_or_stop_preview(),
+            JamVerb::PauseAndFade => self.pause_and_fade(),
             JamVerb::CancelQueued => self.cancel_pending(false),
             JamVerb::ToggleLoop => self.toggle_song_loop(),
             JamVerb::Fire => match self.session().staging() {

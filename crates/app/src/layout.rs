@@ -581,6 +581,8 @@ pub struct DeckState {
     vertical: ZoomScale,
     /// Material Rack tiles: per-tile vertical pitch scroll offset.
     pub pattern_pitch_scroll: isize,
+    /// Material Rack tiles: height the Notes lens was last drawn with.
+    pub(crate) roll_height: Option<crate::view::RollHeight>,
     /// Material Rack tiles: per-tile horizontal step scroll offset.
     pub pattern_step_scroll: usize,
     pub pattern_free_pan: bool,

@@ -477,6 +477,8 @@ pub enum TransportIntent {
     Reset {
         step: u64,
     },
+    /// End every sounding source and let its tails ring. Playback and position stay as they are.
+    FadeSources,
 }
 
 /// A rack-local control signal. Silence is a valid sample, distinct from a missing or bypassed source.

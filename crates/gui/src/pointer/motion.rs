@@ -5,7 +5,7 @@ use super::*;
 mod control;
 pub(super) use control::ControlDrag;
 mod material;
-pub(super) use material::MaterialDrag;
+pub(super) use material::{MaterialDrag, RollGrip};
 mod score;
 pub(super) use score::ScoreDrag;
 mod sample;
@@ -108,6 +108,14 @@ mod output {
 
         pub(super) fn emit(&mut self, op: impl Into<PointerOp>) {
             apply_op(self.app, op, self.result, self.redraw);
+        }
+
+        pub(super) fn pitch_scroll(&self) -> isize {
+            self.app.pattern_pitch_scroll()
+        }
+
+        pub(super) fn pitches_held(&self) -> bool {
+            self.app.pitches_held()
         }
 
         pub(super) fn changed(&self) -> bool {

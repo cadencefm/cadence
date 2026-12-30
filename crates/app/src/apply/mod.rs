@@ -56,7 +56,10 @@ impl App {
         // while the current song still owns the session.
         ensure!(
             query
-                || matches!(action, Action::Stop | Action::AudioPanic)
+                || matches!(
+                    action,
+                    Action::Stop | Action::PauseAndFade | Action::AudioPanic
+                )
                 || !self.project_replacement_pending(),
             "Resolve the pending project replacement before sending another action"
         );
@@ -68,6 +71,7 @@ impl App {
                 action,
                 Action::Play { .. }
                     | Action::Stop
+                    | Action::PauseAndFade
                     | Action::AudioPanic
                     | Action::Advance { .. }
                     | Action::CueBar { .. }
@@ -164,11 +168,11 @@ impl App {
     }
 
     pub(crate) fn undo(&mut self) -> Result<Outcome> {
-        self.step_history(HistoryStep::Undo)
+        self.showing_chosen_note(|app| app.step_history(HistoryStep::Undo))
     }
 
     pub(crate) fn redo(&mut self) -> Result<Outcome> {
-        self.step_history(HistoryStep::Redo)
+        self.showing_chosen_note(|app| app.step_history(HistoryStep::Redo))
     }
 
     pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {
@@ -577,6 +581,7 @@ impl App {
             Action::ClearMeters { rack } => Ok(self.clear_meters(rack)),
             Action::Play { playing } => self.apply_play(playing),
             Action::Stop => self.apply_stop(),
+            Action::PauseAndFade => self.pause_and_fade(),
             Action::AudioPanic => self.apply_audio_panic(),
             Action::RestartAudio => self.apply_restart_audio(),
             Action::RescanAudio => self.apply_rescan_audio(),
