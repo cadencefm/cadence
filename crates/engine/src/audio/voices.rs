@@ -229,6 +229,7 @@ impl Voice {
         if self.active {
             self.modular.end_sources();
         }
+        self.audition_stopped = true;
         self.live_key = None;
     }
 

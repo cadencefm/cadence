@@ -1345,6 +1345,24 @@ fn racks_with_every_kind_of_source() -> Vec<(&'static str, RackPatch, bool, bool
             ..EnvModule::default()
         })
     };
+    let vco = || ModuleKind::Vco(VcoModule::default());
+    let beside_an_enveloped_synth = |source| {
+        rack(
+            vec![
+                source,
+                vco(),
+                ModuleKind::Vca(VcaModule::default()),
+                out(),
+                released_over(5.0),
+            ],
+            &[
+                (1, 4, InPort::In),
+                (2, 3, InPort::In),
+                (3, 4, InPort::In),
+                (5, 3, InPort::Cv),
+            ],
+        )
+    };
     let resonator = ModuleKind::Resonator(ResonatorModule {
         mode: ResonatorMode::String,
         decay_ms: 900.0,
@@ -1400,7 +1418,7 @@ fn racks_with_every_kind_of_source() -> Vec<(&'static str, RackPatch, bool, bool
         ),
         (
             "one-shot into a resonator",
-            rack(vec![sampler(true), resonator, out()], &through),
+            rack(vec![sampler(true), resonator.clone(), out()], &through),
             true,
             false,
         ),
@@ -1437,8 +1455,83 @@ fn racks_with_every_kind_of_source() -> Vec<(&'static str, RackPatch, bool, bool
             false,
         ),
         ("synth", RackPatch::default_synth(), true, true),
+        (
+            "bare sample beside an enveloped synth",
+            beside_an_enveloped_synth(sampler(true)),
+            false,
+            false,
+        ),
+        (
+            "bare sample beside a long release that shapes nothing",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                ],
+                &[(1, 3, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "bare oscillator beside an enveloped synth",
+            beside_an_enveloped_synth(vco()),
+            false,
+            true,
+        ),
+        (
+            "sample through a VCA its envelope never closes",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule {
+                        bias: 0.5,
+                        ..VcaModule::default()
+                    }),
+                    out(),
+                    released_over(5.0),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "synth with tremolo and a release",
+            rack(
+                vec![
+                    vco(),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                    ModuleKind::Lfo(LfoModule {
+                        rate_hz: 20.0,
+                        ..LfoModule::default()
+                    }),
+                ],
+                &[
+                    (1, 2, InPort::In),
+                    (2, 3, InPort::In),
+                    (4, 2, InPort::Cv),
+                    (5, 2, InPort::Cv),
+                ],
+            ),
+            true,
+            true,
+        ),
+        (
+            "bare oscillator into a resonator",
+            rack(vec![vco(), resonator, out()], &through),
+            true,
+            true,
+        ),
     ]
 }
+
+/// Time for a voice's own DC filter to settle once its sources are silent.
+const SETTLE_MS: u32 = 50;
 
 struct SourceStage {
     engine: Engine,
@@ -1469,11 +1562,15 @@ impl SourceStage {
         }
     }
 
-    fn heard_within(&mut self, ms: u32) -> bool {
+    fn peak_within(&mut self, ms: u32) -> f32 {
         (0..ms * self.rate / 1_000).fold(0.0_f32, |peak, _| {
             let [l, r] = self.engine.next_frame();
             peak.max(l.abs()).max(r.abs())
-        }) > 0.003
+        })
+    }
+
+    fn heard_within(&mut self, ms: u32) -> bool {
+        self.peak_within(ms) > 0.003
     }
 
     fn next_step(&self) -> u64 {
@@ -1498,8 +1595,9 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
         stage.send(TransportIntent::Play { playing: true });
         assert!(stage.heard_within(300), "{name} never sounded");
         stage.send(TransportIntent::Play { playing: false });
-        stage.heard_within(20);
-        assert_eq!(stage.heard_within(60), rings, "{name} just after Stop");
+        stage.heard_within(SETTLE_MS);
+        let sounds = rings || plays_on;
+        assert_eq!(stage.heard_within(60), sounds, "{name} just after Stop");
         stage.heard_within(2_500);
         assert_eq!(stage.heard_within(100), plays_on, "{name} long after Stop");
 
@@ -1525,9 +1623,11 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
             assert!(stage.heard_within(300), "{name} never sounded");
             let step = stage.next_step();
             stage.send(TransportIntent::FadeSources);
+            // Letting go of the key afterwards must not cut the tail it left.
+            stage.key(KeyAction::Release, 60);
             assert_eq!(stage.next_step(), step, "{name} moved the playhead");
             assert_eq!(stage.shared.playing.load(Ordering::Acquire), !by_hand);
-            stage.heard_within(20);
+            stage.heard_within(SETTLE_MS);
             assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
             stage.heard_within(2_500);
             assert!(!stage.heard_within(100), "{name} long after the fade");
@@ -1536,6 +1636,47 @@ fn fading_sources_ends_every_note_and_leaves_tails_and_the_song_running() {
             stage.key(KeyAction::Press, 62);
             assert!(stage.heard_within(200), "{name} ignored the next key");
         }
+    }
+}
+
+#[test]
+fn fading_sources_ends_an_audition_at_once_and_leaves_its_tail() {
+    for (name, rack, rings, _) in racks_with_every_kind_of_source() {
+        let mut stage = SourceStage::new(name, rack);
+        stage.key(KeyAction::Cue(RackAudition::Note), 60);
+        assert!(
+            (0..30).any(|_| stage.heard_within(10)),
+            "{name} never sounded"
+        );
+        assert!(stage.shared.audition_active(), "{name}");
+        stage.send(TransportIntent::FadeSources);
+        assert!(!stage.shared.audition_active(), "{name}");
+        stage.heard_within(SETTLE_MS);
+        assert_eq!(stage.heard_within(60), rings, "{name} just after the fade");
+        stage.heard_within(2_500);
+        assert!(!stage.heard_within(100), "{name} long after the fade");
+    }
+}
+
+#[test]
+fn fading_sources_never_brings_back_a_note_that_is_ending() {
+    for (name, rack, ..) in racks_with_every_kind_of_source() {
+        let peak_after_release = |fade: bool| {
+            let mut stage = SourceStage::new(name, rack.clone());
+            stage.key(KeyAction::Press, 60);
+            assert!(stage.heard_within(300), "{name} never sounded");
+            stage.key(KeyAction::Release, 60);
+            stage.heard_within(5);
+            if fade {
+                stage.send(TransportIntent::FadeSources);
+            }
+            stage.peak_within(20)
+        };
+        let (faded, released) = (peak_after_release(true), peak_after_release(false));
+        assert!(
+            faded <= released * 1.01,
+            "{name}: {faded} after the fade, {released} without it"
+        );
     }
 }
 
@@ -1549,8 +1690,11 @@ fn fading_sources_forgets_held_keys() {
     assert!(stage.heard_within(200));
     stage.send(TransportIntent::FadeSources);
     stage.heard_within(2_500);
-    // Letting go of the newer key would otherwise return to the older one.
-    stage.key(KeyAction::Release, 64);
+    // Letting go of the next key would otherwise return to one that was held before the fade.
+    stage.key(KeyAction::Press, 67);
+    assert!(stage.heard_within(200));
+    stage.key(KeyAction::Release, 67);
+    stage.heard_within(2_500);
     assert!(!stage.heard_within(200));
 }
 

@@ -641,6 +641,7 @@ impl ScoreWindow {
                         .chain(graph.env_gated_vcas.iter())
                         .chain(graph.post_gate_tail_slots.iter())
                         .chain(graph.sampler_slots.iter())
+                        .chain(graph.audio_sources.iter().map(|source| &source.slot))
                     {
                         ensure!(
                             usize::from(slot) < op_count,

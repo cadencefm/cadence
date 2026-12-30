@@ -77,6 +77,12 @@ impl ModuleKindTag {
         )
     }
 
+    /// True for modules that go on making a signal of their own until something stops them.
+    #[inline]
+    pub const fn is_source(self) -> bool {
+        matches!(self, Self::Vco | Self::Sampler | Self::Noise | Self::Lfo)
+    }
+
     /// True for every module kind except the zone's mandatory terminal `Out` module.
     #[inline]
     pub const fn is_bypassable(self) -> bool {
