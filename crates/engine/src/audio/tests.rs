@@ -1382,6 +1382,24 @@ fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
             false,
         ),
         (
+            "one-shot under a one-shot envelope",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    ModuleKind::Env(EnvModule {
+                        decay_ms: 8_000.0,
+                        trigger_mode: TriggerMode::OneShot,
+                        ..EnvModule::default()
+                    }),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            false,
+            false,
+        ),
+        (
             "sample with a release",
             rack(
                 vec![

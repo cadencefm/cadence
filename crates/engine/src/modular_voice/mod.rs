@@ -726,6 +726,18 @@ impl ModularVoice {
             })
     }
 
+    fn any_lifetime_env_one_shot(&self) -> bool {
+        self.lifetime_envs[..self.lifetime_env_count]
+            .iter()
+            .any(|&slot| {
+                matches!(
+                    self.nodes.get(usize::from(slot)),
+                    Some(ModuleNode::Env(node))
+                        if node.current.trigger_mode == TriggerMode::OneShot
+                )
+            })
+    }
+
     /// Stage 2 of zero-allocation trigger/retarget: initialize or smoothly retarget
     /// all module DSP states in place after trigger-time ModLanes and P-locks are applied.
     pub fn finalize_trigger(&mut self, start: VoiceStart, is_retarget: bool, request_legato: bool) {
@@ -1013,8 +1025,9 @@ impl ModularVoice {
     }
 
     /// Stop reading recordings, as the transport stops. An envelope that shapes the note closes
-    /// over the recording as it would at the end of the note. Otherwise the recording fades out
-    /// and whatever it feeds rings on. Voices without a recording play on.
+    /// over the recording as it would at the end of the note. A one-shot envelope never closes
+    /// early, so under one, or with no envelope, the recording fades out and whatever it feeds
+    /// rings on. Voices without a recording play on.
     pub fn stop_samplers(&mut self) {
         if !self.active || self.sampler_slot_count == 0 {
             return;
@@ -1023,7 +1036,9 @@ impl ModularVoice {
             if !self.released {
                 self.release();
             }
-            return;
+            if !self.any_lifetime_env_one_shot() {
+                return;
+            }
         }
         let rel_coeff = decay_coeff_60db_ms(FAST_RELEASE_MS, self.sample_rate);
         for &slot in &self.sampler_slots[..self.sampler_slot_count] {
