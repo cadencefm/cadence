@@ -1690,9 +1690,7 @@ mod tests {
 
     #[test]
     fn the_noise_display_draws_the_filters_the_module_plays() {
-        use cadence_core::dsp::{
-            norm_to_log, OnePoleLowPass, TptOnePoleHpf, RACK_OPEN_LOW_PASS_HZ,
-        };
+        use cadence_core::dsp::{norm_to_log, LowPassTop, OnePoleLowPass, TptOnePoleHpf};
         let (highpass_hz, lowpass_hz) = (200.0_f32, 2_000.0_f32);
         let mut voice = RackPatch::default_synth();
         voice.zones[0].modules.push(RackModule::new(
@@ -1725,7 +1723,7 @@ mod tests {
         let last = band_curve.len() - 1;
         for i in (0..=last).step_by(5) {
             let hz = f64::from(norm_to_log(i as f32 / last as f32, 20.0, freq_high_hz));
-            let mut low = OnePoleLowPass::new(rate, f64::from(lowpass_hz), RACK_OPEN_LOW_PASS_HZ);
+            let mut low = OnePoleLowPass::new(rate, f64::from(lowpass_hz), LowPassTop::Rack);
             let mut high = TptOnePoleHpf::new(rate, f64::from(highpass_hz));
             let (mut re, mut im) = (0.0, 0.0);
             for n in 0..96_000_i32 {

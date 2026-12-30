@@ -6,8 +6,8 @@ use cadence_core::dsp::{
     drive_transfer_sample, eval_modular_env_curve, filter_mix_magnitude_db, fm_depth_from_amount,
     ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz, norm_to_log, phase_wrap,
     pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64, unison_detune_ratio,
-    OnePoleLowPass, RackLowPass, TptOnePoleHpf, NOISE_HPF_BYPASS_HZ, RACK_OPEN_LOW_PASS_HZ,
-    RESONATOR_MAX_HZ, RESONATOR_MIN_HZ,
+    LowPassTop, OnePoleLowPass, RackLowPass, TptOnePoleHpf, NOISE_HPF_BYPASS_HZ, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_HZ,
 };
 use cadence_core::material::Id;
 use cadence_core::params::{format_hz, format_pan, InstrumentParam, RackParam};
@@ -127,15 +127,7 @@ fn sample_filter_curve(
     high_hz: f32,
 ) -> Vec<f32> {
     sample_response(high_hz, |freq| {
-        filter_mix_magnitude_db(
-            mode,
-            cutoff_hz,
-            resonance,
-            RACK_OPEN_LOW_PASS_HZ,
-            mix,
-            freq,
-            sr,
-        )
+        filter_mix_magnitude_db(mode, cutoff_hz, resonance, LowPassTop::Rack, mix, freq, sr)
     })
 }
 
@@ -744,7 +736,7 @@ fn build_noise_visual(
             };
             let lp = OnePoleLowPass::magnitude_db(
                 n.lowpass_hz,
-                RACK_OPEN_LOW_PASS_HZ,
+                LowPassTop::Rack,
                 f64::from(freq),
                 ctx.sr,
             );

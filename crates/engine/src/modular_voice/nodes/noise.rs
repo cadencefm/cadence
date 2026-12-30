@@ -6,8 +6,8 @@ use super::{
 };
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
-    mix_seed, smooth_step_f32, LogSmoother, NoiseGen, OnePoleLowPass, TptOnePoleHpf,
-    NOISE_HPF_BYPASS_HZ, RACK_OPEN_LOW_PASS_HZ,
+    mix_seed, smooth_step_f32, LogSmoother, LowPassTop, NoiseGen, OnePoleLowPass, TptOnePoleHpf,
+    NOISE_HPF_BYPASS_HZ,
 };
 use cadence_core::rack::{ModuleKind, ModuleKindTag, ModuleParam, NoiseModule};
 
@@ -35,7 +35,7 @@ impl NoiseNode {
             target: params,
             gen: NoiseGen::new(1, sample_rate),
             hpf: TptOnePoleHpf::new(sample_rate, hp.current()),
-            lpf: OnePoleLowPass::new(sample_rate, lp.current(), RACK_OPEN_LOW_PASS_HZ),
+            lpf: OnePoleLowPass::new(sample_rate, lp.current(), LowPassTop::Rack),
             cached_hp_key: (hp.current().to_bits(), sr_bits),
             cached_lp_key: (lp.current().to_bits(), sr_bits),
             hp,
@@ -138,7 +138,7 @@ impl VoiceModule for NoiseNode {
         let lp_hz = self.lp.current();
         let sr_bits = ctx.sample_rate.to_bits();
         self.hpf = TptOnePoleHpf::new(ctx.sample_rate, hp_hz);
-        self.lpf = OnePoleLowPass::new(ctx.sample_rate, lp_hz, RACK_OPEN_LOW_PASS_HZ);
+        self.lpf = OnePoleLowPass::new(ctx.sample_rate, lp_hz, LowPassTop::Rack);
         self.cached_hp_key = (hp_hz.to_bits(), sr_bits);
         self.cached_lp_key = (lp_hz.to_bits(), sr_bits);
     }

@@ -1,9 +1,7 @@
 //! Effect parameter metadata, units, normalization, formatting, and value parsing.
 
 use super::{DelayMode, DriveMode, EffectKind};
-use crate::dsp::{
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, OPEN_LOW_PASS_HZ, TONE_MAX_HZ, TONE_MIN_HZ,
-};
+use crate::dsp::{LowPassTop, DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
     format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
@@ -115,7 +113,7 @@ define_effect_params! {
     Tone       => ("tone",        "Tone",       TONE_MIN_HZ, TONE_MAX_HZ,                          Hertz,            log),
     Output     => ("output",      "Output",     DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB,                Decibels,         lin),
     FilterMode => ("filter_mode", "Mode",      0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filtermode"]),
-    Cutoff     => ("cutoff",      "Cutoff",     20.0,   OPEN_LOW_PASS_HZ,                          Hertz,            log, ["freq", "frequency"]),
+    Cutoff     => ("cutoff",      "Cutoff",     20.0,   LowPassTop::Effect.hz(),                          Hertz,            log, ["freq", "frequency"]),
     Resonance  => ("resonance",   "Resonance",  0.0,    0.95,                               Ratio,            lin, ["res", "q"]),
     Threshold  => ("threshold",   "Threshold",  -48.0,  0.0,                                Decibels,         lin, ["thresh"]),
     Ratio      => ("ratio",       "Ratio",      1.0,    20.0,                               CompressionRatio, log),

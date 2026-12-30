@@ -9,7 +9,7 @@ mod nodes;
 use cadence_core::dsp::{
     control_stride_mask, decay_coeff_60db_ms, feedback_guard_f64, flush_denormal_f64,
     fm_depth_from_amount, glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample,
-    sanitize_sample_rate, smooth_step_f32, smooth_step_f64, stereo_mid_f64, AdsrStage,
+    sanitize_sample_rate, smooth_step_f32, smooth_step_f64, stereo_mid_f64, AdsrStage, LowPassTop,
     ModalResonator, SampleReader, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS,
     TAIL_SILENCE_FLOOR_F64,
 };
@@ -456,14 +456,14 @@ impl ModularVoice {
     }
 
     /// Diagnostic query: effective modulated cutoff frequency of the first `Filter` module
-    /// (or `20_000.0` if this zone has no `Filter`).
+    /// (or the open top of the knob if this zone has no `Filter`).
     pub fn effective_filter_cutoff_hz(&self) -> f32 {
         for node in &self.nodes[..self.op_count] {
             if let ModuleNode::Filter(flt) = node {
                 return flt.effective_cutoff_hz;
             }
         }
-        20_000.0
+        LowPassTop::Rack.hz()
     }
 
     /// Diagnostic query: effective modulated cutoff of a specific `Filter` module by `module_id`.

@@ -1,8 +1,8 @@
 //! Low-pass at Voice Rack output. The same response drives sound and the rack plot.
-use super::filter::{low_pass_opening, svf_transfer, Svf, SvfCoeffs, RACK_OPEN_LOW_PASS_HZ};
+use super::filter::{svf_transfer, LowPassTop, Opening, Svf, SvfCoeffs};
 use super::math::{
     control_stride_mask, lin_to_db_f64, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
-    sanitize_sample_rate, LogSmoother, Smoother, BYPASS_FADE_MS,
+    sanitize_sample_rate, LogSmoother, Smoother,
 };
 use crate::rack::{FilterMode, RackParam};
 
@@ -24,15 +24,6 @@ impl Setting {
             resonance: sanitize_clamp_f32(resonance, min, max, min),
         }
     }
-
-    fn opening(self, sample_rate: f64) -> f64 {
-        low_pass_opening(
-            f64::from(self.cutoff),
-            self.resonance,
-            RACK_OPEN_LOW_PASS_HZ,
-            sample_rate,
-        )
-    }
 }
 
 /// Stereo rack filter with one sample clock for settled and moving controls.
@@ -42,8 +33,7 @@ pub struct RackLowPass {
     cutoff: LogSmoother,
     coeff: f64,
     resonance: Smoother,
-    opening: f64,
-    max_delta: f64,
+    opening: Opening,
     svf: Svf,
     coeffs: SvfCoeffs,
     tick: u32,
@@ -57,7 +47,7 @@ impl RackLowPass {
         let target = Setting::new(cutoff, resonance);
         let (lo, hi) = RackParam::Cutoff.range();
         let hz = f64::from(target.cutoff);
-        let opening = target.opening(rate);
+        let opening = Opening::new(rate, hz, target.resonance, LowPassTop::Rack);
         Self {
             rate,
             target,
@@ -65,9 +55,11 @@ impl RackLowPass {
             coeff: one_pole_coeff_ms(SLEW_MS, rate),
             resonance: Smoother::new(f64::from(target.resonance), SLEW_MS, rate),
             opening,
-            max_delta: 1000.0 / (rate * f64::from(BYPASS_FADE_MS)),
             svf: Svf::default(),
-            coeffs: SvfCoeffs::new(rate, hz, target.resonance, RACK_OPEN_LOW_PASS_HZ),
+            coeffs: SvfCoeffs {
+                opening: opening.current(),
+                ..SvfCoeffs::new(rate, hz, target.resonance)
+            },
             tick: 0,
             mask: control_stride_mask(rate, CONTROL_HZ),
             moving: false,
@@ -81,7 +73,7 @@ impl RackLowPass {
             FilterMode::LowPass,
             cutoff,
             resonance,
-            RACK_OPEN_LOW_PASS_HZ,
+            LowPassTop::Rack,
             freq_hz,
             sample_rate,
         );
@@ -102,7 +94,7 @@ impl RackLowPass {
     }
 
     pub fn is_open(&self) -> bool {
-        !self.moving && self.opening == 1.0
+        !self.moving && self.opening.is_open()
     }
 
     pub fn quiet(&self) -> bool {
@@ -113,26 +105,20 @@ impl RackLowPass {
     fn advance(&mut self) {
         let hz = self.cutoff.step(self.coeff);
         let resonance = self.resonance.next() as f32;
-        let desired = Setting {
-            cutoff: hz as f32,
-            resonance,
-        }
-        .opening(self.rate);
-        let was_open = self.opening == 1.0;
-        // A large cutoff jump can traverse the entire band in a few
-        // samples even with a smoothed logarithmic frequency.
-        self.opening = desired.clamp(self.opening - self.max_delta, self.opening + self.max_delta);
+        let was_open = self.opening.is_open();
+        self.opening.aim(self.rate, hz, resonance);
+        let opening = self.opening.next();
         self.moving =
-            !(self.cutoff.is_settled() && self.resonance.is_settled() && self.opening == desired);
-        if self.opening == 1.0 {
+            !(self.cutoff.is_settled() && self.resonance.is_settled() && self.opening.is_settled());
+        if self.opening.is_open() {
             if !was_open {
                 self.svf.reset();
             }
             self.tick = 0;
         } else if was_open || self.tick == 0 || !self.moving {
-            self.coeffs = SvfCoeffs::new(self.rate, hz, resonance, RACK_OPEN_LOW_PASS_HZ);
+            self.coeffs = SvfCoeffs::new(self.rate, hz, resonance);
         }
-        self.coeffs.opening = self.opening;
+        self.coeffs.opening = opening;
     }
 
     #[inline]
@@ -141,7 +127,7 @@ impl RackLowPass {
         if self.moving {
             self.advance();
         }
-        if self.opening == 1.0 {
+        if self.opening.is_open() {
             return input;
         }
         self.tick = self.tick.wrapping_add(1) & self.mask;

@@ -394,7 +394,6 @@ mod tests {
     #[test]
     fn noise_gen_white_and_pink_are_sample_rate_invariant() {
         use crate::dsp::biquad::TptOnePoleLpf;
-        use crate::dsp::filter::OPEN_LOW_PASS_HZ;
         use crate::dsp::math::lin_to_db_f64;
 
         // 1. At 44.1 kHz, white noise equals unscaled XorShift32 bit-for-bit.
@@ -408,7 +407,7 @@ mod tests {
         let measure_rms_db = |sr: f64, color: NoiseColor, mode: u8| -> f64 {
             let mut gen = NoiseGen::new(0x1357_9bdf, sr);
             let mut bp = Svf::default();
-            let bp_coeffs = SvfCoeffs::new(sr, 1_200.0, 0.65, OPEN_LOW_PASS_HZ);
+            let bp_coeffs = SvfCoeffs::new(sr, 1_200.0, 0.65);
             let mut lp = TptOnePoleLpf::new(sr, 1_000.0);
             let warmup = (sr * 0.05) as usize;
             let frames = (sr * 0.6) as usize;

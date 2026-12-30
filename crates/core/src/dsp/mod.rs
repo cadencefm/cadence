@@ -51,8 +51,8 @@ pub use filter::{
     acid_accent_amount, acid_filter_decay_ms, acid_ladder_transfer, filter_magnitude,
     filter_magnitude_db, filter_mix_magnitude_db, filter_transfer, filter_velocity_mod,
     one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, FilterCircuit,
-    OnePoleLowPass, RhythmicFilter, Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
-    OPEN_LOW_PASS_HZ, RACK_OPEN_LOW_PASS_HZ,
+    LowPassTop, OnePoleLowPass, RhythmicFilter, Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD,
+    ACID_FILTER_VEL_MAX,
 };
 pub use gain::{
     apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,

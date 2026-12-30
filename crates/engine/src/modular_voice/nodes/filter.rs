@@ -8,7 +8,7 @@ use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     clamp_freq_hz, control_stride_mask, filter_velocity_mod, mix_stereo_f64, octaves_to_ratio_f64,
     sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32, FilterCircuit, LogSmoother,
-    ModalResonator, SoftClipCoeffs, RACK_OPEN_LOW_PASS_HZ,
+    LowPassTop, ModalResonator, SoftClipCoeffs,
 };
 use cadence_core::rack::{FilterMode, FilterModule, ModuleKind, ModuleKindTag, ModuleParam};
 
@@ -39,7 +39,7 @@ impl FilterNode {
         Self {
             current: params,
             target: params,
-            circuit: FilterCircuit::new(sample_rate, fc, params.resonance, RACK_OPEN_LOW_PASS_HZ),
+            circuit: FilterCircuit::new(sample_rate, fc, params.resonance, LowPassTop::Rack),
             cutoff: LogSmoother::new(f64::from(params.cutoff_hz), 20.0),
             effective_cutoff_hz: fc as f32,
             last_cv_octaves: f64::NAN,
@@ -176,7 +176,7 @@ impl VoiceModule for FilterNode {
         }
 
         let fc = clamp_freq_hz(f64::from(flt.cutoff_hz), 20.0, sr, 1_000.0);
-        self.circuit = FilterCircuit::new(sr, fc, flt.resonance, RACK_OPEN_LOW_PASS_HZ);
+        self.circuit = FilterCircuit::new(sr, fc, flt.resonance, LowPassTop::Rack);
         self.cached_coeff_key = (
             flt.mode,
             fc.to_bits(),

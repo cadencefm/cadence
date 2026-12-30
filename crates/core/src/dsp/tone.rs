@@ -9,7 +9,7 @@ use super::math::{
 /// The darkest Tone, in hertz.
 pub const TONE_MIN_HZ: f32 = 600.0;
 /// The top of Tone, where it leaves the sound alone.
-pub const TONE_MAX_HZ: f32 = super::filter::OPEN_LOW_PASS_HZ;
+pub const TONE_MAX_HZ: f32 = super::filter::LowPassTop::Effect.hz();
 
 const GLIDE_MS: f32 = 4.0;
 const RETUNE_HZ: f64 = 6_000.0;
