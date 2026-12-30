@@ -764,7 +764,7 @@ fn draw_routing_gutter(
         };
 
         let links = routing_links(&view.racks);
-        let mut drawn_send_pills: Vec<Rect> = Vec::new();
+        let mut send_labels: Vec<(Rect, String, Color)> = Vec::new();
         let mut draw_cable = |dl: &mut DisplayList, link: RoutingLink, highlighted: bool| {
             let (Some(src_loc), Some(dst_loc)) = (resolve_loc(link.src), resolve_loc(link.dst))
             else {
@@ -859,16 +859,13 @@ fn draw_routing_gutter(
                                 ph,
                             );
                             let padded = pr.expand(2.0);
-                            (!drawn_send_pills
+                            (!send_labels
                                 .iter()
-                                .any(|other| !other.intersect(padded).is_empty()))
+                                .any(|(other, ..)| !other.intersect(padded).is_empty()))
                             .then_some(pr)
                         });
                         if let Some(pr) = chosen {
-                            let (pbg, pbdr, pfg) = theme.pill_colors(base_col, false);
-                            dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, theme.glow.none);
-                            dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
-                            drawn_send_pills.push(pr);
+                            send_labels.push((pr, lbl, base_col));
                         }
                     }
                 }
@@ -919,6 +916,13 @@ fn draw_routing_gutter(
             if highlighted {
                 draw_cable(dl, link, true);
             }
+        }
+
+        // Send levels go over every cable, so a later cable never crosses the numbers.
+        for (rect, label, color) in send_labels {
+            let (fill, border, text) = theme.pill_colors(color, false);
+            dl.panel(rect, fill, border, theme.radii.badge, 0.8, theme.glow.none);
+            dl.text(rect, label, theme.font.nano, true, text, TextAlign::Center);
         }
 
         // Pin socket terminals along top gutter edge for each visible strip.
