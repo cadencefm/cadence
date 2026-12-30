@@ -732,10 +732,48 @@ pub(super) fn score_bounds(hits: &HitMap, tile: TileId, hit: ArrangeHit) -> Opti
         .map(|entry| entry.bounds)
 }
 
+/// Where in the song the pointer is. Along the Score's timeline it is the step under the pointer,
+/// whatever is drawn there. Spots that show no part of the song have none.
+pub(super) fn song_spot_at(
+    target: HitTarget,
+    x: f32,
+    tile: Option<TileId>,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> Option<SongSpot> {
+    match target {
+        HitTarget::Arrange(
+            ArrangeHit::Ruler
+            | ArrangeHit::TimelineBody
+            | ArrangeHit::LaneTimelineRow { .. }
+            | ArrangeHit::SectionBand { .. }
+            | ArrangeHit::Placement { .. }
+            | ArrangeHit::PlacementResizeRight { .. },
+        ) => {
+            let timeline = score_timeline(hits, tile?)?;
+            let score = find_arrange_view_for_tile(frame, tile)?;
+            Some(SongSpot::Step(arrange_step_at_x(timeline, x, score)))
+        }
+        HitTarget::Arrange(ArrangeHit::FormSectionCard { instance_id, .. }) => {
+            Some(SongSpot::Visit(instance_id))
+        }
+        HitTarget::Take(TakeHit::BarCard(bar)) => Some(SongSpot::TakeBar(bar)),
+        HitTarget::Orbit(hit) => {
+            orbit_occurrence_at(frame, tile, hit).map(|at| SongSpot::Step(at.song_step))
+        }
+        _ => None,
+    }
+}
+
+/// The span of the Score that its visible steps are drawn across.
+fn score_timeline(hits: &HitMap, tile: TileId) -> Option<Rect> {
+    score_bounds(hits, tile, ArrangeHit::TimelineBody)
+        .or_else(|| score_bounds(hits, tile, ArrangeHit::Ruler))
+}
+
 pub(super) fn arrange_px_per_step(hits: &HitMap, tile: TileId, frame: &FrameView) -> Option<f32> {
     let arrange = find_arrange_view_for_tile(frame, Some(tile))?;
-    let timeline = score_bounds(hits, tile, ArrangeHit::TimelineBody)
-        .or_else(|| score_bounds(hits, tile, ArrangeHit::Ruler))?;
+    let timeline = score_timeline(hits, tile)?;
     let width = timeline.w / arrange.page_steps.max(1) as f32;
     (width.is_finite() && width > 0.0).then_some(width)
 }

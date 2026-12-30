@@ -4,7 +4,7 @@
 use super::bindings::{self, CHORD_BINDINGS, NORMAL_BINDINGS};
 use super::{
     resolve_chord_binding, resolve_normal_binding, resolve_scoped_binding, BindingScope,
-    BloomAction, BloomMode, ChordContext, ChordMod, ChordVerb, ConfirmVerb, FileHubExportVerb,
+    BloomAction, BloomMode, ChordContext, ChordVerb, ConfirmVerb, FileHubExportVerb,
     FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalVerb, OverlaySubMode, PropertyVerb,
     ScopedBinding, SettingsVerb, StaticPaletteOp, TransportCommand,
 };
@@ -265,7 +265,7 @@ pub(super) fn modal_hint<S: BindingScope, V: Copy + Eq>(
             b.verb == verb
                 && resolve_scoped_binding(table, scope, b.key).is_some_and(|v| v.verb == verb)
         })
-        .map(|b| key_label(b.key, KeyModifiers::NONE))
+        .map(|b| key_label(b.key, b.scope.modifiers()))
 }
 
 pub(super) fn chords(context: ChordContext, verb: ChordVerb) -> impl Iterator<Item = String> {
@@ -273,10 +273,7 @@ pub(super) fn chords(context: ChordContext, verb: ChordVerb) -> impl Iterator<It
         .iter()
         .filter(move |b| b.verb == verb)
         .filter_map(move |b| {
-            let mut mods = KeyModifiers::CONTROL;
-            if b.scope.modifier == ChordMod::CtrlShift {
-                mods |= KeyModifiers::SHIFT;
-            }
+            let mods = b.scope.modifiers();
             let binding = resolve_chord_binding(context, KeyEvent::new(b.key, mods))?;
             (binding.verb == verb).then(|| key_label(b.key, mods))
         })
@@ -288,11 +285,7 @@ impl ShortcutIndex {
             .iter()
             .filter(move |b| b.verb == verb)
             .filter_map(move |b| {
-                let mods = if b.scope.shifted {
-                    KeyModifiers::SHIFT
-                } else {
-                    KeyModifiers::NONE
-                };
+                let mods = b.scope.modifiers();
                 let key = KeyEvent::new(b.key, mods);
                 if self.bloom.is_some_and(|mode| mode.action(key).is_some())
                     || bindings::unlearns_midi(self.learning, key)
@@ -309,6 +302,7 @@ impl ShortcutIndex {
         if self.context == ChordContext::Jam {
             let command = match verb {
                 NormalVerb::TogglePlay => Jam::Play,
+                NormalVerb::FadeSources => Jam::FadeSources,
                 NormalVerb::ToggleSongLoop => Jam::ToggleLoop,
                 NormalVerb::OpenHelp => Jam::Help,
                 NormalVerb::OpenPalette => Jam::Palette,
@@ -369,6 +363,7 @@ impl ShortcutIndex {
         let direct = match op {
             Op::GoDeck(kind) => self.key(N::FocusDeck(kind)),
             Op::ToggleLoop => self.key(N::ToggleSongLoop),
+            Op::Transport(super::TransportCommand::FadeSources) => self.key(N::FadeSources),
             Op::OpenHelp => self.key(N::OpenHelp),
             Op::MidiLearn => self.key(N::MidiLearn),
             Op::OpenFileHub(FileHubTab::Quick) => self.chord(C::OpenFileHubQuick),

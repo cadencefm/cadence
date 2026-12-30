@@ -552,3 +552,77 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
     );
     assert_eq!(a.song_position(pass_end + 16), third + 16);
 }
+
+#[test]
+fn fading_sources_lets_go_of_every_note_and_keeps_the_song_going() {
+    for jam in [false, true] {
+        let mut app = app();
+        if jam {
+            app.press_keys(["Ctrl+j"]).unwrap();
+            assert!(app.is_jam());
+            press(&mut app, 'z', KeyEventKind::Press);
+            assert!(!app.held_midi_notes().is_empty());
+        }
+        let before = (app.playing(), app.transport_step(), app.transport_next());
+        assert!(before.0);
+
+        let out = app.press_keys(["Shift+Space"]).unwrap().pop().unwrap();
+
+        assert_eq!(out.transport, [TransportIntent::FadeSources]);
+        assert!(app.held_midi_notes().is_empty());
+        assert_eq!(
+            (app.playing(), app.transport_step(), app.transport_next()),
+            before
+        );
+
+        // On its own, the same key still pauses.
+        app.press_keys(["Space"]).unwrap();
+        assert!(!app.playing());
+    }
+}
+
+#[test]
+fn playing_from_a_spot_starts_there_whether_or_not_the_song_is_playing() {
+    use cadence_app::pointer::{ScoreOp, SongSpot};
+    let mut app = demo_app();
+    let project = app.project();
+    let visit = project
+        .instances
+        .iter()
+        .find(|visit| visit.start_step > 0)
+        .unwrap();
+    let (visit, visit_start) = (visit.id, visit.start_step);
+    let bar_starts = [2, 3].map(|bar| project.bar_map().bar_start(bar) as u32);
+    let song_steps = project.arrangement_steps() as u32;
+
+    app.apply(Action::CueBar { bar: 2 }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::Advance { steps: 40 }).unwrap();
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+
+    for (spot, step) in [
+        (SongSpot::Step(37), 37),
+        // The take starts in the song's third bar.
+        (SongSpot::TakeBar(0), bar_starts[0]),
+        (SongSpot::TakeBar(1), bar_starts[1]),
+        (SongSpot::Visit(visit), visit_start),
+    ] {
+        for playing in [false, true] {
+            app.apply(Action::Play { playing }).unwrap();
+            let out = app.apply_pointer_op(ScoreOp::PlayFrom(spot)).unwrap();
+            assert!(app.playing());
+            assert_eq!(app.song_step_heard(), u64::from(step), "{spot:?}");
+            assert!(out
+                .transport
+                .contains(&TransportIntent::Play { playing: true }));
+        }
+    }
+
+    app.apply(Action::Play { playing: false }).unwrap();
+    let out = app
+        .apply_pointer_op(ScoreOp::PlayFrom(SongSpot::Step(song_steps)))
+        .unwrap();
+    assert!(out.transport.is_empty() && !app.playing());
+}

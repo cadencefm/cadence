@@ -102,6 +102,10 @@ In the Notes editor, sibling ghosts use the playback clocks of the inspected pla
 
 A patch cable can connect only inside the originating voice and tile. Draw magnetic feedback against the same compatible visible ports used for release. A resize uses current geometry. A replacement patch or closed source cancels the gesture. The Material and Sound Patchbays and the Map retain independent pan and zoom per tile. A musical activity indicator distinguishes a sampled rest from an unobserved branch.
 
+#### Playing from the pointer
+
+`Middle-Click` plays the song from the spot under the pointer and selects what is there. Along the Score that is the exact step, whether a placement, a section or nothing is drawn on it. A take’s card plays the song bar it names. A section card or an Orbit part plays from where it starts. A spot that shows no part of the song, such as a lane’s name or a knob, does nothing. On editable `Notes` the click opens Phrase Bloom instead, and a middle-drag pans.
+
 #### Binding and release
 
 A click on a graph, rack or sample captures its tile and subject at press. Score and note drags keep the original time axis. A full step of horizontal movement can start a drag even at subpixel step widths. If the canvas is resized during the drag, end the gesture and retain one undo step for the edits already accepted. Cancel an indexed action if the displayed topology or row identity changes. A sample scrub follows its original zone, sampler and decoded audio through the drag. Replacing the audio with another buffer of equal length ends the gesture.

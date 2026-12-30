@@ -122,6 +122,8 @@ Press **`?`** in Studio or Jam for the tabbed, `/` searchable reference (or see 
 | `Double-click` lane · `+ Lane` · `+ Stage` | Create a phrase, a lane with an instrument, or a new stage |
 | `C` or **Bloom** on editable Notes | Enter a melody by intervals with Phrase Bloom · `Esc` to leave |
 | `Space` · `Home` · `\` | Play/pause · stop · toggle loop |
+| `Middle-Click` on the Score, a take or an Orbit | Play from there |
+| `Shift+Space` | Fade every sounding note and sample while the song plays on |
 | `M` · `R` in Devices → MIDI | MIDI Learn · rescan MIDI ports |
 | Action Palette → **Toggle MIDI Note + CC Recording** | Arm or disarm MIDI recording |
 | `Cmd/Ctrl+J` · `Alt+1..0` / `Alt+q..p` | Jam Mode · live performance |

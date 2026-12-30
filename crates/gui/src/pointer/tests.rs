@@ -1326,8 +1326,109 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
 }
 
 #[test]
-fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_three_finger_tap_tracker_gates_cleanly(
-) {
+fn middle_click_plays_from_exactly_where_the_pointer_is() {
+    use cadence_app::ArrangeView;
+    let mut app = demo_app();
+    app.set_zoomed(true);
+    let mut ctrl = PointerController::new();
+    let mut click = |app: &mut App, name: &str, target: &dyn Fn(HitTarget) -> bool, across: f32| {
+        app.apply(Action::Play { playing: false }).unwrap();
+        let frame = snapshot_frame(app);
+        let theme = Theme::from_id(frame.chrome.theme);
+        let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+        let hits = dl.hits();
+        // The spot has to be the topmost thing there, as it is for a person.
+        let [x, y] = hits
+            .entries()
+            .iter()
+            .filter(|entry| target(entry.target))
+            .flat_map(|entry| {
+                let area = entry.bounds;
+                (1..40).map(move |row| {
+                    let down = row as f32 / 40.0;
+                    [area.x + area.w * across, area.y + area.h * down]
+                })
+            })
+            .find(|&[x, y]| hits.hit_test(x, y).is_some_and(|top| target(top.target)))
+            .unwrap_or_else(|| panic!("nowhere to click for {name}"));
+        let tile = app.layout().find_kind(DeckKind::Arrange);
+        let expected = find_arrange_view_for_tile(&frame, tile).and_then(|score| {
+            let ruler = hits
+                .entries()
+                .iter()
+                .find(|entry| entry.target == HitTarget::Arrange(ArrangeHit::Ruler))?;
+            Some(arrange_step_at_x(ruler.bounds, x, score))
+        });
+        let mods = PointerMods::default();
+        let button = PointerButtonKind::Middle;
+        ctrl.handle_event(PointerEvent::Move { x, y, mods }, app, &frame, hits);
+        for event in [
+            PointerEvent::ButtonDown { x, y, button, mods },
+            PointerEvent::ButtonUp { x, y, button, mods },
+        ] {
+            ctrl.handle_event(event, app, &frame, hits);
+        }
+        assert!(app.radial().is_none());
+        (app.playing(), app.song_step_heard(), expected)
+    };
+
+    app.open_deck(DeckKind::Arrange).unwrap();
+    type Spot = fn(ArrangeHit) -> bool;
+    let on_score = |hit, spot: Spot| matches!(hit, HitTarget::Arrange(on) if spot(on));
+    let along_the_song: [(&str, ArrangeView, Spot); 5] = [
+        ("placement", ArrangeView::Placements, |on| {
+            matches!(on, ArrangeHit::Placement { .. })
+        }),
+        ("open timeline", ArrangeView::Placements, |on| {
+            on == ArrangeHit::TimelineBody
+        }),
+        ("ruler", ArrangeView::Placements, |on| {
+            on == ArrangeHit::Ruler
+        }),
+        ("section", ArrangeView::Placements, |on| {
+            matches!(on, ArrangeHit::SectionBand { .. })
+        }),
+        ("overview lane", ArrangeView::Overview, |on| {
+            matches!(on, ArrangeHit::LaneTimelineRow { .. })
+        }),
+    ];
+    for (name, view, spot) in along_the_song {
+        app.apply(Action::SetArrangeView { view }).unwrap();
+        let mut steps = Vec::new();
+        for across in [0.3, 0.7] {
+            let target = |hit| on_score(hit, spot);
+            let (playing, step, expected) = click(&mut app, name, &target, across);
+            assert!(playing, "{name}");
+            assert_eq!(Some(step), expected.map(u64::from), "{name} at {across}");
+            steps.push(step);
+        }
+        assert!(steps[0] < steps[1], "{name} ignored the pointer: {steps:?}");
+    }
+
+    let lane_name = |hit| matches!(hit, HitTarget::Arrange(ArrangeHit::LaneHeader { .. }));
+    let (playing, ..) = click(&mut app, "lane name", &lane_name, 0.5);
+    assert!(!playing, "a lane's name is no place in the song");
+
+    let start = app.project().bar_map().bar_start(3);
+    app.apply(Action::CueBar { bar: 2 }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: true }).unwrap();
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.apply(Action::Advance { steps: 40 }).unwrap();
+    app.apply(Action::Play { playing: false }).unwrap();
+    app.apply(Action::SetTakeArmed { armed: false }).unwrap();
+    app.open_deck(DeckKind::Take).unwrap();
+    let second_bar = |hit| hit == HitTarget::Take(TakeHit::BarCard(1));
+    let (playing, step, _) = click(&mut app, "take bar", &second_bar, 0.5);
+    assert_eq!((playing, step), (true, start));
+
+    app.open_deck(DeckKind::Orbit).unwrap();
+    let part = |hit| matches!(hit, HitTarget::Orbit(OrbitHit::PartPill { .. }));
+    let (playing, ..) = click(&mut app, "Orbit part", &part, 0.5);
+    assert!(playing);
+}
+
+#[test]
+fn middle_click_toggles_phrase_bloom_or_plays_from_the_pointer_and_middle_drag_pans() {
     let mut app = demo_app();
     let frame = snapshot_frame(&app);
     let theme = Theme::from_id(frame.chrome.theme);
@@ -1341,7 +1442,7 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
     let mut ctrl = PointerController::new();
     assert_eq!(app.mode_name(), "STUDIO");
 
-    // 1. Stationary Middle-Click (< 4px jitter) on Arrange opens the Target Pie cleanly.
+    // 1. A still Middle-Click (< 4px jitter) on the Score plays from there.
     ctrl.handle_event(
         PointerEvent::ButtonDown {
             x: tx,
@@ -1374,11 +1475,9 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
         &frame,
         dl.hits(),
     );
-    assert!(
-        app.radial().is_some(),
-        "stationary Middle-Click outside Pattern Notes opens Target Pie"
-    );
-    app.press_keys(["Esc"]).unwrap();
+    assert!(app.radial().is_none());
+    assert!(app.playing());
+    app.apply(Action::Play { playing: false }).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 2. Stationary Middle-Click on editable Pattern Notes toggles `Phrase Bloom` (`COMPOSE`) ON and OFF.

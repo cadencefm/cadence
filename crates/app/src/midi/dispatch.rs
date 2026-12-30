@@ -458,6 +458,7 @@ impl App {
                 self.apply_play(!self.session().performance().playing)?
             }
             MidiTransportAction::Stop => self.apply_stop()?,
+            MidiTransportAction::FadeSources => self.fade_sources(),
             MidiTransportAction::Record => self.toggle_midi_record(),
             MidiTransportAction::LoopToggle => {
                 if self.playing_loop().is_some() {

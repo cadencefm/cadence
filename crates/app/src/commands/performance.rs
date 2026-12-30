@@ -1,13 +1,14 @@
 //! Performance keyboard commands and their labels. The lane and section rows
 //! are shared by Jam and the momentary Alt layer.
 use super::bindings::ubind;
-use super::{dialog, resolve_scoped_binding, ScopedBinding, Unscoped};
-use crate::{KeyCode, KeyModifiers, LANE_KEYS, SECTION_KEYS};
+use super::{dialog, resolve_scoped_binding, ScopedBinding, ShiftScope, Unscoped};
+use crate::{KeyCode, KeyEvent, KeyModifiers, LANE_KEYS, SECTION_KEYS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JamVerb {
     Leave,
     Play,
+    FadeSources,
     CancelQueued,
     ToggleLoop,
     Fire,
@@ -18,27 +19,48 @@ pub(crate) enum JamVerb {
     Octave(i8),
 }
 
+const fn jam(key: KeyCode, verb: JamVerb) -> ScopedBinding<ShiftScope, JamVerb> {
+    ScopedBinding {
+        scope: ShiftScope { shifted: false },
+        key,
+        verb,
+        repeatable: false,
+    }
+}
+
+const fn jam_shift(key: KeyCode, verb: JamVerb) -> ScopedBinding<ShiftScope, JamVerb> {
+    ScopedBinding {
+        scope: ShiftScope { shifted: true },
+        ..jam(key, verb)
+    }
+}
+
 impl JamVerb {
-    const BINDINGS: &'static [ScopedBinding<Unscoped, Self>] = &[
-        ubind(dialog::CANCEL, Self::Leave, false),
-        ubind(KeyCode::Char(' '), Self::Play, false),
-        ubind(KeyCode::Backspace, Self::CancelQueued, false),
-        ubind(KeyCode::Char('\\'), Self::ToggleLoop, false),
-        ubind(dialog::ACCEPT, Self::Fire, false),
-        ubind(dialog::BACK, Self::PreviousBank, false),
-        ubind(dialog::ADVANCE, Self::NextBank, false),
-        ubind(KeyCode::Char('`'), Self::Palette, false),
-        ubind(KeyCode::Char('?'), Self::Help, false),
-        ubind(KeyCode::Char('<'), Self::Octave(-1), false),
-        ubind(KeyCode::Char('>'), Self::Octave(1), false),
+    const BINDINGS: &'static [ScopedBinding<ShiftScope, Self>] = &[
+        jam(dialog::CANCEL, Self::Leave),
+        jam(KeyCode::Char(' '), Self::Play),
+        jam_shift(KeyCode::Char(' '), Self::FadeSources),
+        jam(KeyCode::Backspace, Self::CancelQueued),
+        jam(KeyCode::Char('\\'), Self::ToggleLoop),
+        jam(dialog::ACCEPT, Self::Fire),
+        jam(dialog::BACK, Self::PreviousBank),
+        jam(dialog::ADVANCE, Self::NextBank),
+        jam(KeyCode::Char('`'), Self::Palette),
+        jam(KeyCode::Char('?'), Self::Help),
+        jam(KeyCode::Char('<'), Self::Octave(-1)),
+        jam(KeyCode::Char('>'), Self::Octave(1)),
     ];
 
-    pub(crate) fn resolve(key: KeyCode) -> Option<Self> {
-        resolve_scoped_binding(Self::BINDINGS, (), key).map(|b| b.verb)
+    pub(crate) fn resolve(key: KeyEvent) -> Option<Self> {
+        let shifted = key.modifiers.contains(KeyModifiers::SHIFT);
+        resolve_scoped_binding(Self::BINDINGS, shifted, key.code).map(|b| b.verb)
     }
 
     pub(crate) fn label(self) -> String {
-        super::shortcuts::modal_hint(Self::BINDINGS, (), self).unwrap_or_default()
+        [false, true]
+            .into_iter()
+            .find_map(|shifted| super::shortcuts::modal_hint(Self::BINDINGS, shifted, self))
+            .unwrap_or_default()
     }
 
     pub(crate) fn octave_keys() -> String {

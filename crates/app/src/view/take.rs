@@ -231,6 +231,16 @@ impl TakeSession {
 }
 
 impl App {
+    /// The song bar heard during bar `bar` of the take, counted from 0. A take that ran past the
+    /// end of the song has bars without one.
+    pub(crate) fn take_song_bar(&self, bar: usize) -> Option<usize> {
+        let summary = self
+            .session()
+            .takes()
+            .summary(self.session().performance().next_step)?;
+        summary.bars.get(bar)?.song_bar?.checked_sub(1)
+    }
+
     pub(crate) fn take_bar_count(&self) -> usize {
         self.session()
             .takes()

@@ -118,7 +118,7 @@ Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`
 
 Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 
-A **One-Shot** sample plays through, however short its note is, so one trigger can start a whole recording. When you pause or stop the song, the recording stops with it and its echoes and reverb ring out. A sample you start from a key keeps going, because your playing doesn’t depend on the transport.
+A **One-Shot** sample plays through, however short its note is, so one trigger can start a whole recording. When you pause or stop the song, the recording stops with it and its echoes and reverb ring out. A sample you start from a key keeps going, because your playing doesn’t depend on the transport. Press `Shift+Space` to fade it out along with everything else that’s sounding. The echoes and reverb still ring out, and a song that’s playing carries on.
 
 Pitch a bright sample up an octave or two and compare it with **Anti-Alias** on and off. On keeps cymbals and vocals clean as they rise. Off lets their treble fold back down as gritty, metallic tones that move against the note. Each note uses the setting it starts with, so you can switch while the song plays. Neither setting changes a sample played at its own pitch and sample rate.
 

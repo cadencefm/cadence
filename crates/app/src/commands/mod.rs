@@ -41,6 +41,7 @@ pub enum TransportCommand {
     ToggleEditTiming,
     CycleEndRule,
     Stop,
+    FadeSources,
     ToggleTakeArmed,
     RestartLoop,
     ToggleAudioRecord,
@@ -67,6 +68,7 @@ impl App {
             TransportCommand::ToggleEditTiming => self.toggle_edit_timing(),
             TransportCommand::CycleEndRule => self.set_end_rule(self.end_rule().next()),
             TransportCommand::Stop => self.apply_stop(),
+            TransportCommand::FadeSources => Ok(self.fade_sources()),
             TransportCommand::ToggleTakeArmed => self.toggle_take_armed(),
             TransportCommand::RestartLoop => self.apply_restart_loop(),
             TransportCommand::ToggleAudioRecord => self.toggle_audio_recording(),
@@ -88,6 +90,8 @@ pub(crate) trait BindingScope: Copy {
     type Context: Copy;
     fn matches(self, ctx: Self::Context) -> bool;
     fn specificity(self) -> u8;
+    /// The modifiers this scope asks for, as its label shows them.
+    fn modifiers(self) -> KeyModifiers;
 }
 
 /// Unscoped marker for single-context modal sheets (`Help`, `Confirm`, `Inspect`, `Tutorial`, `FileHubSave`).
@@ -103,6 +107,36 @@ impl BindingScope for Unscoped {
     #[inline]
     fn specificity(self) -> u8 {
         1
+    }
+
+    fn modifiers(self) -> KeyModifiers {
+        KeyModifiers::NONE
+    }
+}
+
+/// Asks for Shift, or takes the key with or without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShiftScope {
+    pub shifted: bool,
+}
+
+impl BindingScope for ShiftScope {
+    type Context = bool;
+
+    fn matches(self, shifted: bool) -> bool {
+        !self.shifted || shifted
+    }
+
+    fn specificity(self) -> u8 {
+        1 + u8::from(self.shifted)
+    }
+
+    fn modifiers(self) -> KeyModifiers {
+        if self.shifted {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        }
     }
 }
 
@@ -292,6 +326,14 @@ impl BindingScope for NormalSpec {
         };
         scope + u8::from(self.shifted) * 2
     }
+
+    fn modifiers(self) -> KeyModifiers {
+        if self.shifted {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        }
+    }
 }
 
 // ============================================================================
@@ -393,6 +435,14 @@ impl BindingScope for ChordSpec {
             _ => 2,
         }
     }
+
+    fn modifiers(self) -> KeyModifiers {
+        if self.modifier == ChordMod::CtrlShift {
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::CONTROL
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -434,6 +484,10 @@ impl BindingScope for OverlayModeSet {
             Self::Both => 1,
         }
     }
+
+    fn modifiers(self) -> KeyModifiers {
+        KeyModifiers::NONE
+    }
 }
 
 // ============================================================================
@@ -474,7 +528,7 @@ pub(crate) enum NormalVerb {
 
     // ── Transport ──
     TogglePlay,
-    PlayFromTarget,
+    FadeSources,
     ToggleSongLoop,
 }
 

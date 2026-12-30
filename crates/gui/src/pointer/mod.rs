@@ -23,7 +23,7 @@ use cadence_app::pointer::{
     PatternNoteSource, PerformanceOp, PointerOp, SampleOp, ScoreOp, SoundOp, ViewportOp,
     WorkspaceOp,
 };
-use cadence_app::pointer::{OverlayStamp, RingOp, SheetOp};
+use cadence_app::pointer::{OverlayStamp, RingOp, SheetOp, SongSpot};
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
     MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
@@ -361,7 +361,8 @@ impl RadialRayGesture {
 
 #[derive(Clone, Copy, Debug)]
 enum MiddleGesture {
-    /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `Phrase Bloom` on Pattern `Notes` or opens Target Pie.
+    /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; a still release toggles
+    /// `Phrase Bloom` on Pattern `Notes` and plays the song from there on a lens that shows it.
     Pending {
         origin: [f32; 2],
         tile: Option<TileId>,
@@ -1547,7 +1548,6 @@ impl PointerController {
     ) -> PointerResult {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
-        let mut radial = None;
         if let Some(MiddleGesture::Pending {
             origin, tile, deck, ..
         }) = self.middle_gesture.take()
@@ -1563,17 +1563,20 @@ impl PointerController {
                         &mut outcome,
                         &mut redraw,
                     );
-                } else {
-                    // Outside editable Pattern Notes, stationary Middle-Click focuses & opens the Target Pie!
-                    radial = self.open_stationary_target_pie(
-                        x,
-                        y,
-                        app,
-                        frame,
-                        hits,
-                        &mut outcome,
-                        &mut redraw,
-                    );
+                } else if let Some(entry) = hits.hit_test(x, y).copied() {
+                    if matches!(entry.target, HitTarget::Overlay(_) | HitTarget::Radial(_)) {
+                        if hits.overlay_matches(frame) {
+                            click::act_on_sheet(
+                                frame,
+                                SheetOp::Dismiss,
+                                app,
+                                &mut outcome,
+                                &mut redraw,
+                            );
+                        }
+                    } else if let Some(spot) = song_spot_at(entry.target, x, tile, frame, hits) {
+                        apply_op(app, ScoreOp::PlayFrom(spot), &mut outcome, &mut redraw);
+                    }
                 }
             }
         }
@@ -1581,7 +1584,7 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            radial,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }

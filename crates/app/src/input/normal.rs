@@ -6,7 +6,7 @@
 use super::*;
 use crate::commands::{self as keymap, LensSubject, NormalScope, NormalVerb};
 use crate::layout::ScoreInlineFocus;
-use crate::pointer::{HoveredContext, HoveredEntity};
+use crate::pointer::{HoveredContext, HoveredEntity, SongSpot};
 use crate::verbs::{ObjectCommand, ObjectVerb};
 
 impl App {
@@ -381,11 +381,7 @@ impl App {
             }
 
             NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
-            NormalVerb::PlayFromTarget => {
-                let result = self.play_from_hovered_or_selected_target();
-                self.normalize_focus();
-                Some(result)
-            }
+            NormalVerb::FadeSources => Some(Ok(self.fade_sources())),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
 
             // ── Hover-First Left-Hand Studio Verbs ──
@@ -451,35 +447,30 @@ impl App {
         }
     }
 
-    fn play_from_hovered_or_selected_target(&mut self) -> Result<Outcome> {
-        let hovered_entity = self.hovered_context().and_then(|h| h.entity);
+    /// Play the song from `spot`, selecting what the pointer is over as a right-click would.
+    pub(crate) fn play_from(&mut self, spot: SongSpot) -> Result<Outcome> {
+        let project = self.doc().project();
+        let step = match spot {
+            SongSpot::Step(step) => Some(step),
+            SongSpot::TakeBar(bar) => self
+                .take_song_bar(bar)
+                .and_then(|bar| u32::try_from(project.bar_map().bar_start(bar)).ok()),
+            SongSpot::Visit(visit) => project.instance(visit).map(|visit| visit.start_step),
+        };
+        let song_steps = project.arrangement_steps();
+        let Some(step) = step.filter(|&step| (step as usize) < song_steps) else {
+            self.set_status("Nothing plays there");
+            return Ok(Outcome::default());
+        };
         if self.sync_hovered_selection_for_action().is_none() {
             return Ok(Outcome::default());
         }
-        let target_step: u32 = match hovered_entity {
-            Some(HoveredEntity::ArrangeStep { step }) => step,
-            Some(HoveredEntity::ArrangePlacement { start_step, .. }) => start_step,
-            Some(HoveredEntity::OrbitPlacement(at)) => at.song_step,
-            Some(HoveredEntity::ArrangeSection { instance_id }) => self
-                .doc()
-                .project()
-                .instance(instance_id)
-                .map_or(self.workspace().arrange().step, |i| i.start_step),
-            Some(HoveredEntity::TakeBar { bar_index }) => {
-                self.doc().project().bar_map().bar_start(bar_index) as u32
-            }
-            _ if self.take_focused() => {
-                self.doc()
-                    .project()
-                    .bar_map()
-                    .bar_start(self.session().takes().cursor_bar) as u32
-            }
-            _ => self.workspace().arrange().step,
-        };
-        let max_step = self.doc().project().arrangement_steps().saturating_sub(1) as u32;
-        let step = target_step.min(max_step);
         self.set_arrange_cursor(None, step);
-        self.cue_song(step as usize, true)
+        self.normalize_focus();
+        let out = self.cue_song(step as usize, true)?;
+        let position = self.doc().project().bar_map().format_pos(u64::from(step));
+        self.set_status(format!("Playing from {position}"));
+        Ok(out)
     }
 
     /// The addressed lane, or the one an addressed placement plays on.

@@ -245,6 +245,14 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         StaticPaletteOp::Transport(TransportCommand::Stop),
     ),
     cmd(
+        "transport.fade_sources",
+        "TRANSPORT",
+        "Fade Sources",
+        "End every sounding note and sample, and let echoes and reverb ring on",
+        "fade silence release notes one-shot sample tails quiet hush",
+        StaticPaletteOp::Transport(TransportCommand::FadeSources),
+    ),
+    cmd(
         "transport.discard_take",
         "TRANSPORT",
         "Discard Active Take",
@@ -1043,7 +1051,7 @@ mod tests {
                 ("x", NormalVerb::DeleteOrClear),
                 ("X", NormalVerb::DeleteContainer),
                 ("Space", NormalVerb::TogglePlay),
-                ("Shift+Space", NormalVerb::PlayFromTarget),
+                ("Shift+Space", NormalVerb::FadeSources),
             ] {
                 let key = parse_key_stroke(stroke).unwrap();
                 assert_eq!(
