@@ -329,6 +329,18 @@ impl VoicePool {
             })
     }
 
+    /// Stop the recordings the transport started. Notes played by hand and auditions don't
+    /// depend on it.
+    pub(super) fn stop_samplers(&mut self) {
+        for &slot_u16 in &self.active_voices[..self.active_voice_count] {
+            if let Some(voice) = self.voices.get_mut(slot_u16 as usize) {
+                if voice.origin == VoiceOrigin::Sequencer {
+                    voice.modular.stop_samplers();
+                }
+            }
+        }
+    }
+
     pub(super) fn release_all_live(&mut self) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
             let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {

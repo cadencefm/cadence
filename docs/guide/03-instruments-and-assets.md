@@ -118,6 +118,8 @@ Focus the intended sampler or zone and open **Sample Browser** with `Cmd/Ctrl+B`
 
 Use `5` to open the **Sample** lens. Its overview locates the visible part of a long waveform. Pan with the trackpad and pinch to zoom. The lower brackets set the playable crop. Use the loop tags to set the repeating region. Slice labels sit along the top, so even a cue at the very start is separate from the crop bracket. Listen across the loop seam and try zero-crossing snap where available.
 
+A **One-Shot** sample plays through, however short its note is, so one trigger can start a whole recording. When you pause or stop the song, the recording stops with it and its echoes and reverb ring out. A sample you start from a key keeps going, because your playing doesn’t depend on the transport.
+
 ![Sample lens with waveform, overview, crop, loop and slice markers](../screenshots/18-sample-deck.png)
 
 1. For a recorded break, try **Auto-Slice Sample Transients**. Adjust sensitivity and minimum gap to avoid double hits. For even divisions use **Grid-Slice Sample Regions**.

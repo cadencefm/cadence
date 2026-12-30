@@ -526,6 +526,8 @@ impl Engine {
             TransportIntent::Play { playing } => {
                 if playing {
                     self.shared.clear_overload_latch();
+                } else {
+                    self.voice_pool.stop_samplers();
                 }
                 self.shared.playing.store(playing, Ordering::Release);
             }

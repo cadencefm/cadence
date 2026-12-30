@@ -1311,6 +1311,147 @@ fn sampler_frame_pins_switch_decoded_windows_on_trigger_without_heap_operations(
 }
 
 #[test]
+fn stopping_the_transport_stops_its_samples_and_lets_tails_ring() {
+    use cadence_core::rack::{LfoModule, ResonatorMode, ResonatorModule};
+    let rate = 24_000u32;
+    let rack = |modules: Vec<ModuleKind>, cables: &[(u16, u16, InPort)]| {
+        let mut rack = RackPatch::default_sampler();
+        rack.panel_pins.clear();
+        let modules = (1..).zip(modules);
+        rack.zones[0].modules = modules
+            .map(|(id, kind)| RackModule::new(id, "Module", kind))
+            .collect();
+        rack.zones[0].cables = (1..)
+            .zip(cables)
+            .map(|(id, &(from, to, port))| PatchCable::new(id, from, to, port, 1.0))
+            .collect();
+        rack
+    };
+    let sampler = |one_shot| {
+        ModuleKind::Sampler(SamplerModule {
+            path: Some("./test.wav".into()),
+            one_shot,
+            ..SamplerModule::default()
+        })
+    };
+    let out = || ModuleKind::Out(OutModule::default());
+    let bare = [(1, 2, InPort::In)];
+    let through = [(1, 2, InPort::In), (2, 3, InPort::In)];
+    let released_over = |release_ms| {
+        ModuleKind::Env(EnvModule {
+            mode: EnvMode::Adsr,
+            sustain: 1.0,
+            release_ms,
+            ..EnvModule::default()
+        })
+    };
+    let resonator = ModuleKind::Resonator(ResonatorModule {
+        mode: ResonatorMode::String,
+        decay_ms: 900.0,
+        mix: 1.0,
+        ..ResonatorModule::default()
+    });
+
+    // Whether each is still heard just after Stop, and later while its 8 s note goes on.
+    for (name, rack, rings, plays_on) in [
+        (
+            "one-shot",
+            rack(vec![sampler(true), out()], &bare),
+            false,
+            false,
+        ),
+        (
+            "gated sample",
+            rack(vec![sampler(false), out()], &bare),
+            false,
+            false,
+        ),
+        (
+            "retriggered one-shot",
+            rack(
+                vec![sampler(true), out(), ModuleKind::Lfo(LfoModule::default())],
+                &[(1, 2, InPort::In), (3, 1, InPort::TrigIn)],
+            ),
+            false,
+            false,
+        ),
+        (
+            "one-shot into a resonator",
+            rack(vec![sampler(true), resonator, out()], &through),
+            true,
+            false,
+        ),
+        (
+            "sample with a release",
+            rack(
+                vec![
+                    sampler(true),
+                    ModuleKind::Vca(VcaModule::default()),
+                    out(),
+                    released_over(900.0),
+                ],
+                &[(1, 2, InPort::In), (2, 3, InPort::In), (4, 2, InPort::Cv)],
+            ),
+            true,
+            false,
+        ),
+        ("synth", RackPatch::default_synth(), true, true),
+    ] {
+        let mut hit = note(0, 1);
+        hit.gate = NoteGate::new(64.0).unwrap();
+        let mut project = rack_project(64, vec![hit], rack);
+        project.bars = cadence_core::domain::BarCount::new(4).unwrap();
+        project.root_midi = 60;
+        let sample = synthetic_sample(rate as usize * 20, rate, 220.0);
+        let bank = vec![(module_sample_key(1, 1, 1), sample)];
+        let shared = Shared::new_arc();
+        let mut engine = Engine::new(
+            project
+                .compile()
+                .unwrap_or_else(|e| panic!("{name}: {e:#}")),
+            bank,
+            rate,
+            Arc::clone(&shared),
+        );
+        let listen = |engine: &mut Engine, ms: u32| {
+            (0..ms * rate / 1_000).fold(0.0_f32, |peak, _| {
+                let [l, r] = engine.next_frame();
+                peak.max(l.abs()).max(r.abs())
+            })
+        };
+        let set_playing = |engine: &mut Engine, playing| {
+            assert!(shared.push_transport(TransportIntent::Play { playing }));
+            crate::test_heap::assert_no_heap_operations(|| engine.poll_controls());
+        };
+        let heard = |peak: f32| peak > 0.003;
+
+        set_playing(&mut engine, true);
+        assert!(heard(listen(&mut engine, 300)), "{name} never sounded");
+        set_playing(&mut engine, false);
+        listen(&mut engine, 20);
+        assert_eq!(
+            heard(listen(&mut engine, 60)),
+            rings,
+            "{name} just after Stop"
+        );
+        listen(&mut engine, 2_500);
+        assert_eq!(
+            heard(listen(&mut engine, 100)),
+            plays_on,
+            "{name} long after Stop"
+        );
+
+        // Notes played by hand don't depend on the transport.
+        assert!(shared.push_note(KeyAction::Press, 1, 60, 0.9, None));
+        engine.poll_controls();
+        assert!(heard(listen(&mut engine, 200)), "{name} ignored a key");
+        set_playing(&mut engine, false);
+        listen(&mut engine, 2_500);
+        assert!(heard(listen(&mut engine, 100)), "{name} lost a held key");
+    }
+}
+
+#[test]
 fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     let sr = 24_000u32;
     let key = module_sample_key(1, 1, 1);
