@@ -4,7 +4,7 @@ on:
   pull_request:
     branches:
       - main
-  # A pull request can only start from builds saved on `main`, so `main` runs the Linux jobs too.
+  # A new pull request can only start from builds saved on `main`, so `main` runs the Linux jobs too.
   push:
     branches:
       - main
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -90,6 +90,10 @@ jobs:
         run: cargo test --workspace
       - name: Engine unit tests without device features
         run: cargo test --locked -p cadence-engine --no-default-features --lib
+      - name: Check that the tests left the checkout alone
+        run: |
+          git status --short
+          test -z "$(git status --porcelain)"
 
   linux-audio:
     name: Linux audio and factory
@@ -160,6 +164,7 @@ jobs:
           retention-days: 7
           compression-level: 1
 
+  # The rules for `main` require this check by name. Every Linux test job belongs in `needs`.
   test-linux:
     name: Test (Linux)
     needs: [linux-workspace, linux-audio]
