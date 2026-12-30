@@ -6,13 +6,13 @@
 //! pitch chirp, `.max(20.0)` BPM guard, TPT feedback damping, and click-free
 //! bypass crossfade.
 
-use crate::dsp::biquad::TptOnePoleLpf;
 use crate::dsp::gain::stereo_mid_f64;
 use crate::dsp::math::{
-    flush_denormal_f32, hann_fade_in, hermite4_f32, mix_stereo_f32, sanitize_clamp_f64,
-    sanitize_frame, sanitize_sample_rate, step_seconds_at_bpm, BypassFader, BypassStep, Smoother,
-    TAIL_SILENCE_FLOOR_F32,
+    flush_denormal_f32, hann_fade_in, hermite4_f32, mix_stereo_f32, sanitize_clamp_f32,
+    sanitize_clamp_f64, sanitize_frame, sanitize_sample_rate, step_seconds_at_bpm, BypassFader,
+    BypassStep, Smoother, TAIL_SILENCE_FLOOR_F32,
 };
+use crate::dsp::tone::{Tone, ToneGlide, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::mixer::{DelayMode, DelayPatch, EffectParam, MAX_DELAY_SECONDS};
 
 /// Heap-allocated mono circular delay line with O(1) validity reset, integer &
@@ -238,7 +238,8 @@ impl DelayLine {
 /// (mono-summed Left injection bouncing L → R → L) and [`DelayMode::Stereo`]
 /// (independent stereo dual-delay preserving input & Return panning symmetrically),
 /// with smooth click-free mode blending, crossfaded delay-time transitions
-/// (zero Doppler chirp), TPT feedback damping, and click-free bypass crossfade.
+/// (zero Doppler chirp), a Tone that darkens each repeat when it is turned down, and click-free
+/// bypass crossfade.
 pub struct Delay {
     line: DelayLine,
     sample_rate: f64,
@@ -251,7 +252,8 @@ pub struct Delay {
     mix: Smoother,
     ping_pong_blend: Smoother,
     bypass: BypassFader,
-    damp_lpf: TptOnePoleLpf,
+    tone: Tone,
+    tone_hz: ToneGlide,
     last_params: Option<(DelayPatch, f64)>,
     tail_silent_frames: u32,
     tail_quiet: bool,
@@ -259,7 +261,6 @@ pub struct Delay {
 }
 
 impl Delay {
-    const DAMP_HZ: f64 = 8_500.0;
     const XFADE_SEC: f64 = 0.030;
 
     /// Construct an eagerly allocated delay buffer supporting [`MAX_DELAY_SECONDS`] (12 s).
@@ -273,6 +274,7 @@ impl Delay {
         let secs = sanitize_clamp_f64(max_seconds, 0.1, MAX_DELAY_SECONDS, MAX_DELAY_SECONDS);
         let cap = (sr * secs).ceil() as usize;
         let xfade_frames = (sr * Self::XFADE_SEC).max(16.0);
+        let tone_hz = ToneGlide::new(DelayPatch::default().tone_hz, sr);
         Self {
             line: DelayLine::new(cap),
             sample_rate: sr,
@@ -285,7 +287,8 @@ impl Delay {
             mix: Smoother::new(1.0, 5.0, sr),
             ping_pong_blend: Smoother::new(1.0, 5.0, sr),
             bypass: BypassFader::new(sr),
-            damp_lpf: TptOnePoleLpf::new(sr, Self::DAMP_HZ),
+            tone: Tone::new(tone_hz.current(), sr),
+            tone_hz,
             last_params: None,
             tail_silent_frames: 0,
             tail_quiet: true,
@@ -300,7 +303,8 @@ impl Delay {
 
     pub fn reset(&mut self) {
         self.line.reset();
-        self.damp_lpf.reset();
+        self.tone.clear();
+        self.tone.tune(self.tone_hz.finish(), self.sample_rate);
         self.time_a = self.target_time;
         self.time_b = self.target_time;
         self.xfade = 1.0;
@@ -350,6 +354,7 @@ impl Delay {
             steps: steps as f32,
             feedback: fb as f32,
             mix: mix as f32,
+            tone_hz: sanitize_clamp_f32(patch.tone_hz, TONE_MIN_HZ, TONE_MAX_HZ, def.tone_hz),
         };
         if self.has_processed && self.last_params == Some((sanitized, safe_bpm)) {
             return;
@@ -368,10 +373,13 @@ impl Delay {
             self.feedback.snap(fb);
             self.mix.snap(mix);
             self.ping_pong_blend.snap(pp);
+            self.tone
+                .tune(self.tone_hz.snap(sanitized.tone_hz), self.sample_rate);
         } else {
             self.feedback.set_target(fb);
             self.mix.set_target(mix);
             self.ping_pong_blend.set_target(pp);
+            self.tone_hz.set_target(sanitized.tone_hz);
             if self.tail_quiet {
                 self.time_a = target_time;
                 self.time_b = target_time;
@@ -393,6 +401,9 @@ impl Delay {
         self.feedback.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.ping_pong_blend.advance_silent(frames);
+        if let Some(hz) = self.tone_hz.advance_silent(frames) {
+            self.tone.tune(hz, self.sample_rate);
+        }
         self.time_a = self.target_time;
         self.time_b = self.target_time;
         self.xfade = 1.0;
@@ -446,9 +457,12 @@ impl Delay {
             self.tail_quiet = false;
             self.tail_silent_frames = 0;
         }
+        if let Some(hz) = self.tone_hz.step() {
+            self.tone.tune(hz, self.sample_rate);
+        }
         let damped = self
-            .damp_lpf
-            .process_stereo([f64::from(delayed[0]), f64::from(delayed[1])]);
+            .tone
+            .process([f64::from(delayed[0]), f64::from(delayed[1])]);
 
         // Smooth convex blend between Stereo (independent dual-channel feedback) and
         // PingPong (mono-summed Left injection bouncing L -> R -> L). Provably BIBO-stable
@@ -468,7 +482,7 @@ impl Delay {
                 .max(delayed[1].abs())
                 .max(next_l.abs())
                 .max(next_r.abs());
-            if tail_peak < TAIL_SILENCE_FLOOR_F32 && self.damp_lpf.quiet() {
+            if tail_peak < TAIL_SILENCE_FLOOR_F32 && self.tone.quiet() {
                 self.tail_silent_frames = self.tail_silent_frames.saturating_add(1);
                 let active_delay = if self.xfade < 1.0 {
                     self.time_a.max(self.time_b).max(self.target_time)
@@ -479,7 +493,7 @@ impl Delay {
                 if self.tail_silent_frames >= drain_frames {
                     // O(1) validity reset (zero memset on RT thread) clears any longer stale history.
                     self.line.reset();
-                    self.damp_lpf.reset();
+                    self.tone.clear();
                     self.time_a = self.target_time;
                     self.time_b = self.target_time;
                     self.xfade = 1.0;
@@ -548,6 +562,7 @@ mod tests {
                     steps,
                     feedback: 0.6,
                     mix: 1.0,
+                    tone_hz: 18_000.0,
                 },
                 bpm,
             );
@@ -609,6 +624,7 @@ mod tests {
                     steps: 0.5,
                     feedback: 0.3,
                     mix: 1.0,
+                    tone_hz: 18_000.0,
                 },
                 bpm,
             );
@@ -626,6 +642,7 @@ mod tests {
                 steps: 2.0,
                 feedback: 0.5,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             },
             120.0,
         );
@@ -637,6 +654,7 @@ mod tests {
                         steps: 6.0,
                         feedback: 0.5,
                         mix: 1.0,
+                        tone_hz: 18_000.0,
                     },
                     120.0,
                 );
@@ -667,6 +685,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.0,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             },
             bpm,
         );
@@ -699,6 +718,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.25,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             },
             40.0,
         );
@@ -713,6 +733,7 @@ mod tests {
                 steps: 32.0,
                 feedback: 0.25,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             },
             20.0,
         );
@@ -734,6 +755,7 @@ mod tests {
                 steps,
                 feedback: 0.6,
                 mix: 1.0,
+                tone_hz: 18_000.0,
             };
 
             let run_impulse = |imp: [f32; 2]| -> Vec<[f32; 2]> {
@@ -815,6 +837,7 @@ mod tests {
             steps: 1.0,
             feedback: 0.75,
             mix: 1.0,
+            tone_hz: 18_000.0,
         };
         let st = DelayPatch {
             mode: DelayMode::Stereo,
@@ -858,6 +881,7 @@ mod tests {
                     steps: 0.25,
                     feedback: 0.2,
                     mix: 1.0,
+                    tone_hz: 18_000.0,
                 },
                 240.0, // 1/16 = 62.5 ms -> 0.25 step = ~15.6 ms
             );
@@ -888,6 +912,7 @@ mod tests {
                     steps: 2.0,
                     feedback: 0.5,
                     mix: 1.0,
+                    tone_hz: 18_000.0,
                 },
                 240.0,
             );
@@ -903,6 +928,7 @@ mod tests {
                     steps: f32::NAN,
                     feedback: f32::NAN,
                     mix: f32::NAN,
+                    tone_hz: 18_000.0,
                 },
                 f64::NAN,
             );

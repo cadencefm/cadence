@@ -9,7 +9,8 @@
 use crate::dsp::math::{
     clamp_freq_hz, db_to_lin_f64, flush_denormal_f64, lin_to_db_f64, mix_stereo_f64,
     one_pole_coeff_ms, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample_f64,
-    sanitize_sample_rate, BypassFader, BypassStep, SMOOTH_SETTLE_EPS_F64, TAIL_SILENCE_FLOOR_F64,
+    sanitize_sample_rate, BypassFader, BypassStep, Smoother, SMOOTH_SETTLE_EPS_F64,
+    TAIL_SILENCE_FLOOR_F64,
 };
 use crate::mixer::{EffectParam, EqPatch};
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
@@ -583,6 +584,10 @@ impl DcBlocker {
         self.y1 = [0.0; 2];
     }
 
+    fn is_running(&self) -> bool {
+        self.x1 != [0.0; 2] || self.y1 != [0.0; 2]
+    }
+
     #[inline]
     pub fn process_mono(&mut self, input: f64) -> f64 {
         let x = sanitize_sample_f64(input);
@@ -623,6 +628,65 @@ impl DcBlocker {
                 .y1
                 .iter()
                 .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
+    }
+}
+
+/// The DC Block switch. Off, the sound passes untouched, with any offset it carries. On, a
+/// [`DcBlocker`] centers it. Switching either way moves the offset smoothly.
+#[derive(Clone, Copy, Debug)]
+pub struct DcBlock {
+    blocker: DcBlocker,
+    amount: Smoother,
+    started: bool,
+}
+
+impl DcBlock {
+    const SWITCH_MS: f32 = 5.0;
+
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            blocker: DcBlocker::new(sample_rate),
+            amount: Smoother::new(0.0, Self::SWITCH_MS, sample_rate),
+            started: false,
+        }
+    }
+
+    /// Forget the sound so far. The next frame takes its setting at once.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.blocker.reset();
+        self.started = false;
+    }
+
+    #[inline]
+    pub fn process(&mut self, input: [f64; 2], on: bool) -> [f64; 2] {
+        let target = if on { 1.0 } else { 0.0 };
+        if !self.started {
+            self.amount.snap(target);
+            self.started = true;
+        } else if self.amount.target() != target {
+            self.amount.set_target(target);
+        }
+        let amount = self.amount.next();
+        if amount == 0.0 {
+            // A blocker that starts from rest passes its first frame through, so switching on
+            // again begins where the sound is.
+            if self.blocker.is_running() {
+                self.blocker.reset();
+            }
+            return input;
+        }
+        mix_stereo_f64(input, self.blocker.process_stereo(input), amount)
+    }
+
+    pub fn advance_silent(&mut self, frames: usize) {
+        self.amount.advance_silent(frames);
+    }
+
+    /// Whether what is left to settle is below hearing, for a voice about to finish.
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.blocker.quiet_for_voice_retire()
     }
 }
 
@@ -1033,5 +1097,37 @@ mod tests {
         assert!(!hpf.quiet());
         hpf.reset();
         assert!(hpf.quiet());
+    }
+
+    #[test]
+    fn dc_block_off_is_untouched_and_switching_moves_the_offset_without_a_step() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut block = DcBlock::new(sr);
+            let frame = |i: usize| {
+                let x = 0.4 + 0.3 * (TAU * 220.0 * i as f64 / sr).sin();
+                [x, -x]
+            };
+            let half = (sr / 2.0) as usize;
+            for i in 0..half {
+                assert_eq!(block.process(frame(i), false), frame(i));
+            }
+            assert!(block.quiet());
+            // The offset leaves, and comes back, no faster than the sound itself moves.
+            let mut last = block.process(frame(half), false)[0];
+            let mut offset = [0.0; 2];
+            for (n, on) in [true, false].into_iter().enumerate() {
+                for i in half * (n + 1) + 1..=half * (n + 2) {
+                    let [y, mirrored] = block.process(frame(i), on);
+                    assert_eq!(y, -mirrored);
+                    assert!((y - last).abs() < 600.0 / sr, "{sr} {i}: {last} -> {y}");
+                    last = y;
+                    if i > half * (n + 2) - (sr / 10.0) as usize {
+                        offset[n] += y / (sr / 10.0);
+                    }
+                }
+            }
+            assert!(offset[0].abs() < 1e-3, "{sr}: {offset:?}");
+            assert!((offset[1] - 0.4).abs() < 1e-3, "{sr}: {offset:?}");
+        }
     }
 }

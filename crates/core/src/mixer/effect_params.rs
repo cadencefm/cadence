@@ -1,15 +1,14 @@
 //! Effect parameter metadata, units, normalization, formatting, and value parsing.
 
 use super::{DelayMode, DriveMode, EffectKind};
-use crate::dsp::saturate::{
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
-};
+use crate::dsp::{DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
     format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
     format_compact_octaves, format_compact_ratio, format_compact_seconds, format_compact_steps,
-    format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token, nudge_log,
-    nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
+    format_db, format_hz, format_switch, log_to_norm, norm_to_log, normalize_choice_token,
+    nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms,
+    parse_percent_or_unit, parse_switch,
 };
 use crate::rack::FilterMode;
 use anyhow::{bail, ensure, Context, Result};
@@ -30,6 +29,7 @@ pub enum ParameterUnit {
     Octaves,
     FilterPattern,
     QFactor,
+    Switch,
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +110,7 @@ define_effect_params! {
     Rate       => ("rate",        "Rate",       0.05,   6.0,                                Hertz,            log),
     Depth      => ("depth",       "Depth",      0.0,    1.0,                                Ratio,            lin),
     Drive      => ("drive",       "Drive",      0.0,    1.0,                                Ratio,            lin),
-    Tone       => ("tone",        "Tone",       DRIVE_MIN_TONE_HZ,   DRIVE_MAX_TONE_HZ,                  Hertz,            log),
+    Tone       => ("tone",        "Tone",       TONE_MIN_HZ, TONE_MAX_HZ,                          Hertz,            log),
     Output     => ("output",      "Output",     DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB,                Decibels,         lin),
     FilterMode => ("filter_mode", "Mode",      0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filtermode"]),
     Cutoff     => ("cutoff",      "Cutoff",     20.0,   18000.0,                            Hertz,            log, ["freq", "frequency"]),
@@ -130,10 +130,17 @@ define_effect_params! {
     DelayMode  => ("delay_mode",  "Mode",       0.0,    (DelayMode::ALL.len() - 1) as f32,  DelayMode,        lin, ["delaymode"]),
     DriveMode  => ("drive_mode",  "Mode",       0.0,    (DriveMode::ALL.len() - 1) as f32,  DriveMode,        lin, ["drivemode"]),
     Asymmetry  => ("asymmetry",   "Asym",       -1.0,   1.0,                                BipolarRatio,     lin, ["asym", "bias", "symmetry", "sym"]),
+    DcBlock    => ("dc_block",    "DC Block",   0.0,    1.0,                                Switch,           lin, ["dcblock", "dc"]),
 }
 
 impl EffectParam {
-    pub const DELAY: [Self; 4] = [Self::DelayMode, Self::Time, Self::Feedback, Self::Mix];
+    pub const DELAY: [Self; 5] = [
+        Self::DelayMode,
+        Self::Time,
+        Self::Feedback,
+        Self::Tone,
+        Self::Mix,
+    ];
     pub const REVERB: [Self; 6] = [
         Self::Size,
         Self::Decay,
@@ -150,14 +157,15 @@ impl EffectParam {
         Self::MidQ,
         Self::High,
     ];
-    pub const CHORUS: [Self; 4] = [Self::Rate, Self::Depth, Self::Width, Self::Mix];
-    pub const DRIVE: [Self; 6] = [
+    pub const CHORUS: [Self; 5] = [Self::Rate, Self::Depth, Self::Width, Self::Tone, Self::Mix];
+    pub const DRIVE: [Self; 7] = [
         Self::DriveMode,
         Self::Drive,
         Self::Asymmetry,
         Self::Tone,
         Self::Output,
         Self::Mix,
+        Self::DcBlock,
     ];
     pub const FILTER: [Self; 8] = [
         Self::FilterMode,
@@ -204,6 +212,7 @@ impl EffectParam {
                 | ParameterUnit::DelayMode
                 | ParameterUnit::DriveMode
                 | ParameterUnit::FilterPattern
+                | ParameterUnit::Switch
         )
     }
 
@@ -265,6 +274,7 @@ impl EffectParam {
             ParameterUnit::Octaves => "octaves (e.g. +2.5, -1.5, off)",
             ParameterUnit::FilterPattern => "groove ID 0–127 or groove name",
             ParameterUnit::QFactor => "Q factor (e.g. 0.7, 2.5, 6.0)",
+            ParameterUnit::Switch => "on / off",
         }
     }
 
@@ -329,9 +339,10 @@ impl EffectParam {
                     nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
                 }
             }
-            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
-                current.round() + f32::from(direction)
-            }
+            ParameterUnit::FilterMode
+            | ParameterUnit::DelayMode
+            | ParameterUnit::DriveMode
+            | ParameterUnit::Switch => current.round() + f32::from(direction),
             ParameterUnit::CompressionRatio => {
                 nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
             }
@@ -383,6 +394,7 @@ impl EffectParam {
                 grooves.preset(idx).name
             }
             ParameterUnit::QFactor => format!("{v:.2}"),
+            ParameterUnit::Switch => format_switch(v).into(),
         }
     }
 
@@ -477,6 +489,7 @@ impl EffectParam {
                 lookup_groove_name(idx)
             }
             ParameterUnit::QFactor => format!("{v:.2}"),
+            ParameterUnit::Switch => format_switch(v).into(),
         }
     }
 
@@ -580,6 +593,7 @@ impl EffectParam {
                     );
                 }
             }
+            ParameterUnit::Switch => parse_switch(&raw, self.label())?,
             ParameterUnit::QFactor => {
                 let trimmed = raw.strip_prefix('q').unwrap_or(&raw);
                 trimmed

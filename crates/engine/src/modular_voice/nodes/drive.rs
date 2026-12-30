@@ -65,6 +65,9 @@ impl VoiceModule for VoiceDrive {
         if !locks.is_module_locked(module_id, ModuleParam::Mix) {
             target.mix = s.mix;
         }
+        if !locks.is_module_locked(module_id, ModuleParam::DcBlock) {
+            target.dc_block = s.dc_block;
+        }
         self.set_target(target);
     }
 

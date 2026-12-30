@@ -5,16 +5,15 @@ use crate::dsp::env::EnvMode;
 use crate::dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
 use crate::dsp::math::{log_to_norm, norm_to_log};
 use crate::dsp::resonator::{RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
-use crate::dsp::saturate::{
-    DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ, DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ,
-};
+use crate::dsp::{DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::mixer::DriveMode;
 use crate::params::{
     format_choice_index, format_compact_bits, format_compact_cents, format_compact_db,
     format_compact_frames, format_compact_hz, format_compact_ms, format_compact_octaves,
     format_compact_pan, format_compact_semitones, format_db, format_hz, format_ms, format_pan,
-    normalize_choice_token, nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz,
-    parse_midi_or_note, parse_ms, parse_pan, parse_percent_or_unit,
+    format_switch, normalize_choice_token, nudge_log, nudge_quantized, parse_choice_index,
+    parse_db, parse_hz, parse_midi_or_note, parse_ms, parse_pan, parse_percent_or_unit,
+    parse_switch,
 };
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
@@ -22,7 +21,7 @@ use crate::rack::types::{
     TriggerMode, Unit, UpdatePolicy, VoiceMode, VoiceSettings, Waveform,
 };
 use crate::sampler::SampleLoopMode;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 
 pub const LFO_DIVISIONS: &[f32] = &[
     0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 32.0, 64.0,
@@ -478,7 +477,7 @@ impl ZoneParam {
             Self::VoiceMode => {
                 parse_choice_index::<VoiceMode>(raw, "Voice Mode expects poly / mono")?
             }
-            Self::Legato | Self::PhaseReset => parse_bool_text(raw, self.label())?,
+            Self::Legato | Self::PhaseReset => parse_switch(raw, self.label())?,
             Self::Glide => parse_ms(raw)?,
             Self::PitchTracking => {
                 parse_choice_index::<PitchTracking>(raw, "Pitch Track expects chromatic / fixed")?
@@ -721,7 +720,7 @@ define_module_params! {
     // Drive
     DriveMode      => ("drive_mode",       "Mode",          OnTrigger,  (Choice DriveMode),                                  Plain),
     Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  BipolarPercent),
-    ToneHz         => ("tone_hz",          "Tone",          Continuous, (Log DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ),          Hz),
+    ToneHz         => ("tone_hz",          "Tone",          Continuous, (Log TONE_MIN_HZ, TONE_MAX_HZ),          Hz),
     OutputDb       => ("output_db",        "Output",        Continuous, (Linear DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),   Db),
     // LoFi
     Bits           => ("bits",             "Bits",          Continuous, (Linear LOFI_MIN_BITS, LOFI_MAX_BITS),               Bits),
@@ -730,6 +729,7 @@ define_module_params! {
     GainDb         => ("gain_db",          "Gain",          Continuous, (Linear OUT_MIN_GAIN_DB, OUT_MAX_GAIN_DB),           Db),
     Pan            => ("pan",              "Pan",           Continuous, (Linear -1.0, 1.0),                                  Pan),
     Spread         => ("spread",           "Spread",        Continuous, (Linear 0.0, 1.0),                                   Percent),
+    DcBlock        => ("dc_block",         "DC Block",      Continuous, Boolean,                                             Plain),
     // Resonator
     ResonatorMode  => ("resonator_mode",   "Mode",          OnTrigger,  (Choice ResonatorMode),                              Plain),
     Structure      => ("structure",        "Structure",     Continuous, (Linear 0.0, 1.0),                                   Percent),
@@ -830,7 +830,7 @@ impl ModuleParam {
 
     pub fn format_compact_dial(self, v: f32, total_frames: usize) -> String {
         match self.spec().domain {
-            ParamDomain::Boolean => return if v >= 0.5 { "On" } else { "Off" }.into(),
+            ParamDomain::Boolean => return format_switch(v).into(),
             ParamDomain::Choice(c) => return c.format(v.round().max(0.0) as usize).into(),
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
@@ -959,7 +959,7 @@ impl ModuleParam {
 
     pub fn format_native(self, v: f32, total_frames: usize) -> String {
         match self.spec().domain {
-            ParamDomain::Boolean => return if v >= 0.5 { "On" } else { "Off" }.into(),
+            ParamDomain::Boolean => return format_switch(v).into(),
             ParamDomain::Choice(c) => return c.format(v.round().max(0.0) as usize).into(),
             ParamDomain::Division => {
                 let i = LFO_DIVISIONS
@@ -1102,6 +1102,7 @@ impl ModuleParam {
                 ToneHz:    "tone" | "tone_hz",
                 OutputDb:  "out" | "output" | "output_db" | "gain",
                 Mix:       "mix" | "wet",
+                DcBlock:   "dc_block" | "dcblock" | "dc",
             },
             LoFi => {
                 Bits:         "bits" | "depth" | "bit_depth" | "crush",
@@ -1124,6 +1125,7 @@ impl ModuleParam {
                 GainDb: "gain" | "gain_db" | "level",
                 Pan:    "pan",
                 Spread: "spread" | "width",
+                DcBlock: "dc_block" | "dcblock" | "dc",
             },
         });
         if candidate.is_some() {
@@ -1138,7 +1140,7 @@ impl ModuleParam {
     pub fn parse_value_native(self, input: &str) -> Result<f32> {
         let raw = input.trim();
         match self.spec().domain {
-            ParamDomain::Boolean => return parse_bool_text(raw, self.label()),
+            ParamDomain::Boolean => return parse_switch(raw, self.label()),
             ParamDomain::Choice(c) => {
                 let idx = c
                     .parse(raw)
@@ -1295,13 +1297,5 @@ impl ModuleParam {
             },
         };
         next.clamp(min, max)
-    }
-}
-
-fn parse_bool_text(raw: &str, label: &str) -> Result<f32> {
-    match normalize_choice_token(raw).as_str() {
-        "on" | "true" | "1" | "yes" | "one_shot" | "oneshot" => Ok(1.0),
-        "off" | "false" | "0" | "no" | "gate" => Ok(0.0),
-        _ => Err(anyhow!("{label} expects on/off")),
     }
 }

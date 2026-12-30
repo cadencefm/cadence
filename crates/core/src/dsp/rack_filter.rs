@@ -1,15 +1,13 @@
 //! Low-pass at Voice Rack output. The same response drives sound and the rack plot.
-use super::filter::{svf_damping, svf_transfer, Svf, SvfCoeffs};
+use super::filter::{filter_magnitude_db, low_pass_opening, Svf, SvfCoeffs};
 use super::math::{
-    control_stride_mask, lin_to_db_f64, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
-    sanitize_sample_rate, smoothstep_f32, LogSmoother, Smoother, BYPASS_FADE_MS,
+    control_stride_mask, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
+    sanitize_sample_rate, LogSmoother, Smoother, BYPASS_FADE_MS,
 };
 use crate::rack::{FilterMode, RackParam};
 
 const CONTROL_HZ: f64 = 6000.0;
 const SLEW_MS: f32 = 4.0;
-const OPEN_BAND_HZ: f32 = 2000.0;
-const FULL_RESONANCE: f32 = 0.16;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Setting {
@@ -27,21 +25,9 @@ impl Setting {
         }
     }
 
-    fn opening(self) -> f64 {
-        let distance = RackParam::Cutoff.range().1 - self.cutoff;
-        let high = 1.0 - smoothstep_f32(distance / OPEN_BAND_HZ);
-        let flat = 1.0 - smoothstep_f32(self.resonance / FULL_RESONANCE);
-        f64::from(high) * f64::from(flat)
+    fn opening(self, sample_rate: f64) -> f64 {
+        low_pass_opening(f64::from(self.cutoff), self.resonance, sample_rate)
     }
-}
-
-/// With opening h, the normalized analog numerator is 1 + k h s + h² s².
-/// At zero resonance the response is ((1 + h s) / (1 + s))². Moving
-/// both zeros toward the poles avoids a cancellation notch near Nyquist.
-#[inline]
-fn combine(input: f64, low: f64, band: f64, k: f64, h: f64) -> f64 {
-    let dry = h * h;
-    dry * input + (1.0 - dry) * low + k * h * (1.0 - h) * band
 }
 
 /// Stereo rack filter with one sample clock for settled and moving controls.
@@ -72,7 +58,7 @@ impl RackLowPass {
             cutoff: LogSmoother::new_clamped(hz, f64::from(lo), f64::from(hi)),
             coeff: one_pole_coeff_ms(SLEW_MS, rate),
             resonance: Smoother::new(f64::from(target.resonance), SLEW_MS, rate),
-            opening: target.opening(),
+            opening: target.opening(rate),
             max_delta: 1000.0 / (rate * f64::from(BYPASS_FADE_MS)),
             svf: Svf::default(),
             coeffs: SvfCoeffs::new(rate, hz, target.resonance),
@@ -84,27 +70,8 @@ impl RackLowPass {
 
     /// Magnitude of the settled response, including the high-frequency transition.
     pub fn magnitude_db(cutoff: f32, resonance: f32, freq_hz: f64, sample_rate: f64) -> f64 {
-        let setting = Setting::new(cutoff, resonance);
-        let h = setting.opening();
-        if h == 1.0 {
-            return 0.0;
-        }
-        let response = |mode| {
-            svf_transfer(
-                mode,
-                setting.cutoff,
-                setting.resonance,
-                freq_hz,
-                sample_rate,
-            )
-        };
-        let (lr, li) = response(FilterMode::LowPass);
-        if h == 0.0 {
-            return lin_to_db_f64(lr.hypot(li));
-        }
-        let (br, bi) = response(FilterMode::BandPass);
-        let k = svf_damping(setting.resonance);
-        lin_to_db_f64(combine(1.0, lr, br, k, h).hypot(combine(0.0, li, bi, k, h)))
+        let Setting { cutoff, resonance } = Setting::new(cutoff, resonance);
+        filter_magnitude_db(FilterMode::LowPass, cutoff, resonance, freq_hz, sample_rate)
     }
 
     pub fn set_target(&mut self, cutoff: f32, resonance: f32) {
@@ -136,7 +103,7 @@ impl RackLowPass {
             cutoff: hz as f32,
             resonance,
         }
-        .opening();
+        .opening(self.rate);
         let was_open = self.opening == 1.0;
         // A large cutoff jump can traverse the entire band in a few
         // samples even with a smoothed logarithmic frequency.
@@ -151,6 +118,7 @@ impl RackLowPass {
         } else if was_open || self.tick == 0 || !self.moving {
             self.coeffs = SvfCoeffs::new(self.rate, hz, resonance);
         }
+        self.coeffs.opening = self.opening;
     }
 
     #[inline]
@@ -163,19 +131,15 @@ impl RackLowPass {
             return input;
         }
         self.tick = self.tick.wrapping_add(1) & self.mask;
-        if self.opening == 0.0 {
-            return self
-                .svf
-                .process_stereo(input, self.coeffs, FilterMode::LowPass);
-        }
-        let (low, band, _) = self.svf.process_stereo_all(input, self.coeffs);
-        std::array::from_fn(|ch| combine(input[ch], low[ch], band[ch], self.coeffs.k, self.opening))
+        self.svf
+            .process_stereo(input, self.coeffs, FilterMode::LowPass)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::math::lin_to_db_f64;
     use std::f64::consts::TAU;
 
     const RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
@@ -185,10 +149,10 @@ mod tests {
         for rate in RATES {
             let sr = f64::from(rate);
             for (cutoff, q) in [
-                (18_000., 0.),
-                (18_500., 0.),
-                (19_400., 0.05),
-                (19_990., 0.13),
+                (16_000., 0.),
+                (16_500., 0.),
+                (17_400., 0.05),
+                (17_990., 0.13),
                 (20_000., 0.4),
             ] {
                 for frequency in [1_000., 8_000., 16_000., 19_000.] {
@@ -215,7 +179,7 @@ mod tests {
             // At zero resonance opening the filter cannot make any frequency quieter.
             for freq in [1_000., 8_000., 16_000., 19_000., sr * 0.49] {
                 let mut prior = f64::NEG_INFINITY;
-                for hz in (18_000..=20_000).step_by(10) {
+                for hz in (16_000..=18_000).step_by(10) {
                     let gain = RackLowPass::magnitude_db(hz as f32, 0., freq, sr);
                     assert!(
                         gain >= prior - 1e-6 && gain <= 1e-6,

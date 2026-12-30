@@ -1,8 +1,7 @@
 use super::*;
 use crate::test_heap::assert_no_heap_operations;
 use cadence_core::dsp::{
-    acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, VOICE_GUARD_CEILING,
-    VOICE_GUARD_KNEE,
+    acid_filter_decay_ms, db_to_lin_f64, pan_mono_equal_power_f64, FEEDBACK_GUARD_CEILING,
 };
 use cadence_core::rack::{
     compile_zone_graph, DriveMode, EnvMode, NoiseColor, PatchCable, RackModule, RackPatch,
@@ -272,8 +271,8 @@ fn feedback_z1_self_fm_and_resonant_drive_loop_remain_stable_and_finite() {
             assert!(
                 f[0].is_finite()
                     && f[1].is_finite()
-                    && f[0].abs() < VOICE_GUARD_CEILING as f32
-                    && f[1].abs() < VOICE_GUARD_CEILING as f32
+                    && f[0].abs() < FEEDBACK_GUARD_CEILING as f32
+                    && f[1].abs() < FEEDBACK_GUARD_CEILING as f32
             );
         }
         v.force_release();
@@ -838,7 +837,7 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
     );
 
     // 3. Drive module with HardClip + positive asymmetry (moderate drive so positive rail clips
-    // asymmetrically against the unclipped negative half-cycle) generates strong 2nd harmonic & zero DC!
+    // asymmetrically against the unclipped negative half-cycle) generates strong 2nd harmonic and an offset. DC Block on Out centers it.
     let drv_zone = build_zone(
         vec![
             RackModule::new(
@@ -862,6 +861,7 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
                     tone_hz: 16_000.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             ),
             RackModule::new(3, "Out", ModuleKind::Out(OutModule::default())),
@@ -878,16 +878,24 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
         d.asymmetry = 0.0;
     }
     let mut vsym = ModularVoice::new_boxed(&spec(&sym_zone, &gd, sr, 120.0), start(60, None));
+    let mut centered_zone = drv_zone.clone();
+    if let ModuleKind::Out(ref mut out) = centered_zone.modules[2].kind {
+        out.dc_block = true;
+    }
+    let mut vcentered =
+        ModularVoice::new_boxed(&spec(&centered_zone, &gd, sr, 120.0), start(60, None));
     let mut drv_buf = Vec::with_capacity(4800);
     let mut sym_buf = Vec::with_capacity(4800);
-    let mut dc = 0.0;
+    let (mut dc, mut centered_dc) = (0.0, 0.0);
     for i in 0..14_400 {
         let f = vd.next_frame(&bank, None);
         let sym = vsym.next_frame(&bank, None);
+        let centered = vcentered.next_frame(&bank, None);
         if i >= 9600 {
             drv_buf.push(f64::from(f[0]));
             sym_buf.push(f64::from(sym[0]));
             dc += f64::from(f[0]);
+            centered_dc += f64::from(centered[0]);
         }
     }
     let h1 = dft_power(&drv_buf, 200.0, sr);
@@ -898,8 +906,8 @@ fn multi_burst_predelay_env_and_lofi_quantizer_and_drive_asymmetry() {
         "asymmetric HardClip must create strong 2nd harmonic vs symmetric: h1={h1}, h2={h2}, h2_sym={h2_sym}"
     );
     assert!(
-        (dc / 4800.0).abs() < 2e-3,
-        "Drive + Out DcBlocker must remove DC: {dc}"
+        (dc / 4800.0).abs() > 0.03 && (centered_dc / 4800.0).abs() < 2e-3,
+        "the offset stays until DC Block removes it: {dc} {centered_dc}"
     );
 }
 
@@ -2056,7 +2064,7 @@ fn active_parallel_drive_preserves_the_high_register_across_sample_rates() {
     let patch = DriveModule {
         mode: DriveMode::Tape,
         drive: 0.1,
-        tone_hz: cadence_core::dsp::DRIVE_MAX_TONE_HZ,
+        tone_hz: cadence_core::dsp::TONE_MAX_HZ,
         mix: 0.5,
         ..DriveModule::default()
     };
@@ -2607,6 +2615,7 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
                         gain_db,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2670,7 +2679,7 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
         "Out.gain_db=+12 dB must stay linear with zero clipping harmonics: h1={h1}, h3={h3}"
     );
 
-    // Hard-left pan at +12 dB peaks near 3.981 (< VOICE_GUARD_KNEE = 4.0) — still completely linear.
+    // Hard-left pan at +12 dB peaks near 3.981, far above full scale and still exactly linear.
     let (hard_l, hard_r, _, buf_hard) = run_case(12.0, -1.0);
     assert!(
         (hard_l - expected_gain).abs() < 0.02 && hard_r < 1e-6,
@@ -2685,7 +2694,15 @@ fn out_gain_boost_passes_unclipped_headroom_into_float_bus() {
 }
 
 #[test]
-fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
+fn a_runaway_feedback_loop_settles_and_out_passes_whatever_level_it_reaches() {
+    // The cable returns at most the ceiling. The patch then doubles it twice and adds its sine,
+    // and Out applies its own gain and pan. Nothing after the cable holds the level back.
+    let loudest = |gain_db: f64, pan: f64| {
+        ((1.0 + 2.0 * FEEDBACK_GUARD_CEILING)
+            * 2.0
+            * db_to_lin_f64(gain_db)
+            * pan_mono_equal_power_f64(pan)[0]) as f32
+    };
     let bank: SampleBank = Vec::new();
     let make_runaway_zone = |out_gain_db: f32, out_pan: f32| {
         build_zone(
@@ -2716,6 +2733,7 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
                         gain_db: out_gain_db,
                         pan: out_pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2731,10 +2749,9 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
         velocity: 1.0,
         ..start(60, None)
     };
-    let knee_f32 = VOICE_GUARD_KNEE as f32;
-    let ceiling_f32 = VOICE_GUARD_CEILING as f32;
+    let limit = loudest(0.0, 0.0);
 
-    // 1. Runaway 4x self-feedback into unity centered Out hits soft knee (> 4.0) and stays strictly inside (-8.0, 8.0).
+    // 1. Four times more gain than loss, through a centered Out at unity.
     let zone = make_runaway_zone(0.0, 0.0);
     let graph = compile_zone_graph(&zone).unwrap();
     assert!(graph.has_feedback());
@@ -2747,16 +2764,16 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
                 assert!(
                     f[0].is_finite()
                         && f[1].is_finite()
-                        && f[0].abs() < ceiling_f32
-                        && f[1].abs() < ceiling_f32,
-                    "sr={sr}: runaway feedback exceeded strict (-{ceiling_f32}, {ceiling_f32}) bound: {f:?}"
+                        && f[0].abs() < limit
+                        && f[1].abs() < limit,
+                    "sr={sr}: runaway feedback exceeded {limit}: {f:?}"
                 );
                 peak = peak.max(f[0].abs()).max(f[1].abs());
             }
         });
         assert!(
-            peak > knee_f32,
-            "sr={sr}: expected runaway patch to engage voice_guard_f64 above knee {knee_f32}, got peak={peak}"
+            peak > limit * 0.8,
+            "sr={sr}: the loop should reach its limit {limit}, got {peak}"
         );
         voice.force_release();
         for _ in 0..(sr * 2.1) as usize {
@@ -2772,7 +2789,8 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
         );
     }
 
-    // 2. Extreme +12 dB hard-panned runaway feedback still stays strictly finite and <= VOICE_GUARD_CEILING.
+    // 2. At +12 dB, hard left.
+    let limit = loudest(12.0, -1.0);
     let extreme_zone = make_runaway_zone(12.0, -1.0);
     let extreme_graph = compile_zone_graph(&extreme_zone).unwrap();
     let mut extreme_voice = ModularVoice::new_boxed(
@@ -2783,15 +2801,86 @@ fn runaway_feedback_patches_stay_finite_and_bounded_by_voice_guard_ceiling() {
     for _ in 0..4_096 {
         let f = extreme_voice.next_frame(&bank, None);
         assert!(
-            f[0].is_finite()
-                && f[1].is_finite()
-                && f[0].abs() <= ceiling_f32
-                && f[1].abs() <= ceiling_f32,
-            "extreme runaway exceeded ceiling {ceiling_f32}: {f:?}"
+            f[0].is_finite() && f[1].is_finite() && f[0].abs() < limit && f[1].abs() < limit,
+            "extreme runaway exceeded {limit}: {f:?}"
         );
         extreme_peak = extreme_peak.max(f[0].abs());
     }
-    assert!(extreme_peak > knee_f32);
+    assert!(extreme_peak > limit * 0.8);
+}
+
+#[test]
+fn out_passes_an_offset_and_any_level_until_a_setting_says_otherwise() {
+    // An asymmetric fold leans to one side. Boosted ten times past full scale, it still arrives
+    // as it was.
+    let sr = 48_000.0;
+    let level = |gain_db: f32, dc_block: bool| {
+        let zone = build_zone(
+            vec![
+                RackModule::new(
+                    1,
+                    "Sine",
+                    ModuleKind::Vco(VcoModule {
+                        waveform: Waveform::Sine,
+                        pitch_tracking: PitchTracking::Fixed,
+                        fixed_hz: 1_000.0,
+                        ..VcoModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    4,
+                    "Lean",
+                    ModuleKind::Drive(DriveModule {
+                        mode: DriveMode::Fold,
+                        drive: 0.8,
+                        asymmetry: 1.0,
+                        ..DriveModule::default()
+                    }),
+                ),
+                RackModule::new(
+                    2,
+                    "Boost",
+                    ModuleKind::Vca(VcaModule {
+                        gain: 2.0,
+                        bias: 0.0,
+                    }),
+                ),
+                RackModule::new(
+                    3,
+                    "Out",
+                    ModuleKind::Out(OutModule {
+                        gain_db,
+                        dc_block,
+                        ..OutModule::default()
+                    }),
+                ),
+            ],
+            vec![
+                PatchCable::new(1, 1, 4, InPort::In, 1.0),
+                PatchCable::new(2, 4, 2, InPort::In, 2.0),
+                PatchCable::new(3, 2, 3, InPort::In, 2.0),
+            ],
+        );
+        let graph = compile_zone_graph(&zone).unwrap();
+        let mut voice = ModularVoice::new_boxed(&spec(&zone, &graph, sr, 120.0), start(60, None));
+        let (mut mean, mut peak) = (0.0_f64, 0.0_f64);
+        for i in 0..14_400 {
+            let x = f64::from(voice.next_frame(&Vec::new(), None)[0]);
+            if i >= 9_600 {
+                mean += x / 4_800.0;
+                peak = peak.max(x.abs());
+            }
+        }
+        (mean, peak)
+    };
+    let (mean, peak) = level(0.0, false);
+    let (loud_mean, loud_peak) = level(12.0, false);
+    let ratio = db_to_lin_f64(12.0);
+    assert!(mean.abs() > peak * 0.2, "{mean} {peak}");
+    assert!(loud_peak > 10.0, "{loud_peak}");
+    assert!((loud_peak / peak - ratio).abs() < 1e-4 && (loud_mean / mean - ratio).abs() < 1e-4);
+    let (centered, _) = level(12.0, true);
+    assert!(centered.abs() < loud_mean.abs() * 1e-3, "{centered}");
 }
 
 #[test]
@@ -2824,6 +2913,7 @@ fn out_pan_preserves_constant_stereo_power_for_mono_and_stereo_sources() {
                         gain_db: 0.0,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -2910,6 +3000,7 @@ fn out_pan_preserves_constant_stereo_power_for_mono_and_stereo_sources() {
                         gain_db: 0.0,
                         pan,
                         spread,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -3234,6 +3325,7 @@ fn synthetic_rack_zone_for_module_kind(tag: ModuleKindTag) -> RackZone {
                         tone_hz: 6_500.0,
                         output_db: -2.0,
                         mix: 0.8,
+                        dc_block: false,
                     }),
                 ),
                 RackModule::new(3, "VCA", ModuleKind::Vca(VcaModule::default())),
@@ -3320,6 +3412,7 @@ fn synthetic_rack_zone_for_module_kind(tag: ModuleKindTag) -> RackZone {
                         gain_db: 3.0,
                         pan: -0.35,
                         spread: 0.6,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -3490,8 +3583,8 @@ fn all_module_kinds_and_modes_satisfy_render_block_parity_and_zero_alloc() {
                     assert!(
                         b[0].is_finite()
                             && b[1].is_finite()
-                            && b[0].abs() < VOICE_GUARD_CEILING as f32 * 2.0
-                            && b[1].abs() < VOICE_GUARD_CEILING as f32 * 2.0,
+                            && b[0].abs() < FEEDBACK_GUARD_CEILING as f32 * 2.0
+                            && b[1].abs() < FEEDBACK_GUARD_CEILING as f32 * 2.0,
                         "{name} chunk {ci} frame {i}: non-finite or unbounded {b:?}"
                     );
                     assert_eq!(
@@ -3977,37 +4070,38 @@ fn lofi_node_stays_continuous_above_48khz_and_reports_quiet_tail() {
             ],
         )
     };
-    // 1. At 96 kHz, 47_998 Hz and 47_999 Hz must decimate continuously (no sudden bypass cliff
-    //    at LOFI_MAX_RATE_HZ - 1.0), and 48_000 Hz must still genuinely decimate relative to dry.
-    let z_47998 = make_lofi(47_998.0, 1.0);
+    // 1. In a 96 kHz session a 44.1 kHz clock is heard, the top of the clock leaves the sound
+    //    alone, and the last step up to the top is no jump.
+    let z_44100 = make_lofi(44_100.0, 1.0);
     let z_47999 = make_lofi(47_999.0, 1.0);
     let z_48000 = make_lofi(48_000.0, 1.0);
     let z_dry = make_lofi(48_000.0, 0.0);
-    let g_98 = compile_zone_graph(&z_47998).unwrap();
+    let g_44 = compile_zone_graph(&z_44100).unwrap();
     let g_99 = compile_zone_graph(&z_47999).unwrap();
     let g_48 = compile_zone_graph(&z_48000).unwrap();
     let g_dry = compile_zone_graph(&z_dry).unwrap();
-    let mut v_98 = ModularVoice::new_boxed(&spec(&z_47998, &g_98, sr, 120.0), start(60, None));
+    let mut v_44 = ModularVoice::new_boxed(&spec(&z_44100, &g_44, sr, 120.0), start(60, None));
     let mut v_99 = ModularVoice::new_boxed(&spec(&z_47999, &g_99, sr, 120.0), start(60, None));
     let mut v_48 = ModularVoice::new_boxed(&spec(&z_48000, &g_48, sr, 120.0), start(60, None));
     let mut v_dry = ModularVoice::new_boxed(&spec(&z_dry, &g_dry, sr, 120.0), start(60, None));
     let mut edge_diff = 0.0_f64;
     let mut decimation_diff = 0.0_f64;
     for _ in 0..64 {
-        let a = f64::from(v_98.next_frame(&bank, None)[0]);
+        let a = f64::from(v_44.next_frame(&bank, None)[0]);
         let b = f64::from(v_99.next_frame(&bank, None)[0]);
         let c = f64::from(v_48.next_frame(&bank, None)[0]);
         let d = f64::from(v_dry.next_frame(&bank, None)[0]);
-        edge_diff += (a - b).abs();
-        decimation_diff += (c - d).abs();
+        edge_diff += (b - c).abs();
+        decimation_diff += (a - d).abs();
+        assert_eq!(c, d);
     }
     assert!(
         edge_diff < 1e-5,
-        "LoFiNode at 96 kHz must stay continuous across 47_999 Hz (edge_diff={edge_diff:.6})"
+        "LoFiNode at 96 kHz must reach its open top without a jump (edge_diff={edge_diff:.6})"
     );
     assert!(
         decimation_diff > 0.1,
-        "LoFiNode at 96 kHz / 48_000 Hz must still decimate rather than bypass (decimation_diff={decimation_diff:.6})"
+        "LoFiNode at 96 kHz must decimate at 44.1 kHz (decimation_diff={decimation_diff:.6})"
     );
 
     // 2. Post-VCA LoFiNode with a slow 500 Hz clock holds its ZOH register past voice gate-off

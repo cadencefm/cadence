@@ -2086,6 +2086,23 @@ pub fn parse_hz(raw: &str) -> Result<f32> {
     Ok(if val == 0.0 { 0.0 } else { val })
 }
 
+/// How every on/off setting reads.
+pub fn format_switch(value: f32) -> &'static str {
+    if value >= 0.5 {
+        "On"
+    } else {
+        "Off"
+    }
+}
+
+pub fn parse_switch(raw: &str, label: &str) -> Result<f32> {
+    match normalize_choice_token(raw).as_str() {
+        "on" | "true" | "1" | "yes" | "one_shot" | "oneshot" => Ok(1.0),
+        "off" | "false" | "0" | "no" | "gate" => Ok(0.0),
+        _ => Err(anyhow!("{label} expects on/off")),
+    }
+}
+
 pub fn parse_ms(raw: &str) -> Result<f32> {
     let lower = raw.trim().to_ascii_lowercase();
     let val = if let Some(v) = lower.strip_suffix("ms") {

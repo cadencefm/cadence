@@ -1018,8 +1018,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     }
     {
         let env = amp_env_mut(&mut rack);
-        // Smooth 20 ms onset (4 full cycles of 200 Hz sine) avoids causal step overshoot
-        // through Out's 12 Hz DcBlocker while hitting exact 1.0 steady-state sustain.
+        // A 20 ms onset spans four cycles of the sine, then holds at exactly 1.0.
         env.attack_ms = 20.0;
         env.decay_ms = 1.0;
         env.sustain = 1.0;
@@ -5792,6 +5791,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             steps: 2.0,
             feedback: 0.0,
             mix: 1.0,
+            tone_hz: 18_000.0,
         }),
     });
     delay_proj.sections.push(fast_section.clone());

@@ -7,8 +7,8 @@ use super::{
 use crate::modular_voice::ModuleParams;
 use cadence_core::dsp::{
     clamp_freq_hz, control_stride_mask, filter_velocity_mod, mix_stereo_f64, octaves_to_ratio_f64,
-    sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32, AcidCoeffs, AcidLadder, LogSmoother,
-    ModalResonator, SoftClipCoeffs, Svf, SvfCoeffs, TptOnePoleLpf,
+    sanitize_clamp_f32, sanitize_clamp_f64, smooth_step_f32, FilterCircuit, LogSmoother,
+    ModalResonator, SoftClipCoeffs,
 };
 use cadence_core::rack::{FilterMode, FilterModule, ModuleKind, ModuleKindTag, ModuleParam};
 
@@ -19,11 +19,7 @@ const BIG_CV_JUMP_OCTAVES: f64 = 0.25;
 pub(in crate::modular_voice) struct FilterNode {
     current: FilterModule,
     pub target: FilterModule,
-    svf: Svf,
-    acid: AcidLadder,
-    one_pole: TptOnePoleLpf,
-    svf_coeffs: SvfCoeffs,
-    acid_coeffs: AcidCoeffs,
+    circuit: FilterCircuit,
     cutoff: LogSmoother,
     pub effective_cutoff_hz: f32,
     last_cv_octaves: f64,
@@ -43,11 +39,7 @@ impl FilterNode {
         Self {
             current: params,
             target: params,
-            svf: Svf::default(),
-            acid: AcidLadder::default(),
-            one_pole: TptOnePoleLpf::new(sample_rate, fc),
-            svf_coeffs: SvfCoeffs::new(sample_rate, fc, params.resonance),
-            acid_coeffs: AcidCoeffs::new(sample_rate, fc, params.resonance),
+            circuit: FilterCircuit::new(sample_rate, fc, params.resonance),
             cutoff: LogSmoother::new(f64::from(params.cutoff_hz), 20.0),
             effective_cutoff_hz: fc as f32,
             last_cv_octaves: f64::NAN,
@@ -88,17 +80,7 @@ impl FilterNode {
             return;
         }
         self.cached_coeff_key = key;
-        match mode {
-            FilterMode::AcidLowPass => {
-                self.acid_coeffs = AcidCoeffs::new(sample_rate, cutoff_hz, resonance);
-            }
-            FilterMode::LowPass6 => {
-                self.one_pole.set_cutoff(sample_rate, cutoff_hz);
-            }
-            _ => {
-                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
-            }
-        }
+        self.circuit.tune(mode, sample_rate, cutoff_hz, resonance);
     }
 }
 
@@ -179,9 +161,7 @@ impl VoiceModule for FilterNode {
         self.cv_sub_counter = 0;
         if ctx.eff_retarget {
             if prev_mode != flt.mode {
-                self.svf.reset();
-                self.acid.reset();
-                self.one_pole.reset();
+                self.circuit.reset();
                 self.last_cv_octaves = f64::NAN;
             }
             self.has_cv = ctx.has_cv;
@@ -196,11 +176,7 @@ impl VoiceModule for FilterNode {
         }
 
         let fc = clamp_freq_hz(f64::from(flt.cutoff_hz), 20.0, sr, 1_000.0);
-        self.svf = Svf::default();
-        self.acid = AcidLadder::default();
-        self.one_pole = TptOnePoleLpf::new(sr, fc);
-        self.svf_coeffs = SvfCoeffs::new(sr, fc, flt.resonance);
-        self.acid_coeffs = AcidCoeffs::new(sr, fc, flt.resonance);
+        self.circuit = FilterCircuit::new(sr, fc, flt.resonance);
         self.cached_coeff_key = (
             flt.mode,
             fc.to_bits(),
@@ -288,16 +264,12 @@ impl VoiceModule for FilterNode {
         } else {
             inputs.in_audio
         };
-        let wet = match flt.mode {
-            FilterMode::AcidLowPass => self.acid.process_stereo(driven, self.acid_coeffs),
-            FilterMode::LowPass6 => self.one_pole.process_stereo(driven),
-            mode => self.svf.process_stereo(driven, self.svf_coeffs, mode),
-        };
+        let wet = self.circuit.process(flt.mode, driven);
         mix_stereo_f64(inputs.in_audio, wet, f64::from(flt.mix))
     }
 
     #[inline]
     fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
-        self.svf.quiet() && self.acid.quiet() && self.one_pole.quiet()
+        self.circuit.quiet()
     }
 }

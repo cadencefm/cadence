@@ -468,6 +468,7 @@ impl RbsSong {
             steps: rbs_delay_steps(init_delay[1], init_delay[2]),
             feedback: rbs_delay_feedback(init_delay[3]),
             mix: 1.0,
+            tone_hz: 18_000.0,
         });
         echo_rack.chain.push(delay_dev);
 
@@ -538,6 +539,7 @@ impl RbsSong {
                     tone_hz: rbs_dist_tone_hz(shp0),
                     output_db: rbs_dist_output_db(drive0),
                     mix: if active_at_0 { 1.0 } else { 0.0 },
+                    dc_block: false,
                 });
                 rack.chain.push(drv);
                 drive_dev_ids[c] = Some(did);

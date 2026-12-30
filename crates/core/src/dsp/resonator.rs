@@ -16,7 +16,6 @@ use crate::dsp::math::{
     flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f64, sanitize_sample_f64,
     sanitize_sample_rate, DECAY_LN_60DB, LIN_FLOOR_F64, SMOOTH_SETTLE_EPS_F64,
 };
-use crate::dsp::saturate::VOICE_GUARD_CEILING;
 use crate::rack::ResonatorMode;
 use std::f64::consts::{PI, TAU};
 
@@ -293,16 +292,13 @@ impl ModalResonator {
     /// Process one stereo frame `[L, R]` with linear dry/wet `mix ∈ [0.0, 1.0]`.
     #[inline]
     pub fn process_stereo(&mut self, input: [f64; 2], mix: f64) -> [f64; 2] {
-        let dry_l = sanitize_sample_f64(input[0]);
-        let dry_r = sanitize_sample_f64(input[1]);
+        let x_l = sanitize_sample_f64(input[0]);
+        let x_r = sanitize_sample_f64(input[1]);
         let m = sanitize_clamp_f64(mix, 0.0, 1.0, 1.0);
         let n = self.active_count;
         if n == 0 {
-            return [dry_l * (1.0 - m), dry_r * (1.0 - m)];
+            return [x_l * (1.0 - m), x_r * (1.0 - m)];
         }
-        // Guard extreme feedback excitations without altering normal dynamic range.
-        let x_l = dry_l.clamp(-VOICE_GUARD_CEILING, VOICE_GUARD_CEILING);
-        let x_r = dry_r.clamp(-VOICE_GUARD_CEILING, VOICE_GUARD_CEILING);
         let mono_in = (x_l - x_r).abs() < STEREO_MATCH_EPS;
         if !mono_in {
             self.stereo_diverged = true;
@@ -363,7 +359,7 @@ impl ModalResonator {
             }
         }
 
-        mix_stereo_f64([dry_l, dry_r], [wet_l, wet_r], m)
+        mix_stereo_f64([x_l, x_r], [wet_l, wet_r], m)
     }
 
     /// Whether every active mode on both channels has decayed below `-120 dB` (`1e-6`).

@@ -214,6 +214,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 steps: 0.25,
                                 feedback: 0.45,
                                 mix: 0.65,
+                                tone_hz: 18_000.0,
                             },
                             bpm: 132.0,
                         },
@@ -223,6 +224,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                                 steps: 0.5,
                                 feedback: 0.28,
                                 mix: 0.85,
+                                tone_hz: 18_000.0,
                             },
                             bpm: 118.0,
                         },
@@ -285,12 +287,14 @@ fn all_effect_cases() -> Vec<EffectCase> {
                         depth: 0.65,
                         width: 0.95,
                         mix: 0.6,
+                        tone_hz: 18_000.0,
                     }),
                     preset_b: EffectPreset::Chorus(ChorusPatch {
                         rate_hz: 3.4,
                         depth: 0.35,
                         width: 0.3,
                         mix: 0.85,
+                        tone_hz: 18_000.0,
                     }),
                     max_drain_sec: 1.5,
                 });
@@ -308,6 +312,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                             tone_hz: 5_200.0,
                             output_db: -1.5,
                             mix: 0.75,
+                            dc_block: false,
                         }),
                         preset_b: EffectPreset::Drive(DrivePatch {
                             mode: other,
@@ -316,6 +321,7 @@ fn all_effect_cases() -> Vec<EffectCase> {
                             tone_hz: 11_500.0,
                             output_db: 2.0,
                             mix: 0.95,
+                            dc_block: false,
                         }),
                         max_drain_sec: 1.5,
                     });
@@ -498,9 +504,10 @@ fn drive_neutral_and_bypass_are_transparent_after_a_parameter_ride() {
                 mode,
                 drive: 0.82,
                 asymmetry: -0.75,
-                tone_hz: DRIVE_MIN_TONE_HZ,
+                tone_hz: TONE_MIN_HZ,
                 mix: 1.0,
                 output_db: 0.0,
+                dc_block: false,
             };
             for (patch, bypassed) in [
                 (DrivePatch { drive: 0.0, ..hot }, false),
@@ -747,7 +754,11 @@ fn all_effects_and_modes_satisfy_silent_sleep_equivalence_under_param_mutations(
                 sleeper.process_block(&mut z_s, false);
                 frame += AUDIO_SUB_BLOCK_FRAMES;
                 if sleeper.is_quiet(false) {
-                    let tail_peak = z_s
+                    let mut after = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+                    awake.process_block(&mut after, false);
+                    sleeper.advance_silent_frames(after.len(), false);
+                    frame += after.len();
+                    let tail_peak = after
                         .iter()
                         .map(|f| f[0].abs().max(f[1].abs()))
                         .fold(0.0_f32, f32::max);
@@ -1115,7 +1126,7 @@ mod drive_response {
         ];
         for sr in RATES {
             for mode in DriveMode::ALL {
-                for tone_hz in [DRIVE_MIN_TONE_HZ, 7500.0, DRIVE_MAX_TONE_HZ] {
+                for tone_hz in [TONE_MIN_HZ, 7500.0, TONE_MAX_HZ] {
                     for (drive, mix) in settings {
                         let patch = DriveModule {
                             mode,
@@ -1124,6 +1135,7 @@ mod drive_response {
                             tone_hz,
                             asymmetry: 0.2,
                             output_db: 0.0,
+                            dc_block: false,
                         };
                         let limit = (f64::from(drive.min(mix)) / 0.001).min(2.0);
                         for hz in FREQUENCIES {
@@ -1213,7 +1225,7 @@ mod drive_response {
         // and saturation gain are distinct from cancellation.
         for sr in [44_100.0, 48_000.0] {
             for mode in DriveMode::ALL {
-                for tone_hz in [600.0, 7500.0, 12_000.0, DRIVE_MAX_TONE_HZ] {
+                for tone_hz in [600.0, 7500.0, 12_000.0, TONE_MAX_HZ] {
                     for drive in [0.2, 0.35, 0.5, 0.75, 1.0] {
                         let patch = DrivePatch {
                             mode,
@@ -1280,7 +1292,7 @@ mod drive_response {
     }
 
     #[test]
-    fn folding_to_dc_does_not_leave_a_sustained_offset() {
+    fn dc_block_centers_a_shape_that_folds_to_dc() {
         // The third harmonic of this input lands exactly at the sample rate.
         for mode in DriveMode::ALL {
             let mut fx = Drive::new(48_000.0);
@@ -1288,6 +1300,7 @@ mod drive_response {
                 drive: 1.0,
                 asymmetry: 1.0,
                 mode,
+                dc_block: true,
                 ..DrivePatch::default()
             });
             let mut sum = 0.0;
@@ -1325,13 +1338,14 @@ mod drive_response {
     }
 
     #[test]
-    fn asymmetric_modulation_rejects_dc_even_when_cv_crosses_zero() {
+    fn dc_block_centers_asymmetric_modulation_even_when_cv_crosses_zero() {
         let sr = 48_000.0;
         for mode in DriveMode::ALL {
             let patch = DriveModule {
                 mode,
                 drive: 0.0,
                 asymmetry: 1.0,
+                dc_block: true,
                 ..DriveModule::default()
             };
             let mut voice = VoiceDrive::new(patch, sr);

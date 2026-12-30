@@ -7,10 +7,11 @@
 mod nodes;
 
 use cadence_core::dsp::{
-    control_stride_mask, decay_coeff_60db_ms, flush_denormal_f64, fm_depth_from_amount,
-    glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample, sanitize_sample_rate,
-    smooth_step_f32, smooth_step_f64, stereo_mid_f64, voice_guard_f64, AdsrStage, ModalResonator,
-    SampleReader, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, TAIL_SILENCE_FLOOR_F64,
+    control_stride_mask, decay_coeff_60db_ms, feedback_guard_f64, flush_denormal_f64,
+    fm_depth_from_amount, glide_coeff_ms, one_pole_coeff_ms, sanitize_bpm, sanitize_sample,
+    sanitize_sample_rate, smooth_step_f32, smooth_step_f64, stereo_mid_f64, AdsrStage,
+    ModalResonator, SampleReader, CHOKE_MS, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS,
+    TAIL_SILENCE_FLOOR_F64,
 };
 pub use cadence_core::rack::SamplerParams;
 use cadence_core::rack::{
@@ -1608,8 +1609,8 @@ fn gather_node_inputs<const RECORD_ACTIVITY: bool>(
         }
         let raw_src = if c.feedback {
             [
-                voice_guard_f64(prev_slots[from][0]),
-                voice_guard_f64(prev_slots[from][1]),
+                feedback_guard_f64(prev_slots[from][0]),
+                feedback_guard_f64(prev_slots[from][1]),
             ]
         } else {
             slots[from]

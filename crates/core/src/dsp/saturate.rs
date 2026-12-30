@@ -7,10 +7,11 @@
 
 mod circuit;
 use crate::dsp::math::{
-    control_stride_last_tick, control_stride_mask, db_to_lin, db_to_lin_f64, flush_denormal_f64,
-    mix_stereo_f64, one_pole_coeff_ms, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
-    sanitize_sample_f64, sanitize_sample_rate, BypassFader, BypassStep, LogSmoother, Smoother,
+    db_to_lin, db_to_lin_f64, flush_denormal_f64, mix_stereo_f64, sanitize_clamp_f64,
+    sanitize_frame, sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, BypassFader,
+    BypassStep, Smoother,
 };
+use crate::dsp::tone::{ToneGlide, TONE_MAX_HZ, TONE_MIN_HZ};
 use crate::mixer::{DriveMode, DrivePatch};
 use circuit::{DriveCircuit, DriveFrame};
 mod voice;
@@ -20,10 +21,6 @@ pub use voice::VoiceDrive;
 /// bounds the time to return to the dry endpoint after automation.
 const DRIVE_SMOOTH_MS: f32 = 2.0;
 
-/// Minimum post-shaper tone low-pass cutoff in Hz shared by `Drive` and `DriveModule`.
-pub const DRIVE_MIN_TONE_HZ: f32 = 600.0;
-/// Maximum post-shaper tone low-pass cutoff in Hz shared by `Drive` and `DriveModule`.
-pub const DRIVE_MAX_TONE_HZ: f32 = 18_000.0;
 /// Minimum post-shaper output trim in dB shared by `Drive` and `DriveModule`.
 pub const DRIVE_MIN_OUTPUT_DB: f32 = -12.0;
 /// Maximum post-shaper output trim in dB shared by `Drive` and `DriveModule`.
@@ -299,9 +296,6 @@ pub fn asymmetric_drive_shape(x: f32, drive: f32) -> f32 {
 /// Passes inputs with `|x| <= knee` bit-identically untouched, then compresses
 /// overshoot smoothly via `tanh` into `(-knee - headroom, knee + headroom)`
 /// with unit slope at `|x| == knee`. Non-finite inputs return `0.0`.
-///
-/// Strictly for per-voice anti-blowup or feedback-loop bounding; NEVER use
-/// behind a Master bus or Limiter!
 #[inline]
 pub fn soft_knee_guard_f64(x: f64, knee: f64, headroom: f64) -> f64 {
     let x = sanitize_sample_f64(x);
@@ -316,32 +310,27 @@ pub fn soft_knee_guard_f64(x: f64, knee: f64, headroom: f64) -> f64 {
     x.signum() * (knee + headroom * ((a - knee) / headroom).tanh())
 }
 
-/// Linear pass-through knee of [`voice_guard_f64`] (`4.0`, `+12.04 dBFS`), allowing
-/// voice `Out.gain_db` up to `+12 dB`, stereo spread, hard pan, resonant filter peaks,
-/// and feedback loops to flow unclipped into the 32-bit float mixer bus.
-pub const VOICE_GUARD_KNEE: f64 = 4.0;
+/// Level a feedback cable passes unchanged (`4.0`, `+12 dBFS`).
+pub const FEEDBACK_GUARD_KNEE: f64 = 4.0;
 
-/// Soft-knee compression headroom above [`VOICE_GUARD_KNEE`] (`4.0`).
-pub const VOICE_GUARD_HEADROOM: f64 = 4.0;
+/// Room above [`FEEDBACK_GUARD_KNEE`] in which the return bends toward its ceiling.
+pub const FEEDBACK_GUARD_HEADROOM: f64 = 4.0;
 
-/// Strict asymptotic anti-blowup ceiling of [`voice_guard_f64`] (`8.0`).
-pub const VOICE_GUARD_CEILING: f64 = VOICE_GUARD_KNEE + VOICE_GUARD_HEADROOM;
+/// The level a feedback cable never exceeds (`8.0`, `+18 dBFS`).
+pub const FEEDBACK_GUARD_CEILING: f64 = FEEDBACK_GUARD_KNEE + FEEDBACK_GUARD_HEADROOM;
 
-/// Transparent `C¹`-continuous per-voice and feedback-loop anti-blowup safety guard (`f64`).
+/// What a feedback cable returns. A loop with more gain than loss would otherwise grow without
+/// end; here it settles into a loud, saturated drone. Below `+12 dBFS` nothing changes.
 ///
-/// Passes inputs inside `[-VOICE_GUARD_KNEE, VOICE_GUARD_KNEE]` (`[-4.0, 4.0]`, `+12.04 dBFS`)
-/// bit-identically untouched, then smoothly compresses extreme overshoots into
-/// `(-VOICE_GUARD_CEILING, VOICE_GUARD_CEILING)` (`(-8.0, 8.0)`). Non-finite inputs return `0.0`.
-///
-/// Strictly for per-voice / feedback-loop anti-blowup; NEVER use behind a Master bus or Limiter!
+/// Feedback cables only: every other level in the signal path passes as it is.
 #[inline]
-pub fn voice_guard_f64(x: f64) -> f64 {
-    soft_knee_guard_f64(x, VOICE_GUARD_KNEE, VOICE_GUARD_HEADROOM)
+pub fn feedback_guard_f64(x: f64) -> f64 {
+    soft_knee_guard_f64(x, FEEDBACK_GUARD_KNEE, FEEDBACK_GUARD_HEADROOM)
 }
 
 /// Pure transfer sample for UI visualizers matching the `Drive` insert DSP exactly
-/// across all [`DriveMode`] variants (ignoring frequency-dependent tone filtering
-/// and DC blocking).
+/// across all [`DriveMode`] variants (ignoring Tone and DC Block, which depend on
+/// frequency).
 #[inline]
 pub fn drive_transfer_sample(x: f32, patch: &DrivePatch) -> f32 {
     let x = sanitize_sample(x);
@@ -487,14 +476,11 @@ pub struct Drive {
     asymmetry: Smoother,
     output_gain: Smoother,
     mix: Smoother,
-    tone_hz: LogSmoother,
-    tone_coeff: f64,
+    tone: ToneGlide,
     bypass: BypassFader,
     circuit: DriveCircuit,
     last_patch: DrivePatch,
     has_processed: bool,
-    ctrl_count: u32,
-    ctrl_mask: u32,
 }
 
 impl Drive {
@@ -503,25 +489,18 @@ impl Drive {
         let default = DrivePatch::default();
         let init_drive = f64::from(sanitize_sample(default.drive).clamp(0.0, 1.0));
         let init_asym = f64::from(sanitize_sample(default.asymmetry).clamp(-1.0, 1.0));
-        let init_tone = f64::from(default.tone_hz);
+        let tone = ToneGlide::new(default.tone_hz, sr);
         let mut d = Self {
             sample_rate: sr,
             drive: Smoother::new(init_drive, DRIVE_SMOOTH_MS, sr),
             asymmetry: Smoother::new(init_asym, 4.0, sr),
             output_gain: Smoother::new(db_to_lin_f64(f64::from(default.output_db)), 4.0, sr),
             mix: Smoother::new(f64::from(default.mix), DRIVE_SMOOTH_MS, sr),
-            tone_hz: LogSmoother::new_clamped(
-                init_tone,
-                f64::from(DRIVE_MIN_TONE_HZ),
-                f64::from(DRIVE_MAX_TONE_HZ),
-            ),
-            tone_coeff: one_pole_coeff_ms(4.0, sr),
             bypass: BypassFader::new(sr),
-            circuit: DriveCircuit::new(sr, init_tone),
+            circuit: DriveCircuit::new(sr, tone.current()),
+            tone,
             last_patch: default,
             has_processed: false,
-            ctrl_count: 0,
-            ctrl_mask: control_stride_mask(sr, 6_000.0),
         };
         d.set_parameters(default);
         d
@@ -534,7 +513,7 @@ impl Drive {
 
     #[cfg(test)]
     pub(crate) fn tone_hz_current(&self) -> f64 {
-        self.tone_hz.current()
+        self.tone.current()
     }
 
     pub fn reset(&mut self) {
@@ -543,12 +522,9 @@ impl Drive {
         self.asymmetry.snap(self.asymmetry.target());
         self.output_gain.snap(self.output_gain.target());
         self.mix.snap(self.mix.target());
-        self.tone_hz.snap_to_target();
-        self.circuit
-            .set_tone(self.sample_rate, self.tone_hz.current());
+        self.circuit.set_tone(self.sample_rate, self.tone.finish());
         self.bypass.reset();
         self.has_processed = false;
-        self.ctrl_count = 0;
     }
 
     pub fn set_parameters(&mut self, patch: DrivePatch) {
@@ -556,7 +532,6 @@ impl Drive {
         let (drv_lo, drv_hi) = crate::mixer::EffectParam::Drive.range();
         let (asym_lo, asym_hi) = crate::mixer::EffectParam::Asymmetry.range();
         let (out_lo, out_hi) = crate::mixer::EffectParam::Output.range();
-        let (tone_lo, tone_hi) = crate::mixer::EffectParam::Tone.range();
         let drive = sanitize_clamp_f64(
             f64::from(patch.drive),
             f64::from(drv_lo),
@@ -578,8 +553,8 @@ impl Drive {
         let mix = f64::from(patch.wet_mix());
         let tone = sanitize_clamp_f64(
             f64::from(patch.tone_hz),
-            f64::from(tone_lo),
-            f64::from(tone_hi),
+            f64::from(TONE_MIN_HZ),
+            f64::from(TONE_MAX_HZ),
             f64::from(def.tone_hz),
         );
         let sanitized = DrivePatch {
@@ -589,6 +564,7 @@ impl Drive {
             tone_hz: tone as f32,
             output_db: out_db as f32,
             mix: mix as f32,
+            dc_block: patch.dc_block,
         };
         if self.has_processed && sanitized == self.last_patch {
             return;
@@ -600,14 +576,14 @@ impl Drive {
             self.asymmetry.snap(asym);
             self.output_gain.snap(out_gain);
             self.mix.snap(mix);
-            self.tone_hz.snap(tone);
-            self.circuit.set_tone(self.sample_rate, tone);
+            self.circuit
+                .set_tone(self.sample_rate, self.tone.snap(sanitized.tone_hz));
         } else {
             self.drive.set_target(drive);
             self.asymmetry.set_target(asym);
             self.output_gain.set_target(out_gain);
             self.mix.set_target(mix);
-            self.tone_hz.set_target(tone);
+            self.tone.set_target(sanitized.tone_hz);
         }
     }
 
@@ -623,18 +599,9 @@ impl Drive {
         self.output_gain.advance_silent(frames);
         self.mix.advance_silent(frames);
         self.circuit.advance_silent(self.last_patch.mode, frames);
-        if let Some(last_tick) = control_stride_last_tick(self.ctrl_count, self.ctrl_mask, frames) {
-            self.tone_hz.advance_silent(self.tone_coeff, last_tick + 1);
-            self.circuit
-                .set_tone(self.sample_rate, self.tone_hz.current());
-            let rem = frames - 1 - last_tick;
-            if rem > 0 {
-                self.tone_hz.advance_silent(self.tone_coeff, rem);
-            }
-        } else {
-            self.tone_hz.advance_silent(self.tone_coeff, frames);
+        if let Some(hz) = self.tone.advance_silent(frames) {
+            self.circuit.set_tone(self.sample_rate, hz);
         }
-        self.ctrl_count = self.ctrl_count.wrapping_add(frames as u32) & self.ctrl_mask;
     }
 
     pub fn process(&mut self, input: [f32; 2], bypassed: bool) -> [f32; 2] {
@@ -658,11 +625,9 @@ impl Drive {
         let asym = self.asymmetry.next();
         let out_g = self.output_gain.next();
         let mix = self.mix.next();
-        let tone = self.tone_hz.step(self.tone_coeff);
-        if self.ctrl_count == 0 {
-            self.circuit.set_tone(self.sample_rate, tone);
+        if let Some(hz) = self.tone.step() {
+            self.circuit.set_tone(self.sample_rate, hz);
         }
-        self.ctrl_count = self.ctrl_count.wrapping_add(1) & self.ctrl_mask;
 
         let dry64 = [f64::from(dry[0]), f64::from(dry[1])];
         let active_out = self.circuit.process(
@@ -673,6 +638,7 @@ impl Drive {
                 mode: self.last_patch.mode,
                 gain: out_g,
                 mix,
+                dc_block: self.last_patch.dc_block,
             },
             0.0,
         );
@@ -796,13 +762,13 @@ mod tests {
 
     #[test]
     fn voice_guard_is_transparent_to_knee_c1_continuous_and_bounded_inside_ceiling() {
-        assert_eq!(VOICE_GUARD_KNEE, 4.0);
-        assert_eq!(VOICE_GUARD_HEADROOM, 4.0);
-        assert_eq!(VOICE_GUARD_CEILING, 8.0);
+        assert_eq!(FEEDBACK_GUARD_KNEE, 4.0);
+        assert_eq!(FEEDBACK_GUARD_HEADROOM, 4.0);
+        assert_eq!(FEEDBACK_GUARD_CEILING, 8.0);
 
         // Exact bit-identical pass-through across [-4.0, 4.0].
         for &x in &[
-            -VOICE_GUARD_KNEE,
+            -FEEDBACK_GUARD_KNEE,
             -3.99,
             -2.5,
             -1.0,
@@ -812,16 +778,18 @@ mod tests {
             1.0,
             2.5,
             3.99,
-            VOICE_GUARD_KNEE,
+            FEEDBACK_GUARD_KNEE,
         ] {
-            assert_eq!(voice_guard_f64(x), x);
+            assert_eq!(feedback_guard_f64(x), x);
         }
 
-        // C^1 unit slope across both +VOICE_GUARD_KNEE (+4.0) and -VOICE_GUARD_KNEE (-4.0).
+        // C^1 unit slope across both +FEEDBACK_GUARD_KNEE (+4.0) and -FEEDBACK_GUARD_KNEE (-4.0).
         let eps = 1e-6;
-        for &knee_pt in &[-VOICE_GUARD_KNEE, VOICE_GUARD_KNEE] {
-            let slope_left = (voice_guard_f64(knee_pt) - voice_guard_f64(knee_pt - eps)) / eps;
-            let slope_right = (voice_guard_f64(knee_pt + eps) - voice_guard_f64(knee_pt)) / eps;
+        for &knee_pt in &[-FEEDBACK_GUARD_KNEE, FEEDBACK_GUARD_KNEE] {
+            let slope_left =
+                (feedback_guard_f64(knee_pt) - feedback_guard_f64(knee_pt - eps)) / eps;
+            let slope_right =
+                (feedback_guard_f64(knee_pt + eps) - feedback_guard_f64(knee_pt)) / eps;
             assert!(
                 (slope_left - 1.0).abs() < 1e-6,
                 "knee={knee_pt}: left slope={slope_left}"
@@ -834,28 +802,28 @@ mod tests {
 
         // Smooth odd-symmetric compression strictly inside (-8.0, 8.0).
         for &x in &[-50.0_f64, -16.0, -8.0, -4.5, 4.5, 8.0, 16.0, 50.0] {
-            let y = voice_guard_f64(x);
+            let y = feedback_guard_f64(x);
             assert!(
-                y.is_finite() && y.abs() > VOICE_GUARD_KNEE && y.abs() < VOICE_GUARD_CEILING,
+                y.is_finite() && y.abs() > FEEDBACK_GUARD_KNEE && y.abs() < FEEDBACK_GUARD_CEILING,
                 "x={x} -> y={y}"
             );
             assert_eq!(y.signum(), x.signum());
-            assert_eq!(voice_guard_f64(-x), -y);
+            assert_eq!(feedback_guard_f64(-x), -y);
         }
         for &extreme in &[-1e6_f64, 1e6] {
-            let y = voice_guard_f64(extreme);
-            assert!(y.is_finite() && y.abs() <= VOICE_GUARD_CEILING);
+            let y = feedback_guard_f64(extreme);
+            assert!(y.is_finite() && y.abs() <= FEEDBACK_GUARD_CEILING);
             assert_eq!(y.signum(), extreme.signum());
         }
 
         // Non-finite inputs sanitize to 0.0.
-        assert_eq!(voice_guard_f64(f64::NAN), 0.0);
-        assert_eq!(voice_guard_f64(f64::INFINITY), 0.0);
-        assert_eq!(voice_guard_f64(f64::NEG_INFINITY), 0.0);
+        assert_eq!(feedback_guard_f64(f64::NAN), 0.0);
+        assert_eq!(feedback_guard_f64(f64::INFINITY), 0.0);
+        assert_eq!(feedback_guard_f64(f64::NEG_INFINITY), 0.0);
     }
 
     #[test]
-    fn drive_processor_saturates_cleanly_with_minimal_dc_across_all_modes_and_sample_rates() {
+    fn drive_stays_bounded_and_dc_block_centers_every_mode_at_every_rate() {
         for mode in DriveMode::ALL {
             for sr in [44_100.0, 48_000.0, 96_000.0] {
                 let mut drv = Drive::new(sr);
@@ -866,6 +834,7 @@ mod tests {
                     tone_hz: 6000.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: true,
                 });
                 drv.reset();
                 let warmup = (sr * 0.25) as usize;
@@ -901,6 +870,7 @@ mod tests {
                 tone_hz: 18_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             });
             drv.reset();
             let warmup = 4_800;
@@ -971,9 +941,10 @@ mod tests {
                 mode,
                 drive,
                 asymmetry,
-                tone_hz: DRIVE_MAX_TONE_HZ,
+                tone_hz: TONE_MAX_HZ,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             });
             let mut processed = Vec::with_capacity(4800);
             let mut direct = Vec::with_capacity(4800);
@@ -1028,9 +999,10 @@ mod tests {
                         mode,
                         drive: 0.0,
                         asymmetry: 1.0,
-                        tone_hz: DRIVE_MIN_TONE_HZ,
+                        tone_hz: TONE_MIN_HZ,
                         output_db,
                         mix,
+                        dc_block: false,
                     };
                     let mut drive = Drive::new(48_000.0);
                     drive.set_parameters(patch);
@@ -1039,9 +1011,10 @@ mod tests {
                             mode,
                             drive: 0.0,
                             asymmetry: 1.0,
-                            tone_hz: DRIVE_MIN_TONE_HZ,
+                            tone_hz: TONE_MIN_HZ,
                             output_db,
                             mix,
+                            dc_block: false,
                         },
                         48_000.0,
                     );
@@ -1095,7 +1068,11 @@ mod tests {
                         previous = y;
                     }
                     if seconds == 0.1 && patch == on {
-                        assert!(previous[0].abs() < 0.01, "{previous:?}");
+                        // The offset is part of the sound: it settles where the curve puts it.
+                        for (y, x) in previous.iter().zip(input) {
+                            let shaped = drive_transfer_sample(x, &on);
+                            assert!((y - shaped).abs() < 1e-3, "{previous:?} {shaped}");
+                        }
                     }
                 }
                 assert_eq!(previous, input);
@@ -1128,6 +1105,7 @@ mod tests {
                 tone_hz: 10_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             };
             let p_to = DrivePatch { mode: to, ..p_from };
             switched.set_parameters(p_from);
@@ -1180,7 +1158,7 @@ mod tests {
         }
 
         // Verify HardClip & Fold with non-zero asymmetry generate strong 2nd harmonic on a pure sine
-        // (whereas symmetric asymmetry == 0.0 generates negligible H2), while staying DC-free & bounded.
+        // (whereas symmetric asymmetry == 0.0 generates negligible H2), while DC Block keeps it centered & bounded.
         let sr = 48_000.0;
         let f0 = 200.0;
         for mode in [DriveMode::HardClip, DriveMode::Fold, DriveMode::Tape] {
@@ -1192,6 +1170,7 @@ mod tests {
                 tone_hz: 16_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: true,
             });
             drv.reset();
             let warmup = 4_800;
@@ -1216,7 +1195,7 @@ mod tests {
             );
             assert!(
                 dc < 2e-3,
-                "mode={mode:?} asymmetry=+0.65 must stay DC-blocked: dc={dc}"
+                "mode={mode:?} asymmetry=+0.65 with DC Block must stay centered: dc={dc}"
             );
         }
     }
@@ -1248,11 +1227,11 @@ mod tests {
         assert!((slope_left - 1.0).abs() < 1e-6);
         assert!((slope_right - 1.0).abs() < 1e-6);
 
-        // Matches voice_guard_f64 exactly at (VOICE_GUARD_KNEE, VOICE_GUARD_HEADROOM).
+        // Matches feedback_guard_f64 exactly at (FEEDBACK_GUARD_KNEE, FEEDBACK_GUARD_HEADROOM).
         for &x in &[-50.0_f64, -8.0, -4.0, -1.0, 0.0, 1.0, 4.0, 8.0, 50.0] {
             assert_eq!(
-                voice_guard_f64(x),
-                soft_knee_guard_f64(x, VOICE_GUARD_KNEE, VOICE_GUARD_HEADROOM)
+                feedback_guard_f64(x),
+                soft_knee_guard_f64(x, FEEDBACK_GUARD_KNEE, FEEDBACK_GUARD_HEADROOM)
             );
         }
 
@@ -1371,9 +1350,10 @@ mod tests {
                     mode: DriveMode::Tape,
                     drive: 0.1,
                     asymmetry: 0.0,
-                    tone_hz: DRIVE_MAX_TONE_HZ,
+                    tone_hz: TONE_MAX_HZ,
                     output_db: 0.0,
                     mix: 0.5,
+                    dc_block: false,
                 });
                 let warmup = (sr * 0.05) as usize;
                 let measure = (sr * 0.05) as usize;
@@ -1410,6 +1390,7 @@ mod tests {
                 tone_hz: start_hz,
                 output_db: 0.0,
                 mix: 0.75,
+                dc_block: false,
             };
             drv.set_parameters(base);
             let _ = drv.process([0.3, -0.3], false);
@@ -1464,6 +1445,7 @@ mod tests {
                 tone_hz: f32::NAN,
                 output_db: f32::NAN,
                 mix: f32::NAN,
+                dc_block: false,
             };
             drv.set_parameters(nan_patch);
             drv.set_parameters(nan_patch);
@@ -1478,6 +1460,7 @@ mod tests {
                 tone_hz: 12_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             };
             let ref_y = drive_transfer_sample(0.6, &wet_ref);
             wet_ref.mix = f32::NAN;

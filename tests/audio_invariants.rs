@@ -312,6 +312,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             depth: 0.55,
             width: 0.9,
             mix: 0.5,
+            tone_hz: 18_000.0,
         }),
     });
 
@@ -326,6 +327,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             steps: 1.5,
             feedback: 0.45,
             mix: 0.5,
+            tone_hz: 18_000.0,
         }),
     });
     ret_fx.chain.push(EffectDevice {
@@ -772,6 +774,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
                         gain_db: 0.0,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -863,6 +866,7 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
                         gain_db: 0.0,
                         pan,
                         spread: 0.0,
+                        dc_block: false,
                     }),
                 ),
             ],
@@ -1067,6 +1071,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
                     gain_db: 0.0,
                     pan,
                     spread: 0.0,
+                    dc_block: false,
                 }),
             ),
         ],

@@ -1409,6 +1409,7 @@ mod tests {
                 tone_hz: 6_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             };
             match build_drive_visual(&zero_drive, sr) {
                 EffectVisualView::Drive {
@@ -1504,6 +1505,7 @@ mod tests {
                 tone_hz: 10_000.0,
                 output_db: 0.0,
                 mix: 1.0,
+                dc_block: false,
             },
             sr,
         );
@@ -1567,6 +1569,7 @@ mod tests {
                 steps: 3.0,
                 feedback: 0.55,
                 mix: 0.45,
+                tone_hz: 18_000.0,
             },
             128.0,
         ) {
@@ -1590,6 +1593,7 @@ mod tests {
                 steps: 3.0,
                 feedback: 0.55,
                 mix: 0.45,
+                tone_hz: 18_000.0,
             },
             128.0,
         ) {
@@ -1605,6 +1609,7 @@ mod tests {
                 depth: 0.65,
                 width: 0.9,
                 mix: 0.5,
+                tone_hz: 18_000.0,
             },
             true,
             12.5,

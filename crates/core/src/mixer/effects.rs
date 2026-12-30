@@ -170,12 +170,14 @@ macro_rules! impl_effect_patch {
     };
     (@read f32, $field:expr) => { $field };
     (@read choice, $field:expr) => { $field.to_index() as f32 };
+    (@read switch, $field:expr) => { f32::from(u8::from($field)) };
     (@read groove_u8, $field:expr) => { f32::from($field) };
 
     (@write f32, $field:expr, $val:expr) => { $field = $val };
     (@write choice, $field:expr, $val:expr, $ty:ty) => {
         $field = <$ty>::from_index($val.round().max(0.0) as usize)
     };
+    (@write switch, $field:expr, $val:expr) => { $field = $val >= 0.5 };
     (@write groove_u8, $field:expr, $val:expr) => {
         $field = $val
             .round()
@@ -188,6 +190,8 @@ pub struct DelayPatch {
     pub mode: DelayMode,
     pub steps: f32,
     pub feedback: f32,
+    /// Each repeat passes through this low-pass once more. The top leaves them alone.
+    pub tone_hz: f32,
     pub mix: f32,
 }
 
@@ -197,6 +201,7 @@ impl Default for DelayPatch {
             mode: DelayMode::PingPong,
             steps: 3.0,
             feedback: 0.30,
+            tone_hz: crate::dsp::TONE_MAX_HZ,
             mix: 1.0,
         }
     }
@@ -206,6 +211,7 @@ impl_effect_patch!(DelayPatch, "Delay", {
     choice DelayMode => mode: DelayMode,
     f32    Time      => steps,
     f32    Feedback  => feedback,
+    f32    Tone      => tone_hz,
     f32    Mix       => mix,
 });
 
@@ -246,6 +252,8 @@ pub struct ChorusPatch {
     pub rate_hz: f32,
     pub depth: f32,
     pub width: f32,
+    /// Low-pass on the moving voices. The top leaves them alone.
+    pub tone_hz: f32,
     pub mix: f32,
 }
 
@@ -255,6 +263,7 @@ impl Default for ChorusPatch {
             rate_hz: 0.55,
             depth: 0.45,
             width: 0.85,
+            tone_hz: crate::dsp::TONE_MAX_HZ,
             mix: 0.40,
         }
     }
@@ -264,6 +273,7 @@ impl_effect_patch!(ChorusPatch, "Chorus", {
     f32 Rate  => rate_hz,
     f32 Depth => depth,
     f32 Width => width,
+    f32 Tone  => tone_hz,
     f32 Mix   => mix,
 });
 
@@ -275,6 +285,8 @@ pub struct DrivePatch {
     pub tone_hz: f32,
     pub output_db: f32,
     pub mix: f32,
+    /// Center the output, removing any offset the shape or the input carries.
+    pub dc_block: bool,
 }
 
 impl Default for DrivePatch {
@@ -283,9 +295,10 @@ impl Default for DrivePatch {
             mode: DriveMode::Tape,
             drive: 0.35,
             asymmetry: 0.0,
-            tone_hz: crate::dsp::DRIVE_MAX_TONE_HZ,
+            tone_hz: crate::dsp::TONE_MAX_HZ,
             output_db: 0.0,
             mix: 1.0,
+            dc_block: false,
         }
     }
 }
@@ -297,6 +310,7 @@ impl_effect_patch!(DrivePatch, "Drive", {
     f32    Tone      => tone_hz,
     f32    Output    => output_db,
     f32    Mix       => mix,
+    switch DcBlock   => dc_block,
 });
 
 #[derive(Clone, Copy, Debug, PartialEq)]

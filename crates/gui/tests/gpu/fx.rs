@@ -84,6 +84,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 tone_hz: 5200.0,
                 output_db: -1.5,
                 mix: 0.85,
+                dc_block: false,
             }),
         });
 
@@ -98,6 +99,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     steps: 3.0,
                     feedback: 0.56,
                     mix: 0.42,
+                    tone_hz: 18_000.0,
                 }),
             });
             r0.chain.push(EffectDevice {
@@ -109,6 +111,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     depth: 0.68,
                     width: 0.92,
                     mix: 0.48,
+                    tone_hz: 18_000.0,
                 }),
             });
             r0.chain.push(EffectDevice {
@@ -409,6 +412,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                     steps: 3.0,
                     feedback: 0.60,
                     mix: 0.48,
+                    tone_hz: 18_000.0,
                 }),
             },
             EffectDevice {
@@ -420,6 +424,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                     steps: 3.0,
                     feedback: 0.60,
                     mix: 0.48,
+                    tone_hz: 18_000.0,
                 }),
             },
             EffectDevice {
@@ -433,6 +438,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                     tone_hz: 6_500.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             },
             EffectDevice {
@@ -446,6 +452,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                     tone_hz: 9_500.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             },
         ];
@@ -461,6 +468,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                     tone_hz: 12_000.0,
                     output_db: 0.0,
                     mix: 1.0,
+                    dc_block: false,
                 }),
             }];
         }

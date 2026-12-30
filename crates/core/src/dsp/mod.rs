@@ -26,12 +26,13 @@ mod sample_reader;
 pub(crate) mod sampler_voice;
 pub(crate) mod saturate;
 pub(crate) mod slice;
+pub(crate) mod tone;
 
 #[cfg(test)]
 mod contract_tests;
 
 pub use biquad::{
-    eq_band_half_gain_edges, eq_response_db, BiquadCoeffs, DcBlocker, Eq, StereoBiquad,
+    eq_band_half_gain_edges, eq_response_db, BiquadCoeffs, DcBlock, DcBlocker, Eq, StereoBiquad,
     TptOnePoleHpf, TptOnePoleLpf, EQ_HIGH_SHELF_HZ, EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ,
     RBJ_MAX_GAIN_DB,
 };
@@ -49,8 +50,8 @@ pub use env::{
 pub use filter::{
     acid_accent_amount, acid_filter_decay_ms, acid_ladder_transfer, filter_magnitude,
     filter_magnitude_db, filter_mix_magnitude_db, filter_transfer, filter_velocity_mod,
-    one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, RhythmicFilter,
-    Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
+    one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, FilterCircuit,
+    RhythmicFilter, Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
 };
 pub use gain::{
     apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,
@@ -106,11 +107,10 @@ pub use sample_reader::SampleReader;
 pub use sampler_voice::{SamplerCursor, SamplerRegion};
 pub use saturate::{
     asymmetric_drive_shape, asymmetric_drive_shape_f64, drive_shape_mode, drive_shape_mode_asym,
-    drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample, soft_clip_drive,
-    soft_clip_drive_f64, soft_knee_guard_f64, voice_guard_f64, Drive, DriveShaperCoeffs,
-    Halfband2x, SoftClipCoeffs, VoiceDrive, DRIVE_MAX_OUTPUT_DB, DRIVE_MAX_TONE_HZ,
-    DRIVE_MIN_OUTPUT_DB, DRIVE_MIN_TONE_HZ, VOICE_GUARD_CEILING, VOICE_GUARD_HEADROOM,
-    VOICE_GUARD_KNEE,
+    drive_shape_mode_asym_f64, drive_shape_mode_f64, drive_transfer_sample, feedback_guard_f64,
+    soft_clip_drive, soft_clip_drive_f64, soft_knee_guard_f64, Drive, DriveShaperCoeffs,
+    Halfband2x, SoftClipCoeffs, VoiceDrive, DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB,
+    FEEDBACK_GUARD_CEILING, FEEDBACK_GUARD_HEADROOM, FEEDBACK_GUARD_KNEE,
 };
 pub use slice::{
     compute_waveform_peaks_and_rms_window, compute_waveform_peaks_window, default_zero_snap_radius,
@@ -120,6 +120,7 @@ pub use slice::{
     TrimmedVoiceBuffers, DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS,
     MAX_TRANSIENT_GAP_MS, MIN_NORMALIZE_TARGET_DBFS, MIN_TRANSIENT_GAP_MS,
 };
+pub use tone::{tone_response_db, TONE_MAX_HZ, TONE_MIN_HZ};
 
 /// Uniform zero-allocation stereo insert effect contract implemented by all
 /// native Cadence studio effects (`Eq`, `RhythmicFilter`, `Compressor`,

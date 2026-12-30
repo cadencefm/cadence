@@ -1085,6 +1085,7 @@ fn main() {
                 tone_hz: 8_800.0,
                 output_db: -1.5,
                 mix: 0.85,
+                dc_block: false,
             }),
         ));
         let lofi_id = zone.next_module_id();
