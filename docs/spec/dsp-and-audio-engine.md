@@ -143,8 +143,8 @@ An isolated instrument audition at unity exposes the patch output. An ensemble a
 For the [factory kit](protocols.md#factory-kit-generation), a WAV captures one strike. Live synthesis can produce different noise and overlapping tails on subsequent triggers. Compare matched patterns for balance and dynamics, including velocity accents and hat choke behavior. Check repeatability separately within each rendering path.
 
 ### 4.2 Dual Pan Laws & `+6 dB` Console Fader Taper
-1. **Mono constant-power pan (`pan_mono_equal_power`):** $[\cos\theta, \sin\theta]$ with $\theta = (p + 1)\pi/4$ (`-3.01 dB` center, `L² + R² = 1`). Used for mono voice sources and unison copies.
-2. **Unity-normalized equal-power stereo balance (`pan_stereo_balance`):** `[1.0, 1.0]` at center, bounded in `[0.0, 1.0]` (never boosts a full-scale stereo bus) with identical L/R ratio to constant-power pan. Used for stereo Rack `Out` strips and buses.
+1. **Mono constant-power pan (`pan_mono_equal_power`):** $[\cos\theta, \sin\theta]$ with $\theta = (p + 1)\pi/4$ (`-3.01 dB` center, `L² + R² = 1`). Used for unison copies and for every zone’s `Out`, so a sound keeps its loudness as it moves across. Stereo sources take the same `-3.01 dB` at the center. Otherwise a file would play louder saved as stereo than as mono.
+2. **Unity-normalized equal-power stereo balance (`pan_stereo_balance`):** `[1.0, 1.0]` at center, bounded in `[0.0, 1.0]` (never boosts a full-scale stereo bus) with identical L/R ratio to constant-power pan. Used for stereo Rack `Out` strips and buses, which pass a finished mix. A send taps the strip after the fader and before this balance, so a Return can be placed on its own.
 3. **`+6 dB` console power taper (`0.0..=2.0` linear):** $g(n) = 2.0 \cdot n^{\ln 2 / \ln(4/3)}$, mapping `0.0 → -inf dB`, `0.75 → 0.0 dB` exact unity detent, and `1.0 → +6.02 dB`.
 
 ---
