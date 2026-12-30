@@ -13,7 +13,7 @@ use cadence_core::dsp::{
     filter_mix_magnitude_db, lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f32,
     reverb_hf_rt60_envelope, reverb_rt60_envelope, sanitize_sample_rate, soft_knee_gr_db_f64,
     step_seconds_at_bpm, RhythmicEnv, TptOnePoleLpf, COMPRESSOR_KNEE_DB, EQ_HIGH_SHELF_HZ,
-    EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO,
+    EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO, TONE_MAX_HZ,
 };
 use cadence_core::material::Id;
 use cadence_core::mixer::{
@@ -603,33 +603,27 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
 
     let high_hz = freq_high_hz(sr);
     let tone_curve_db = sample_response_db(sr, |f| patch.tone_response_db(f, sr));
-    let tone_label = if patch.tone_active() {
-        format_hz(patch.tone_hz)
+    let tone = if patch.tone_active() {
+        tone_label(patch.tone_hz)
     } else {
         "off".to_owned()
     };
     let tone_norm = log_to_norm(patch.tone_hz, FREQ_MIN_HZ, high_hz);
-    let summary = if patch.asymmetry.abs() >= 0.005 {
-        format!(
-            "Drive {:.0}% · Asym {:+.0}% · Tone {} · Out {:+.1} dB · Mix {:.0}%",
-            patch.drive * 100.0,
-            patch.asymmetry * 100.0,
-            tone_label,
-            patch.output_db,
-            patch.mix * 100.0
-        )
+    let asymmetry = if patch.asymmetry.abs() >= 0.005 {
+        format!(" · Asym {:+.0}%", patch.asymmetry * 100.0)
     } else {
-        format!(
-            "Drive {:.0}% · Tone {} · Out {:+.1} dB · Mix {:.0}%",
-            patch.drive * 100.0,
-            tone_label,
-            patch.output_db,
-            patch.mix * 100.0
-        )
+        String::new()
     };
+    let summary = format!(
+        "Drive {:.0}%{asymmetry} · Tone {tone} · Out {:+.1} dB{} · Mix {:.0}%",
+        patch.drive * 100.0,
+        patch.output_db,
+        if patch.dc_block { " · DC Block" } else { "" },
+        patch.mix * 100.0
+    );
     let tone_summary = format!(
         "{} · {:+.1}dB · {:.0}%",
-        tone_label,
+        tone,
         patch.output_db,
         patch.mix * 100.0
     );
@@ -647,6 +641,15 @@ pub fn build_drive_visual(patch: &DrivePatch, sr: f64) -> EffectVisualView {
         mix: patch.mix,
         tone_summary,
         summary,
+    }
+}
+
+/// A Tone setting in words. At the top of its range nothing is taken away.
+fn tone_label(tone_hz: f32) -> String {
+    if tone_hz < TONE_MAX_HZ {
+        format_hz(tone_hz)
+    } else {
+        "off".to_owned()
     }
 }
 
@@ -686,8 +689,9 @@ pub fn build_delay_visual(patch: &DelayPatch, bpm: f64) -> EffectVisualView {
     }
 
     let summary = format!(
-        "{steps:.2} steps ({delay_ms:.0} ms) · FB {:.0}% · Mix {:.0}%",
+        "{steps:.2} steps ({delay_ms:.0} ms) · FB {:.0}% · Tone {} · Mix {:.0}%",
         feedback * 100.0,
+        tone_label(patch.tone_hz),
         mix * 100.0
     );
     EffectVisualView::Delay {
@@ -735,10 +739,11 @@ pub fn build_chorus_visual(
     }
     let phase_deg = (width * 90.0) as f32;
     let summary = format!(
-        "{} · Depth {:.0}% · Width {:.0}% · Mix {:.0}%",
+        "{} · Depth {:.0}% · Width {:.0}% · Tone {} · Mix {:.0}%",
         format_hz(patch.rate_hz),
         patch.depth * 100.0,
         patch.width * 100.0,
+        tone_label(patch.tone_hz),
         mix * 100.0
     );
     EffectVisualView::Chorus {
@@ -1505,7 +1510,7 @@ mod tests {
                 tone_hz: 10_000.0,
                 output_db: 0.0,
                 mix: 1.0,
-                dc_block: false,
+                dc_block: true,
             },
             sr,
         );
@@ -1518,6 +1523,7 @@ mod tests {
             } => {
                 assert!((asymmetry - 0.50).abs() < 1e-6);
                 assert!(summary.contains("Asym +50%"), "summary={summary}");
+                assert!(summary.contains("DC Block"), "summary={summary}");
                 let y_neg = curve.first().unwrap().1;
                 let y_pos = curve.last().unwrap().1;
                 assert!(
@@ -1569,7 +1575,7 @@ mod tests {
                 steps: 3.0,
                 feedback: 0.55,
                 mix: 0.45,
-                tone_hz: 18_000.0,
+                tone_hz: 6_000.0,
             },
             128.0,
         ) {
@@ -1577,8 +1583,10 @@ mod tests {
                 mode,
                 taps,
                 delay_ms,
+                summary,
                 ..
             } => {
+                assert!(summary.contains("Tone 6.00 kHz"), "summary={summary}");
                 assert_eq!(mode, DelayMode::PingPong);
                 assert!(delay_ms.is_finite() && delay_ms > 200.0);
                 assert!(taps.len() >= 4 && taps[0].is_dry);
@@ -1597,8 +1605,14 @@ mod tests {
             },
             128.0,
         ) {
-            EffectVisualView::Delay { mode, taps, .. } => {
+            EffectVisualView::Delay {
+                mode,
+                taps,
+                summary,
+                ..
+            } => {
                 assert_eq!(mode, DelayMode::Stereo);
+                assert!(summary.contains("Tone off"), "summary={summary}");
                 assert!(taps.len() >= 4 && taps.iter().all(|t| t.left_channel));
             }
             other => panic!("expected Stereo Delay visual, got {other:?}"),

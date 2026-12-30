@@ -963,7 +963,9 @@ fn effect_param_pod_slot(kind: &EffectKind, param: EffectParam) -> (&'static str
             _ => ("CEILING & DRIVE", 0),
         },
         EffectKind::Drive(_) => match param {
-            EffectParam::Tone | EffectParam::Output | EffectParam::Mix => ("TONE & OUTPUT", 1),
+            EffectParam::Tone | EffectParam::Output | EffectParam::DcBlock | EffectParam::Mix => {
+                ("TONE & OUTPUT", 1)
+            }
             _ => ("SATURATION", 0),
         },
         EffectKind::Delay(_) => match param {
@@ -971,7 +973,7 @@ fn effect_param_pod_slot(kind: &EffectKind, param: EffectParam) -> (&'static str
             _ => ("TIMING & FEEDBACK", 0),
         },
         EffectKind::Chorus(_) => match param {
-            EffectParam::Width | EffectParam::Mix => ("STEREO & MIX", 1),
+            EffectParam::Width | EffectParam::Tone | EffectParam::Mix => ("TONE & MIX", 1),
             _ => ("MODULATION", 0),
         },
         EffectKind::Reverb(_) => match param {
