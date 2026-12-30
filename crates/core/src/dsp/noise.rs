@@ -19,8 +19,6 @@ pub const NOISE_REF_SAMPLE_RATE: f64 = 44_100.0;
 
 /// High-pass cutoff threshold (Hz) below which noise-shaper HPF is bypassed cleanly.
 pub const NOISE_HPF_BYPASS_HZ: f64 = 20.5;
-/// Low-pass cutoff threshold (Hz) above which noise-shaper LPF is bypassed cleanly.
-pub const NOISE_LPF_BYPASS_HZ: f64 = 19_900.0;
 /// Ideal `-3.0103 dB/octave` (`-10 * log10(2)`) pink-noise spectral tilt slope.
 pub const PINK_TILT_DB_PER_OCTAVE: f64 = -3.010_299_956_639_812;
 /// Reference frequency (Hz) where [`pink_tilt_db`] anchors at `0.0 dB`.
@@ -396,6 +394,7 @@ mod tests {
     #[test]
     fn noise_gen_white_and_pink_are_sample_rate_invariant() {
         use crate::dsp::biquad::TptOnePoleLpf;
+        use crate::dsp::filter::OPEN_LOW_PASS_HZ;
         use crate::dsp::math::lin_to_db_f64;
 
         // 1. At 44.1 kHz, white noise equals unscaled XorShift32 bit-for-bit.
@@ -409,7 +408,7 @@ mod tests {
         let measure_rms_db = |sr: f64, color: NoiseColor, mode: u8| -> f64 {
             let mut gen = NoiseGen::new(0x1357_9bdf, sr);
             let mut bp = Svf::default();
-            let bp_coeffs = SvfCoeffs::new(sr, 1_200.0, 0.65);
+            let bp_coeffs = SvfCoeffs::new(sr, 1_200.0, 0.65, OPEN_LOW_PASS_HZ);
             let mut lp = TptOnePoleLpf::new(sr, 1_000.0);
             let warmup = (sr * 0.05) as usize;
             let frames = (sr * 0.6) as usize;

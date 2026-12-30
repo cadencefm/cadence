@@ -1,7 +1,7 @@
 //! Low-pass at Voice Rack output. The same response drives sound and the rack plot.
-use super::filter::{filter_magnitude_db, low_pass_opening, Svf, SvfCoeffs};
+use super::filter::{low_pass_opening, svf_transfer, Svf, SvfCoeffs, RACK_OPEN_LOW_PASS_HZ};
 use super::math::{
-    control_stride_mask, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
+    control_stride_mask, lin_to_db_f64, one_pole_coeff_ms, sanitize_clamp_f32, sanitize_sample_f64,
     sanitize_sample_rate, LogSmoother, Smoother, BYPASS_FADE_MS,
 };
 use crate::rack::{FilterMode, RackParam};
@@ -26,7 +26,12 @@ impl Setting {
     }
 
     fn opening(self, sample_rate: f64) -> f64 {
-        low_pass_opening(f64::from(self.cutoff), self.resonance, sample_rate)
+        low_pass_opening(
+            f64::from(self.cutoff),
+            self.resonance,
+            RACK_OPEN_LOW_PASS_HZ,
+            sample_rate,
+        )
     }
 }
 
@@ -52,16 +57,17 @@ impl RackLowPass {
         let target = Setting::new(cutoff, resonance);
         let (lo, hi) = RackParam::Cutoff.range();
         let hz = f64::from(target.cutoff);
+        let opening = target.opening(rate);
         Self {
             rate,
             target,
             cutoff: LogSmoother::new_clamped(hz, f64::from(lo), f64::from(hi)),
             coeff: one_pole_coeff_ms(SLEW_MS, rate),
             resonance: Smoother::new(f64::from(target.resonance), SLEW_MS, rate),
-            opening: target.opening(rate),
+            opening,
             max_delta: 1000.0 / (rate * f64::from(BYPASS_FADE_MS)),
             svf: Svf::default(),
-            coeffs: SvfCoeffs::new(rate, hz, target.resonance),
+            coeffs: SvfCoeffs::new(rate, hz, target.resonance, RACK_OPEN_LOW_PASS_HZ),
             tick: 0,
             mask: control_stride_mask(rate, CONTROL_HZ),
             moving: false,
@@ -71,7 +77,15 @@ impl RackLowPass {
     /// Magnitude of the settled response, including the high-frequency transition.
     pub fn magnitude_db(cutoff: f32, resonance: f32, freq_hz: f64, sample_rate: f64) -> f64 {
         let Setting { cutoff, resonance } = Setting::new(cutoff, resonance);
-        filter_magnitude_db(FilterMode::LowPass, cutoff, resonance, freq_hz, sample_rate)
+        let (re, im) = svf_transfer(
+            FilterMode::LowPass,
+            cutoff,
+            resonance,
+            RACK_OPEN_LOW_PASS_HZ,
+            freq_hz,
+            sample_rate,
+        );
+        lin_to_db_f64(re.hypot(im))
     }
 
     pub fn set_target(&mut self, cutoff: f32, resonance: f32) {
@@ -116,7 +130,7 @@ impl RackLowPass {
             }
             self.tick = 0;
         } else if was_open || self.tick == 0 || !self.moving {
-            self.coeffs = SvfCoeffs::new(self.rate, hz, resonance);
+            self.coeffs = SvfCoeffs::new(self.rate, hz, resonance, RACK_OPEN_LOW_PASS_HZ);
         }
         self.coeffs.opening = self.opening;
     }
@@ -139,7 +153,6 @@ impl RackLowPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::math::lin_to_db_f64;
     use std::f64::consts::TAU;
 
     const RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
@@ -149,10 +162,10 @@ mod tests {
         for rate in RATES {
             let sr = f64::from(rate);
             for (cutoff, q) in [
-                (16_000., 0.),
-                (16_500., 0.),
-                (17_400., 0.05),
-                (17_990., 0.13),
+                (18_000., 0.),
+                (18_500., 0.),
+                (19_400., 0.05),
+                (19_990., 0.13),
                 (20_000., 0.4),
             ] {
                 for frequency in [1_000., 8_000., 16_000., 19_000.] {
@@ -179,7 +192,7 @@ mod tests {
             // At zero resonance opening the filter cannot make any frequency quieter.
             for freq in [1_000., 8_000., 16_000., 19_000., sr * 0.49] {
                 let mut prior = f64::NEG_INFINITY;
-                for hz in (16_000..=18_000).step_by(10) {
+                for hz in (18_000..=20_000).step_by(10) {
                     let gain = RackLowPass::magnitude_db(hz as f32, 0., freq, sr);
                     assert!(
                         gain >= prior - 1e-6 && gain <= 1e-6,

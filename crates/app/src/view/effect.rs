@@ -13,7 +13,8 @@ use cadence_core::dsp::{
     filter_mix_magnitude_db, lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f32,
     reverb_hf_rt60_envelope, reverb_rt60_envelope, sanitize_sample_rate, soft_knee_gr_db_f64,
     step_seconds_at_bpm, RhythmicEnv, TptOnePoleLpf, COMPRESSOR_KNEE_DB, EQ_HIGH_SHELF_HZ,
-    EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO, TONE_MAX_HZ,
+    EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO, OPEN_LOW_PASS_HZ,
+    TONE_MAX_HZ,
 };
 use cadence_core::material::Id;
 use cadence_core::mixer::{
@@ -346,6 +347,7 @@ fn sample_filter_curve(patch: &FilterPatch, sr: f64) -> Vec<f32> {
                 patch.mode,
                 patch.cutoff_hz,
                 patch.resonance,
+                OPEN_LOW_PASS_HZ,
                 patch.mix,
                 f64::from(f),
                 sr,
@@ -1277,6 +1279,7 @@ mod tests {
                         parallel_acid.mode,
                         parallel_acid.cutoff_hz,
                         parallel_acid.resonance,
+                        OPEN_LOW_PASS_HZ,
                         parallel_acid.mix,
                         f64::from(f),
                         44_100.0,

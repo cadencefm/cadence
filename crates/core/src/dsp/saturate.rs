@@ -761,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_guard_is_transparent_to_knee_c1_continuous_and_bounded_inside_ceiling() {
+    fn feedback_guard_is_transparent_to_knee_c1_continuous_and_bounded_inside_ceiling() {
         assert_eq!(FEEDBACK_GUARD_KNEE, 4.0);
         assert_eq!(FEEDBACK_GUARD_HEADROOM, 4.0);
         assert_eq!(FEEDBACK_GUARD_CEILING, 8.0);

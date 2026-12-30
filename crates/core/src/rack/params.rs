@@ -5,7 +5,9 @@ use crate::dsp::env::EnvMode;
 use crate::dsp::lofi::{LOFI_MAX_BITS, LOFI_MAX_RATE_HZ, LOFI_MIN_BITS, LOFI_MIN_RATE_HZ};
 use crate::dsp::math::{log_to_norm, norm_to_log};
 use crate::dsp::resonator::{RESONATOR_MAX_DECAY_MS, RESONATOR_MIN_DECAY_MS};
-use crate::dsp::{DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, TONE_MAX_HZ, TONE_MIN_HZ};
+use crate::dsp::{
+    DRIVE_MAX_OUTPUT_DB, DRIVE_MIN_OUTPUT_DB, RACK_OPEN_LOW_PASS_HZ, TONE_MAX_HZ, TONE_MIN_HZ,
+};
 use crate::mixer::DriveMode;
 use crate::params::{
     format_choice_index, format_compact_bits, format_compact_cents, format_compact_db,
@@ -116,7 +118,7 @@ define_rack_params! {
     Gain      => ("gain",      "Gain",      "OUTPUT", gain_db,        (-24.0, 12.0),     ["rack_gain", "kit_gain", "level"]),
     Pan       => ("pan",       "Pan",       "OUTPUT", pan,            (-1.0, 1.0),       ["rack_pan", "kit_pan"]),
     Tune      => ("tune",      "Tune",      "PITCH",  tune_semitones, (-24.0, 24.0),     ["rack_tune", "kit_tune", "pitch"]),
-    Cutoff    => ("cutoff",    "Cutoff",    "FILTER", cutoff_hz,      (30.0, 20_000.0),  ["rack_cutoff", "kit_cutoff", "filter"]),
+    Cutoff    => ("cutoff",    "Cutoff",    "FILTER", cutoff_hz,      (30.0, RACK_OPEN_LOW_PASS_HZ),  ["rack_cutoff", "kit_cutoff", "filter"]),
     Resonance => ("resonance", "Resonance", "FILTER", resonance,      (0.0, 0.92),       ["res", "reso", "rack_res", "kit_res"]),
 }
 
@@ -687,7 +689,7 @@ define_module_params! {
     // Noise
     NoiseColor     => ("noise_color",      "Color",         OnTrigger,  (Choice NoiseColor),                                 Plain),
     HighpassHz     => ("highpass_hz",      "Highpass",      Continuous, (Log 20.0, 18_000.0),                                Hz),
-    LowpassHz      => ("lowpass_hz",       "Lowpass",       Continuous, (Log 20.0, 20_000.0),                                Hz),
+    LowpassHz      => ("lowpass_hz",       "Lowpass",       Continuous, (Log 20.0, RACK_OPEN_LOW_PASS_HZ),                                Hz),
     // Env
     EnvMode        => ("env_mode",         "Env Mode",      OnTrigger,  (Choice EnvMode),                                    Plain),
     Attack         => ("attack",           "Attack",        OnTrigger,  (Log 0.1, 10_000.0),                                 Ms),
@@ -708,7 +710,7 @@ define_module_params! {
     LfoBipolar     => ("lfo_bipolar",      "Bipolar",       OnTrigger,  Boolean,                                             Plain),
     // Filter
     FilterMode     => ("filter_mode",      "Mode",          OnTrigger,  (Choice FilterMode),                                 Plain),
-    Cutoff         => ("cutoff",           "Cutoff",        Continuous, (Log 20.0, 20_000.0),                                Hz),
+    Cutoff         => ("cutoff",           "Cutoff",        Continuous, (Log 20.0, RACK_OPEN_LOW_PASS_HZ),                                Hz),
     Resonance      => ("resonance",        "Resonance",     Continuous, (Linear 0.0, 0.95),                                  Percent),
     Drive          => ("drive",            "Drive",         Continuous, (Linear 0.0, 1.0),                                   Percent),
     KeyTrack       => ("key_track",        "Key Track",     Continuous, (Linear 0.0, 1.0),                                   Percent),

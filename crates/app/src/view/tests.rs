@@ -822,6 +822,7 @@ fn rack_module_visual_curves_match_core_dsp_and_phase_bounds() {
                     filt.mode,
                     filt.cutoff_hz,
                     filt.resonance,
+                    cadence_core::dsp::RACK_OPEN_LOW_PASS_HZ,
                     filt.mix,
                     f64::from(f),
                     48_000.0,

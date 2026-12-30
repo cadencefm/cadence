@@ -51,7 +51,8 @@ pub use filter::{
     acid_accent_amount, acid_filter_decay_ms, acid_ladder_transfer, filter_magnitude,
     filter_magnitude_db, filter_mix_magnitude_db, filter_transfer, filter_velocity_mod,
     one_pole_lpf_transfer, svf_transfer, AcidAccentMod, AcidCoeffs, AcidLadder, FilterCircuit,
-    RhythmicFilter, Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
+    OnePoleLowPass, RhythmicFilter, Svf, SvfCoeffs, ACID_ACCENT_THRESHOLD, ACID_FILTER_VEL_MAX,
+    OPEN_LOW_PASS_HZ, RACK_OPEN_LOW_PASS_HZ,
 };
 pub use gain::{
     apply_fader_gain, apply_pan_balance, apply_stereo_spread, apply_strip_gain,
@@ -86,8 +87,7 @@ pub use math::{
 pub use meter::{stereo_peak_db, stereo_rms_db, StereoSignalMeter};
 pub use noise::{
     mix_seed, pink_tilt_db, NoiseGen, PinkFilter, XorShift32, GOLDEN_RATIO_32, NOISE_HPF_BYPASS_HZ,
-    NOISE_LPF_BYPASS_HZ, NOISE_REF_SAMPLE_RATE, PINK_TILT_DB_PER_OCTAVE, PINK_TILT_REF_HZ,
-    SECONDARY_WEYL_SALT_32,
+    NOISE_REF_SAMPLE_RATE, PINK_TILT_DB_PER_OCTAVE, PINK_TILT_REF_HZ, SECONDARY_WEYL_SALT_32,
 };
 pub use osc::{
     fm_depth_from_amount, ideal_waveform, ideal_waveform_f64, oscillator_sample, phase_wrap,

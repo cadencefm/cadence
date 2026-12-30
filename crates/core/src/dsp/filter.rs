@@ -131,17 +131,25 @@ pub fn filter_velocity_mod(
     }
 }
 
-/// From here up a clean low-pass is exactly flat: the filter is open, and what goes in comes out.
-/// Over the 2 kHz below it the rolloff eases away, so sweeping there never steps.
+/// The top of an effect's low-pass knob, where the filter is open: what goes in comes out.
 pub const OPEN_LOW_PASS_HZ: f32 = 18_000.0;
+/// The top of a Voice Rack's low-pass knobs, where each filter is open.
+pub const RACK_OPEN_LOW_PASS_HZ: f32 = 20_000.0;
 const OPENING_BAND_HZ: f64 = 2_000.0;
 /// A resonant peak belongs to the filter however high it is set, so it keeps the filter closed.
 const CLOSED_RESONANCE: f32 = 0.16;
 
-/// How far a clean low-pass has opened, from `0` (its full rolloff) to `1` (exactly flat).
+/// How far a clean low-pass has opened, from `0` (its full rolloff) to `1` (exactly flat). It is
+/// open from `open_hz`, the top of its knob. Over the 2 kHz below, the rolloff eases away, so
+/// sweeping there never steps.
 #[inline]
-pub(super) fn low_pass_opening(cutoff_hz: f64, resonance: f32, sample_rate: f64) -> f64 {
-    let top = clamp_freq_hz(f64::from(OPEN_LOW_PASS_HZ), 20.0, sample_rate, 20.0);
+pub(super) fn low_pass_opening(
+    cutoff_hz: f64,
+    resonance: f32,
+    open_hz: f32,
+    sample_rate: f64,
+) -> f64 {
+    let top = clamp_freq_hz(f64::from(open_hz), 20.0, sample_rate, 20.0);
     if cutoff_hz <= top - OPENING_BAND_HZ || resonance >= CLOSED_RESONANCE {
         return 0.0;
     }
@@ -171,9 +179,9 @@ pub struct SvfCoeffs {
 
 impl SvfCoeffs {
     #[inline]
-    pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> Self {
+    pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32, open_hz: f32) -> Self {
         Self {
-            opening: low_pass_opening(cutoff_hz, resonance, sample_rate),
+            opening: low_pass_opening(cutoff_hz, resonance, open_hz, sample_rate),
             ..Self::with_damping(sample_rate, cutoff_hz, svf_damping(resonance))
         }
     }
@@ -373,17 +381,68 @@ impl AcidLadder {
     }
 }
 
+/// A `6 dB/oct` low-pass that is exactly flat from `open_hz` up. The Filter's
+/// [`FilterMode::LowPass6`] and the Noise module share it.
+#[derive(Clone, Copy, Debug)]
+pub struct OnePoleLowPass {
+    pole: TptOnePoleLpf,
+    open_hz: f32,
+    opening: f64,
+}
+
+impl OnePoleLowPass {
+    pub fn new(sample_rate: f64, cutoff_hz: f64, open_hz: f32) -> Self {
+        Self {
+            pole: TptOnePoleLpf::new(sample_rate, cutoff_hz),
+            open_hz,
+            opening: low_pass_opening(cutoff_hz, 0.0, open_hz, sample_rate),
+        }
+    }
+
+    /// The settled response, for the displays.
+    pub fn magnitude_db(cutoff_hz: f32, open_hz: f32, freq_hz: f64, sample_rate: f64) -> f64 {
+        let (re, im) = one_pole_lpf_transfer(cutoff_hz, open_hz, freq_hz, sample_rate);
+        lin_to_db_f64(re.hypot(im))
+    }
+
+    #[inline]
+    pub fn set_cutoff(&mut self, sample_rate: f64, cutoff_hz: f64) {
+        self.pole.set_cutoff(sample_rate, cutoff_hz);
+        self.opening = low_pass_opening(cutoff_hz, 0.0, self.open_hz, sample_rate);
+    }
+
+    #[inline]
+    pub fn process_mono(&mut self, input: f64) -> f64 {
+        let low = self.pole.process_mono(input);
+        low + (input - low) * self.opening
+    }
+
+    #[inline]
+    pub fn process_stereo(&mut self, input: [f64; 2]) -> [f64; 2] {
+        mix_stereo_f64(self.pole.process_stereo(input), input, self.opening)
+    }
+
+    pub fn reset(&mut self) {
+        self.pole.reset();
+    }
+
+    #[inline]
+    pub fn quiet(&self) -> bool {
+        self.pole.quiet()
+    }
+}
+
 /// The circuits behind [`FilterMode`], tuned and run together. The Filter insert and the voice
 /// Filter module share it. [`FilterMode::AcidLowPass`] is a ladder with its own color at any
-/// cutoff; the other low-passes are exactly flat once they are open.
+/// cutoff; the other low-passes are exactly flat at the top of the knob.
 #[derive(Clone, Copy, Debug)]
 pub struct FilterCircuit {
     svf: Svf,
     acid: AcidLadder,
-    one_pole: TptOnePoleLpf,
+    one_pole: OnePoleLowPass,
     svf_coeffs: SvfCoeffs,
     acid_coeffs: AcidCoeffs,
-    one_pole_opening: f64,
+    open_hz: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -405,14 +464,15 @@ impl Topology {
 }
 
 impl FilterCircuit {
-    pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32) -> Self {
+    /// `open_hz` is the top of the cutoff knob, where the clean low-passes are open.
+    pub fn new(sample_rate: f64, cutoff_hz: f64, resonance: f32, open_hz: f32) -> Self {
         Self {
             svf: Svf::default(),
             acid: AcidLadder::default(),
-            one_pole: TptOnePoleLpf::new(sample_rate, cutoff_hz),
-            svf_coeffs: SvfCoeffs::new(sample_rate, cutoff_hz, resonance),
+            one_pole: OnePoleLowPass::new(sample_rate, cutoff_hz, open_hz),
+            svf_coeffs: SvfCoeffs::new(sample_rate, cutoff_hz, resonance, open_hz),
+            open_hz,
             acid_coeffs: AcidCoeffs::new(sample_rate, cutoff_hz, resonance),
-            one_pole_opening: low_pass_opening(cutoff_hz, 0.0, sample_rate),
         }
     }
 
@@ -423,12 +483,9 @@ impl FilterCircuit {
             Topology::Ladder => {
                 self.acid_coeffs = AcidCoeffs::new(sample_rate, cutoff_hz, resonance);
             }
-            Topology::OnePole => {
-                self.one_pole.set_cutoff(sample_rate, cutoff_hz);
-                self.one_pole_opening = low_pass_opening(cutoff_hz, 0.0, sample_rate);
-            }
+            Topology::OnePole => self.one_pole.set_cutoff(sample_rate, cutoff_hz),
             Topology::Svf => {
-                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance);
+                self.svf_coeffs = SvfCoeffs::new(sample_rate, cutoff_hz, resonance, self.open_hz);
             }
         }
     }
@@ -437,11 +494,7 @@ impl FilterCircuit {
     pub fn process(&mut self, mode: FilterMode, input: [f64; 2]) -> [f64; 2] {
         match Topology::of(mode) {
             Topology::Ladder => self.acid.process_stereo(input, self.acid_coeffs),
-            Topology::OnePole => mix_stereo_f64(
-                self.one_pole.process_stereo(input),
-                input,
-                self.one_pole_opening,
-            ),
+            Topology::OnePole => self.one_pole.process_stereo(input),
             Topology::Svf => self.svf.process_stereo(input, self.svf_coeffs, mode),
         }
     }
@@ -498,6 +551,7 @@ pub fn svf_transfer(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    open_hz: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
@@ -510,7 +564,7 @@ pub fn svf_transfer(
     match mode {
         FilterMode::LowPass | FilterMode::AcidLowPass | FilterMode::LowPass6 => {
             let low = (d_re / denom_sq, -d_im / denom_sq);
-            let h = low_pass_opening(f64::from(cutoff_hz), resonance, sample_rate);
+            let h = low_pass_opening(f64::from(cutoff_hz), resonance, open_hz, sample_rate);
             (
                 open_two_pole(1.0, low.0, band.0, k, h),
                 open_two_pole(0.0, low.1, band.1, k, h),
@@ -524,10 +578,15 @@ pub fn svf_transfer(
 /// Exact complex transfer function `H(jω) = (re, im)` of the bilinear/TPT 1-pole
 /// `6 dB/oct` low-pass filter (`H(s) = 1 / (1 + s/ωc)`).
 #[inline]
-pub fn one_pole_lpf_transfer(cutoff_hz: f32, freq_hz: f64, sample_rate: f64) -> (f64, f64) {
+pub fn one_pole_lpf_transfer(
+    cutoff_hz: f32,
+    open_hz: f32,
+    freq_hz: f64,
+    sample_rate: f64,
+) -> (f64, f64) {
     let u = prewarped_freq_ratio(f64::from(cutoff_hz), freq_hz, 20.0, 1_000.0, sample_rate);
     let denom = (1.0 + u * u).max(1e-24);
-    let h = low_pass_opening(f64::from(cutoff_hz), 0.0, sample_rate);
+    let h = low_pass_opening(f64::from(cutoff_hz), 0.0, open_hz, sample_rate);
     (h + (1.0 - h) / denom, -(1.0 - h) * u / denom)
 }
 
@@ -558,13 +617,14 @@ pub fn filter_transfer(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    open_hz: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> (f64, f64) {
     match mode {
         FilterMode::AcidLowPass => acid_ladder_transfer(cutoff_hz, resonance, freq_hz, sample_rate),
-        FilterMode::LowPass6 => one_pole_lpf_transfer(cutoff_hz, freq_hz, sample_rate),
-        _ => svf_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate),
+        FilterMode::LowPass6 => one_pole_lpf_transfer(cutoff_hz, open_hz, freq_hz, sample_rate),
+        _ => svf_transfer(mode, cutoff_hz, resonance, open_hz, freq_hz, sample_rate),
     }
 }
 
@@ -574,10 +634,11 @@ pub fn filter_magnitude(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    open_hz: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
-    let (re, im) = filter_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate);
+    let (re, im) = filter_transfer(mode, cutoff_hz, resonance, open_hz, freq_hz, sample_rate);
     re.hypot(im)
 }
 
@@ -587,6 +648,7 @@ pub fn filter_magnitude_db(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    open_hz: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
@@ -594,6 +656,7 @@ pub fn filter_magnitude_db(
         mode,
         cutoff_hz,
         resonance,
+        open_hz,
         freq_hz,
         sample_rate,
     ))
@@ -606,12 +669,13 @@ pub fn filter_mix_magnitude_db(
     mode: FilterMode,
     cutoff_hz: f32,
     resonance: f32,
+    open_hz: f32,
     mix: f32,
     freq_hz: f64,
     sample_rate: f64,
 ) -> f64 {
     let m = sanitize_clamp_f64(f64::from(mix), 0.0, 1.0, 1.0);
-    let (h_re, h_im) = filter_transfer(mode, cutoff_hz, resonance, freq_hz, sample_rate);
+    let (h_re, h_im) = filter_transfer(mode, cutoff_hz, resonance, open_hz, freq_hz, sample_rate);
     let re = (1.0 - m) + m * h_re;
     let im = m * h_im;
     lin_to_db_f64(re.hypot(im))
@@ -664,7 +728,7 @@ impl RhythmicFilter {
             bypass: BypassFader::new(sr),
             env: RhythmicEnv::new(sr),
             env_amount_ln2: 0.0,
-            circuit: FilterCircuit::new(sr, init_fc, default.resonance),
+            circuit: FilterCircuit::new(sr, init_fc, default.resonance, OPEN_LOW_PASS_HZ),
             cached_drive_bits: init_drive.to_bits(),
             cached_drive_coeffs: SoftClipCoeffs::new(init_drive),
             cached_coeff_key: (
@@ -1014,7 +1078,7 @@ mod tests {
         let measure = (sr * 0.10) as usize;
         let mut svf = Svf::default();
         let mut acid = AcidLadder::default();
-        let svf_c = SvfCoeffs::new(sr, f64::from(cutoff), res);
+        let svf_c = SvfCoeffs::new(sr, f64::from(cutoff), res, OPEN_LOW_PASS_HZ);
         let acid_c = AcidCoeffs::new(sr, f64::from(cutoff), res);
         let mut in_sq = 0.0;
         let mut out_sq = 0.0;
@@ -1048,7 +1112,8 @@ mod tests {
                 let cutoff = 1_000.0_f32;
                 let res = 0.65_f32;
                 for freq in [250.0, 1_000.0, 3_500.0] {
-                    let predicted = filter_magnitude_db(mode, cutoff, res, freq, sr);
+                    let predicted =
+                        filter_magnitude_db(mode, cutoff, res, OPEN_LOW_PASS_HZ, freq, sr);
                     let measured = measure_svf_or_acid_db(mode, cutoff, res, freq, sr);
                     assert!(
                         (predicted - measured).abs() < 0.5,
@@ -1064,12 +1129,35 @@ mod tests {
         let sr = 48_000.0;
         // At mix = 0.0, response must be flat 0 dB everywhere.
         for freq in [100.0, 1_000.0, 8_000.0] {
-            let db = filter_mix_magnitude_db(FilterMode::LowPass, 500.0, 0.5, 0.0, freq, sr);
+            let db = filter_mix_magnitude_db(
+                FilterMode::LowPass,
+                500.0,
+                0.5,
+                OPEN_LOW_PASS_HZ,
+                0.0,
+                freq,
+                sr,
+            );
             assert!(db.abs() < 1e-6, "mix=0 should be 0 dB, got {db}");
         }
         // At mix = 1.0, must match filter_magnitude_db exactly.
-        let full = filter_mix_magnitude_db(FilterMode::AcidLowPass, 800.0, 0.7, 1.0, 800.0, sr);
-        let base = filter_magnitude_db(FilterMode::AcidLowPass, 800.0, 0.7, 800.0, sr);
+        let full = filter_mix_magnitude_db(
+            FilterMode::AcidLowPass,
+            800.0,
+            0.7,
+            OPEN_LOW_PASS_HZ,
+            1.0,
+            800.0,
+            sr,
+        );
+        let base = filter_magnitude_db(
+            FilterMode::AcidLowPass,
+            800.0,
+            0.7,
+            OPEN_LOW_PASS_HZ,
+            800.0,
+            sr,
+        );
         assert!((full - base).abs() < 1e-6);
 
         // At mix = 0.5, verify against actual RhythmicFilter DSP!
@@ -1097,7 +1185,15 @@ mod tests {
             }
         }
         let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
-        let predicted_db = filter_mix_magnitude_db(FilterMode::LowPass, 800.0, 0.3, 0.5, freq, sr);
+        let predicted_db = filter_mix_magnitude_db(
+            FilterMode::LowPass,
+            800.0,
+            0.3,
+            OPEN_LOW_PASS_HZ,
+            0.5,
+            freq,
+            sr,
+        );
         assert!(
             (measured_db - predicted_db).abs() < 0.5,
             "parallel mix: measured={measured_db:.2} dB vs predicted={predicted_db:.2} dB"
@@ -1219,7 +1315,7 @@ mod tests {
         let fc = 1_000.0_f32;
         // Exact SPOT parity between `filter_transfer(LowPass6)` and `TptOnePoleLpf::magnitude`.
         for &f in &[50.0, 250.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0] {
-            let m_filt = filter_magnitude(FilterMode::LowPass6, fc, 0.8, f, sr);
+            let m_filt = filter_magnitude(FilterMode::LowPass6, fc, 0.8, OPEN_LOW_PASS_HZ, f, sr);
             let m_1p = TptOnePoleLpf::magnitude(f64::from(fc), f, sr);
             assert!(
                 (m_filt - m_1p).abs() < 1e-12,
@@ -1227,10 +1323,13 @@ mod tests {
             );
         }
         // -3.01 dB at cutoff, ~-6 dB/oct gentler than 2-pole LowPass (-12 dB/oct) at 4*fc.
-        let at_fc_db = filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, 1_000.0, sr);
+        let at_fc_db =
+            filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, OPEN_LOW_PASS_HZ, 1_000.0, sr);
         assert!((at_fc_db + 3.0103).abs() < 0.05, "at_fc_db={at_fc_db}");
-        let lp6_4k = filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, 4_000.0, sr);
-        let lp12_4k = filter_magnitude_db(FilterMode::LowPass, fc, 0.0, 4_000.0, sr);
+        let lp6_4k =
+            filter_magnitude_db(FilterMode::LowPass6, fc, 0.0, OPEN_LOW_PASS_HZ, 4_000.0, sr);
+        let lp12_4k =
+            filter_magnitude_db(FilterMode::LowPass, fc, 0.0, OPEN_LOW_PASS_HZ, 4_000.0, sr);
         assert!(
             lp6_4k > lp12_4k + 9.0,
             "1-pole LP 6dB must be much gentler at 4*fc than 2-pole LP: lp6={lp6_4k:.2} lp12={lp12_4k:.2}"
@@ -1277,10 +1376,18 @@ mod tests {
                 FilterMode::AcidLowPass,
                 FilterMode::LowPass6,
             ] {
-                let (re, im) = filter_transfer(mode, f32::NAN, f32::NAN, f64::NAN, sr);
+                let (re, im) =
+                    filter_transfer(mode, f32::NAN, f32::NAN, OPEN_LOW_PASS_HZ, f64::NAN, sr);
                 assert!(re.is_finite() && im.is_finite(), "sr={sr} mode={mode:?}");
-                let mag_db =
-                    filter_mix_magnitude_db(mode, f32::NAN, f32::NAN, f32::NAN, 1_000.0, sr);
+                let mag_db = filter_mix_magnitude_db(
+                    mode,
+                    f32::NAN,
+                    f32::NAN,
+                    OPEN_LOW_PASS_HZ,
+                    f32::NAN,
+                    1_000.0,
+                    sr,
+                );
                 assert!(mag_db.is_finite(), "sr={sr} mode={mode:?}");
             }
 
@@ -1339,7 +1446,14 @@ mod tests {
                 "sr={sr}: expected unclipped resonant peak > 4.5, got {peak}"
             );
             let measured_db = lin_to_db_f64((out_sq / in_sq).sqrt());
-            let expected_db = filter_magnitude_db(FilterMode::LowPass, 1_000.0, 0.95, 1_000.0, sr);
+            let expected_db = filter_magnitude_db(
+                FilterMode::LowPass,
+                1_000.0,
+                0.95,
+                OPEN_LOW_PASS_HZ,
+                1_000.0,
+                sr,
+            );
             assert!(
                 (measured_db - expected_db).abs() < 0.5,
                 "sr={sr}: resonant gain measured={measured_db:.2} dB vs predicted={expected_db:.2} dB"
@@ -1437,9 +1551,13 @@ mod tests {
 
     #[test]
     fn an_open_low_pass_leaves_the_sound_alone_and_opens_without_a_notch() {
-        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let rates = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
+        for (sr, top) in rates
+            .into_iter()
+            .flat_map(|sr| [(sr, OPEN_LOW_PASS_HZ), (sr, RACK_OPEN_LOW_PASS_HZ)])
+        {
             for mode in [FilterMode::LowPass, FilterMode::LowPass6] {
-                let mut circuit = FilterCircuit::new(sr, f64::from(OPEN_LOW_PASS_HZ), 0.0);
+                let mut circuit = FilterCircuit::new(sr, f64::from(top), 0.0, top);
                 for i in 0..4_800 {
                     let x = (TAU * 9_000.0 * f64::from(i) / sr).sin();
                     let frame = [0.3 + x, 0.3 - x];
@@ -1451,8 +1569,8 @@ mod tests {
                 // Opening further never makes any note quieter.
                 for freq in [1_000.0, 8_000.0, 16_000.0, sr * 0.49] {
                     let mut last = f64::NEG_INFINITY;
-                    for hz in (15_500..=18_000).step_by(10) {
-                        let db = filter_magnitude_db(mode, hz as f32, 0.0, freq, sr);
+                    for hz in (15_500..=top as u32).step_by(10) {
+                        let db = filter_magnitude_db(mode, hz as f32, 0.0, top, freq, sr);
                         assert!(db >= last - 1e-9 && db <= 1e-9, "{mode:?} {sr} {hz} {freq}");
                         last = db;
                     }
@@ -1460,7 +1578,7 @@ mod tests {
                 }
             }
             // A resonant peak stays however high it is set.
-            let peak = filter_magnitude_db(FilterMode::LowPass, 18_000.0, 0.9, 18_000.0, sr);
+            let peak = filter_magnitude_db(FilterMode::LowPass, 18_000.0, 0.9, top, 18_000.0, sr);
             assert!(peak > 12.0, "{sr}: {peak}");
         }
     }
