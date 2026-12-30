@@ -57,7 +57,7 @@ To make a bass part move around the kick, choose **Add Sidechain Duck**. Pick th
 | **Drive** | Tape, hard clipping or folding. Set Drive to zero to hear just the output trim blended by Mix. Set Mix to zero for the original signal. Tone shapes the driven part only. Turn it fully clockwise to open the filter completely. New instances start fully open. **DC Block** centers a wave that [Asymmetry has pushed to one side](03-instruments-and-assets.md#sounds-that-sit-off-center). |
 | **Chorus** | Stereo movement controlled by rate, depth, width and mix. Turn Tone down for a darker, older chorus behind a bright sound. |
 | **Delay** | Tempo-related repeats, stereo or ping-pong motion and feedback. Fully open, Tone gives you repeats as bright as the original. Turn it down and each repeat is darker than the last, so the echoes sink behind the part that made them. |
-| **Reverb** | Size, decay and damping for a shared space. |
+| **Reverb** | Size and Decay set the space. Turn Damping down and the highs die away first, as they do in a soft-furnished room. Fully open, they ring as long as everything else. |
 
 Each rack can have up to four insert effects. Voice Racks and buses can each send to up to four distinct Returns. The project limit is 24 effect devices. Reuse a Return when several parts need the same space.
 

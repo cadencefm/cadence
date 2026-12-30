@@ -54,7 +54,7 @@ An LFO or envelope **module** works inside its voice zone. A rack-level modulato
 
 Lean a Drive with Asymmetry, bias a VCA or ring two oscillators at the same pitch, and the wave no longer swings evenly around zero. That offset is part of the patch. It pushes the next Drive harder on one side, and it can hold a filter or VCA open when you patch it to CV. Cadence leaves it alone.
 
-An offset has no pitch, but it uses up level and can thump when a note starts or stops. If you hear a thump or lose headroom, turn on **DC Block** on Out, or on the Drive that causes it. It centers the wave and leaves the notes as they are, with a gentle roll-off below 20 Hz. Leave it off for a kick or sub you want untouched all the way down.
+An offset has no pitch, but it uses up level and can thump when a note starts or stops. If you hear a thump or lose headroom, turn on **DC Block** on the Drive that causes it. It centers what Drive adds and leaves the clean sound under it alone. **DC Block** on Out centers the whole zone, whatever caused the offset, with a gentle roll-off below 20 Hz. Leave that one off for a kick or sub you want untouched all the way down.
 
 ## Zones
 
