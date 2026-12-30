@@ -638,6 +638,7 @@ mod tests {
             cursor: 1,
             scroll_offset: None,
             preview: "Midnight Pulse · 124 BPM".into(),
+            preview_tone: FileHubBadgeTone::Focus,
             export_summary: None,
         };
         let mut dl_q = DisplayList::new(760.0, 560.0, 1.0);
@@ -677,7 +678,7 @@ mod tests {
                 badge_tone: FileHubBadgeTone::Playhead,
                 label: "Output Path".into(),
                 value: "/Users/studio/projects/cadence/workspace/examples/midnight-pulse/midnight-pulse.wav".into(),
-                detail: "16-bit PCM stereo WAV · e edit path · F Finder Save".into(),
+                detail: "24-bit stereo WAV".into(),
                 selected: true,
                 is_action: false,
                 is_dir: false,
@@ -685,6 +686,7 @@ mod tests {
             cursor: 0,
             scroll_offset: None,
             preview: "Ready to render".into(),
+            preview_tone: FileHubBadgeTone::Focus,
             export_summary: None,
         };
         let mut dl_e = DisplayList::new(760.0, 560.0, 1.0);

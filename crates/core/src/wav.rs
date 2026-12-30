@@ -209,7 +209,13 @@ fn fmt_chunk(spec: WavSpec, channels: u16, block: u16) -> Vec<u8> {
     body.extend_from_slice(&block.to_le_bytes());
     body.extend_from_slice(&bits.to_le_bytes());
     if extensible {
-        let speakers = (1_u32 << channels) - 1;
+        const LEFT_AND_RIGHT: u32 = 0b11;
+        const CENTER: u32 = 0b100;
+        let speakers = match channels {
+            1 => CENTER,
+            2 => LEFT_AND_RIGHT,
+            _ => 0,
+        };
         body.extend_from_slice(&22_u16.to_le_bytes());
         body.extend_from_slice(&bits.to_le_bytes());
         body.extend_from_slice(&speakers.to_le_bytes());
@@ -309,6 +315,18 @@ mod tests {
         ] {
             let kept = kept(format);
             assert!((kept - 1.0).abs() < 0.1, "{format:?} kept {kept}");
+        }
+    }
+
+    #[test]
+    fn mono_plays_from_the_middle_and_stereo_from_both_sides() {
+        fn speakers<const N: usize>(format: WavFormat) -> u32 {
+            let (bytes, _) = write(format, &[[0.5; N]]);
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap())
+        }
+        for format in [WavFormat::Pcm24, WavFormat::Float32] {
+            assert_eq!(speakers::<1>(format), 0x4, "front center");
+            assert_eq!(speakers::<2>(format), 0x1 | 0x2, "front left and right");
         }
     }
 
