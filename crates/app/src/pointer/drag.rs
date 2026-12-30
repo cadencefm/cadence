@@ -282,6 +282,7 @@ impl DragOp {
         let Some(node) = app.selected_node() else {
             return Ok(Outcome::default());
         };
+        app.hold_shown_pitches();
         let key = app.input().drag().key(CoalesceKey::NodeStep {
             node,
             scope: app.workspace().pattern_scope(),

@@ -114,6 +114,10 @@ mod output {
             self.app.pattern_pitch_scroll()
         }
 
+        pub(super) fn pitches_held(&self) -> bool {
+            self.app.pitches_held()
+        }
+
         pub(super) fn changed(&self) -> bool {
             self.result.changed
         }

@@ -168,11 +168,11 @@ impl App {
     }
 
     pub(crate) fn undo(&mut self) -> Result<Outcome> {
-        self.step_history(HistoryStep::Undo)
+        self.showing_chosen_note(|app| app.step_history(HistoryStep::Undo))
     }
 
     pub(crate) fn redo(&mut self) -> Result<Outcome> {
-        self.step_history(HistoryStep::Redo)
+        self.showing_chosen_note(|app| app.step_history(HistoryStep::Redo))
     }
 
     pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {

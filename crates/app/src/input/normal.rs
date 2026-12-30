@@ -173,11 +173,13 @@ impl App {
                 ..
             } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                    self.hold_shown_pitches();
                     self.focus_material_voice(step, voice);
                 }
             }
             HoveredEntity::PatternStep { node_id, step } => {
                 if self.selected_node() == Some(node_id) && !self.has_pattern_multi_selection() {
+                    self.hold_shown_pitches();
                     self.set_cursor(step);
                 }
             }

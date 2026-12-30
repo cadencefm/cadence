@@ -4244,6 +4244,7 @@ struct NoteDrag {
     controller: PointerController,
     frame: FrameView,
     drawn: DisplayList,
+    height: f32,
     mods: PointerMods,
 }
 
@@ -4253,6 +4254,10 @@ type Rows = (u8, u8, f32);
 impl NoteDrag {
     /// A 16-step phrase in D minor with these `(step, pitch)` notes.
     fn new(notes: &[(u32, u8)], zoom: f32, scroll: isize) -> Self {
+        Self::in_window(900.0, notes, zoom, scroll)
+    }
+
+    fn in_window(height: f32, notes: &[(u32, u8)], zoom: f32, scroll: isize) -> Self {
         use cadence_core::material::{NodeBody, NoteEvent};
         let mut project = Project::empty();
         project.root_midi = 62;
@@ -4279,25 +4284,33 @@ impl NoteDrag {
         })
         .unwrap();
         app.scroll_deck(DeckKind::Pattern, 0.0, scroll as f32);
-        let (frame, drawn) = Self::draw(&app);
+        let (frame, drawn) = Self::draw(&app, height);
         Self {
             app,
             id,
             controller: PointerController::new(),
             frame,
             drawn,
+            height,
             mods: PointerMods::default(),
         }
     }
 
-    fn draw(app: &App) -> (FrameView, DisplayList) {
+    fn draw(app: &App, height: f32) -> (FrameView, DisplayList) {
         let frame = snapshot_frame(app);
-        let drawn = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+        let drawn = build_display_list(&frame, 1440.0, height, 1.0, &Theme::cadence_dark());
         (frame, drawn)
     }
 
     fn redraw(&mut self) {
-        (self.frame, self.drawn) = Self::draw(&self.app);
+        (self.frame, self.drawn) = Self::draw(&self.app, self.height);
+        self.controller
+            .sync_hover_with_app(&mut self.app, &self.frame, self.drawn.hits());
+    }
+
+    fn key(&mut self, key: &str) {
+        self.app.press_keys([key]).unwrap();
+        self.redraw();
     }
 
     fn send(&mut self, event: PointerEvent) {
@@ -4349,7 +4362,7 @@ impl NoteDrag {
     }
 
     fn layout(&self) -> crate::decks::pattern::PianoRollPitchLayout {
-        let (frame, drawn) = Self::draw(&self.app);
+        let (frame, drawn) = Self::draw(&self.app, self.height);
         let roll = drawn
             .hits()
             .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
@@ -4481,6 +4494,59 @@ fn a_wheel_turned_during_a_note_drag_leaves_the_note_under_the_hand() {
     assert_eq!(drag.rows(), turned);
     assert_eq!(drag.pitches()[0], drag.layout().midi_at_y(y));
     assert_ne!(drag.pitches()[0], 60);
+}
+
+#[test]
+fn framing_the_lens_during_a_note_drag_leaves_the_note_under_the_hand() {
+    for key in ["f", "Ctrl+0"] {
+        let mut drag = NoteDrag::new(&[(0, 60), (4, 64)], 1.6, 0);
+        let roll = drag.roll();
+        let [x, _] = drag.press(0, 60);
+        drag.move_to(x, roll.y - 300.0);
+        drag.redraw();
+        assert_ne!(drag.app.pattern_pitch_scroll(), 0);
+        drag.key(key);
+        assert_eq!(drag.app.pattern_pitch_scroll(), 0, "{key}");
+        let framed = drag.rows();
+        let y = roll.y + roll.h * 0.4;
+        drag.move_to(x, y);
+        drag.redraw();
+        assert_eq!(drag.rows(), framed, "{key}");
+        assert_eq!(drag.pitches()[0], drag.layout().midi_at_y(y), "{key}");
+    }
+}
+
+#[test]
+fn a_note_dragged_down_from_a_lens_scrolled_beyond_the_highest_pitch_brings_it_along() {
+    let mut drag = NoteDrag::new(&[(0, 120)], 1.6, -60);
+    let (bottom, _, row_h) = drag.rows();
+    let roll = drag.roll();
+    let [x, _] = drag.press(0, 120);
+    drag.move_to(x, roll.bottom() + 0.5 * row_h);
+    drag.redraw();
+    let pitch = drag.pitches()[0];
+    assert_eq!(pitch, bottom - 1);
+    assert!(drag.layout().shown.shows(pitch));
+}
+
+#[test]
+fn undoing_a_note_drag_shows_the_note_in_a_lens_too_short_for_every_row() {
+    let mut drag = NoteDrag::in_window(420.0, &[(0, 66), (4, 24), (8, 108)], 1.0, 0);
+    let [x, y] = drag.press(0, 66);
+    let (bottom, top, row_h) = drag.rows();
+    drag.move_to(x, y - 2.0 * row_h);
+    drag.button([x, y - 2.0 * row_h], false);
+    drag.redraw();
+    assert_eq!(drag.pitches(), [68, 24, 108]);
+    // Half a lens away: gone from view, though still among all the pitches the phrase spans.
+    drag.app
+        .scroll_deck(DeckKind::Pattern, 0.0, f32::from(top - bottom) / 2.0 + 4.0);
+    drag.redraw();
+    let shown = |drag: &NoteDrag, pitch| drag.layout().shown.shows(pitch);
+    assert!(!shown(&drag, 66) && !shown(&drag, 68), "{:?}", drag.rows());
+    drag.key("Ctrl+z");
+    assert_eq!(drag.pitches(), [66, 24, 108]);
+    assert!(shown(&drag, 66), "{:?}", drag.rows());
 }
 
 #[test]

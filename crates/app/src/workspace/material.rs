@@ -2,6 +2,7 @@
 use super::{DeckState, EditScope, Target, TileId, Workspace};
 use crate::layout::{Deck, MaterialEditScope, MaterialOccurrence, MaterialRackTab};
 use crate::selection::PatternSelection;
+use crate::view::RollHeight;
 use crate::{DeckKind, Id, NodeType, Project};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
@@ -427,6 +428,12 @@ impl Workspace {
     /// Keep showing `window` until the lens changes material or its zoom is reset.
     pub(crate) fn hold_pitches(&mut self, node: Id, scope: EditScope, window: PitchWindow) {
         self.pattern_state_mut().position.held_pitches = Some((node, scope, window));
+    }
+
+    pub(crate) fn set_roll_height(&mut self, tile: TileId, height: RollHeight) {
+        if let Some(state) = self.material_viewport_mut(Some(tile)) {
+            state.roll_height = Some(height);
+        }
     }
 
     pub(crate) fn remember_click(&mut self, click: ClickedNote) {

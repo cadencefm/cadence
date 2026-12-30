@@ -1440,23 +1440,115 @@ fn a_note_chosen_without_the_pointer_comes_back_into_view_after_the_lens_has_scr
     assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
     assert_eq!(pitch_window(&app), fitted);
 
-    // A key that chooses no note leaves the lens alone. Undoing the drag brings its note back.
-    app.apply_pointer_op(DragOp::MovePatternNote {
-        from: PatternNoteSource::Hit {
-            step: 0,
-            midi: 60,
-            voice: 0,
-        },
-        to_step: 0,
-        to_midi: 110,
-    })
-    .unwrap();
-    assert_eq!(scroll(&mut app, -20), -20);
-    app.press_keys(["Shift+Space"]).unwrap();
-    assert_eq!(app.pattern_pitch_scroll(), -20);
-    app.press_keys(["Ctrl+z"]).unwrap();
-    assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
-    assert_eq!(pitch_window(&app), fitted);
+    // A key that chooses no note leaves the lens alone. Undoing the drag brings its note back,
+    // whichever way it is asked for.
+    let undo: [fn(&mut App); 2] = [
+        |app| drop(app.press_keys(["Ctrl+z"]).unwrap()),
+        |app| drop(app.apply(Action::Undo).unwrap()),
+    ];
+    for undo in undo {
+        app.apply_pointer_op(DragOp::MovePatternNote {
+            from: PatternNoteSource::Hit {
+                step: 0,
+                midi: 60,
+                voice: 0,
+            },
+            to_step: 0,
+            to_midi: 110,
+        })
+        .unwrap();
+        assert_eq!(scroll(&mut app, -20), -20);
+        app.press_keys(["Shift+Space"]).unwrap();
+        assert_eq!(app.pattern_pitch_scroll(), -20);
+        undo(&mut app);
+        assert_eq!((app.cursor(), app.pattern_pitch_scroll()), (0, 0));
+        assert_eq!(pitch_window(&app), fitted);
+    }
+}
+
+#[test]
+fn no_gesture_over_the_notes_moves_the_rows_under_the_hand() {
+    use crate::pointer::{HoveredContext, HoveredEntity};
+    let point = |app: &mut App, note: bool| {
+        let node_id = app.selected_node().unwrap();
+        let entity = if note {
+            HoveredEntity::PatternNote {
+                node_id,
+                step: 8,
+                voice: 0,
+            }
+        } else {
+            HoveredEntity::PatternStep { node_id, step: 8 }
+        };
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [0.0, 0.0],
+            tile: app.layout().find_kind(DeckKind::Pattern),
+            deck: Some(DeckKind::Pattern),
+            entity: Some(entity),
+            param: None,
+            radial_target: None,
+        }));
+    };
+    type Gesture<'a> = (&'a str, Box<dyn Fn(&mut App) + 'a>);
+    let op = |op: PointerOp| -> Box<dyn Fn(&mut App)> {
+        Box::new(move |app| drop(app.apply_pointer_op(op.clone()).unwrap()))
+    };
+    let mut gestures: Vec<Gesture> = vec![
+        (
+            "ruler",
+            op(MaterialOp::SelectPatternStep { step: 8 }.into()),
+        ),
+        (
+            "ruler drag",
+            op(MaterialOp::MarqueeSelectPatternSteps {
+                start_step: 8,
+                end_step: 9,
+            }
+            .into()),
+        ),
+        (
+            "ruler Shift+click",
+            op(MaterialOp::ExtendPatternStepSelection { step: 8 }.into()),
+        ),
+        (
+            "velocity",
+            op(DragOp::SetPatternNoteVelocity {
+                step: 8,
+                voice: 0,
+                velocity: 0.3,
+            }
+            .into()),
+        ),
+        (
+            "length",
+            op(DragOp::SetPatternNoteGate {
+                step: 8,
+                voice: 0,
+                gate: 2.0,
+            }
+            .into()),
+        ),
+    ];
+    for key in ["q", "x", "e", "w", "s", "a", "r"] {
+        for note in [true, false] {
+            gestures.push((
+                key,
+                Box::new(move |app| {
+                    point(app, note);
+                    app.press_keys([key]).unwrap();
+                }),
+            ));
+        }
+    }
+    for (name, gesture) in gestures {
+        let mut app = phrase_app(&[(0, 60), (4, 66), (8, 84)]);
+        let shown = pitch_window(&app);
+        gesture(&mut app);
+        // Extending a selection leaves the cursor where the selection started.
+        let cursor = if name == "ruler Shift+click" { 0 } else { 8 };
+        assert_eq!(app.cursor(), cursor, "{name}");
+        assert_eq!(pitch_window(&app), shown, "{name}");
+    }
 }
 
 #[test]

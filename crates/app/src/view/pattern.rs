@@ -576,6 +576,34 @@ fn append_sub_notes(
     sub_notes[start..].sort_by(|a, b| a.offset.total_cmp(&b.offset));
 }
 
+/// Height of a Notes lens, counted in the smallest rows that can still be read and grabbed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RollHeight(f32);
+
+impl RollHeight {
+    /// The tallest a zoomed row gets, in smallest rows.
+    const TALLEST_ROW: f32 = 9.6;
+
+    pub fn new(smallest_rows: f32) -> Self {
+        Self(smallest_rows.max(1.0))
+    }
+
+    /// Height of each of `rows`, in smallest rows. They share the lens evenly until zoomed.
+    pub fn row(self, rows: usize, v_zoom: f32) -> f32 {
+        let even = (self.0 / rows.max(1) as f32).max(1.0);
+        if (v_zoom - 1.0).abs() <= 1e-4 {
+            even
+        } else {
+            (even * v_zoom).clamp(1.0, Self::TALLEST_ROW)
+        }
+    }
+
+    /// How many of `rows` fit from top to bottom.
+    pub fn fitting(self, rows: usize, v_zoom: f32) -> usize {
+        (self.0 / self.row(rows, v_zoom) + 1e-3).floor().max(1.0) as usize
+    }
+}
+
 /// The rows of a Notes lens that show, when only some of them fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PitchRows {
@@ -1372,10 +1400,7 @@ impl App {
     /// the pointer.
     pub(crate) fn hold_shown_pitches(&mut self) {
         let scope = self.workspace().pattern_scope();
-        let Some(node) = self.selected_node().filter(|&node| {
-            let position = &self.workspace().pattern_state().position;
-            position.held_pitches(node, scope).is_none()
-        }) else {
+        let Some(node) = self.selected_node().filter(|_| !self.pitches_held()) else {
             return;
         };
         if let Some((window, _)) = self.shown_pitches() {
@@ -1397,16 +1422,19 @@ impl App {
 
     /// The selected note, while the Notes lens is held or scrolled.
     fn chosen_note(&self) -> Option<ChosenNote> {
-        let (node, scope) = (self.selected_node()?, self.workspace().pattern_scope());
+        let node = self.selected_node()?;
         let state = self.workspace().pattern_state();
         let scroll = state.pattern_pitch_scroll;
-        if scroll == 0 && state.position.held_pitches(node, scope).is_none() {
+        if scroll == 0 && !self.pitches_held() {
             return None;
         }
         let (PitchWindow { range, center }, midi) = self.shown_pitches()?;
         let midi = midi?;
-        let rows = f32::from(range.1.saturating_sub(range.0)) + 1.0;
-        let fitting = (rows / state.pattern_v_zoom().max(1.0)).floor().max(1.0) as usize;
+        let rows = usize::from(range.1.saturating_sub(range.0)) + 1;
+        let height = state
+            .roll_height
+            .unwrap_or_else(|| RollHeight::new(rows as f32));
+        let fitting = height.fitting(rows, state.pattern_v_zoom());
         Some(ChosenNote {
             node,
             step: self.cursor(),

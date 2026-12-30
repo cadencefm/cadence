@@ -758,6 +758,7 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
+        hits.report_drawn_sizes(app);
         let now = Instant::now();
         let mut combined = PointerResult::default();
         let mut run = |ctrl: &mut Self, ev: PointerEvent| {
@@ -905,6 +906,7 @@ impl PointerController {
 
     /// Synchronize cached hover state and update the app’s [`HoveredContext`](cadence_app::pointer::HoveredContext).
     pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
+        hits.report_drawn_sizes(app);
         let next_sig = match frame.overlay.as_ref() {
             Some(OverlayView::Radial(_)) => frame.overlay_stamp.clone(),
             _ => None,

@@ -17,11 +17,14 @@ use cadence_app::layout::{MaterialRackTab, TileId};
 use cadence_app::view::ValueTrace;
 use cadence_app::view::{
     midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
-    PatternDeckView, PatternPlayhead, PitchRows, PlaybackUse, TransformStageView, UiModeKind,
-    ValueUnit,
+    PatternDeckView, PatternPlayhead, PitchRows, PlaybackUse, RollHeight, TransformStageView,
+    UiModeKind, ValueUnit,
 };
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
+
+/// The least height a pitch row can have and still be read and grabbed.
+const MIN_PITCH_ROW_H: f32 = 5.0;
 
 /// Shared Piano Roll pitch-row layout calculator composed by both `decks/pattern.rs` rendering
 /// and `pointer.rs` coordinate hit-testing (`pattern_midi_at_y`).
@@ -72,13 +75,9 @@ impl PianoRollPitchLayout {
             1.0
         };
         let grid_h = grid.h.max(1.0);
-        let base_row_h = (grid_h / rows as f32).max(5.0);
-        let row_h = if (vz - 1.0).abs() <= 1e-4 {
-            base_row_h
-        } else {
-            (base_row_h * vz).clamp(5.0, 48.0)
-        };
-        let fitting = (grid_h / row_h + 1e-3).floor().max(1.0) as usize;
+        let height = Self::height(grid);
+        let row_h = height.row(rows, vz) * MIN_PITCH_ROW_H;
+        let fitting = height.fitting(rows, vz);
         let shown = PitchRows::new(pitch_range, center, fitting, pitch_scroll);
         Self {
             shown,
@@ -87,6 +86,10 @@ impl PianoRollPitchLayout {
             grid_h,
             row_h,
         }
+    }
+
+    fn height(grid: Rect) -> RollHeight {
+        RollHeight::new(grid.h.max(1.0) / MIN_PITCH_ROW_H)
     }
 
     #[inline]
@@ -1437,6 +1440,8 @@ fn draw_notes_roll(
     });
     let pitch_layout =
         PianoRollPitchLayout::new(pitch_range, grid, v_zoom, pitch_center, pitch_scroll);
+    dl.hits
+        .record_roll_height(PianoRollPitchLayout::height(grid));
     let (lo, hi) = pitch_layout.shown.range;
     let rows = pitch_layout.rows;
     let row_h = pitch_layout.row_h;

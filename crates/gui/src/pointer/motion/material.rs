@@ -47,6 +47,10 @@ impl RollGrip {
         v_zoom: f32,
         out: &mut Output,
     ) -> Option<u8> {
+        if !out.pitches_held() {
+            // The lens was framed again during the drag, and starts over from there.
+            self.reached = 0;
+        }
         let scroll = out.pitch_scroll() - self.reached;
         let rows = PianoRollPitchLayout::from_view(self.body, view, v_zoom, scroll)?;
         let (midi, top) = rows.reach(y, pitches);

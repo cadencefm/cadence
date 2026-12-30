@@ -138,7 +138,9 @@ pub enum MaterialOp {
 impl MaterialOp {
     pub(super) fn dispatch(self, app: &mut App) -> Result<Outcome> {
         match self {
-            Self::SelectPatternStep { step } => app.pick_material(step, MaterialPick::Step),
+            Self::SelectPatternStep { step } => {
+                app.click_notes(|app| app.pick_material(step, MaterialPick::Step))
+            }
             Self::SelectPatternNote { step, voice } => {
                 app.click_notes(|app| app.pick_material(step, MaterialPick::Voice(voice)))
             }
@@ -165,7 +167,9 @@ impl MaterialOp {
                 end_step,
             } => {
                 app.suspend_follow();
-                app.select_material_range(MaterialRange::Steps(start_step, end_step));
+                app.click_notes(|app| {
+                    app.select_material_range(MaterialRange::Steps(start_step, end_step))
+                });
                 Ok(Outcome::default())
             }
             Self::ExtendPatternNoteSelection { step, midi } => {
@@ -177,7 +181,7 @@ impl MaterialOp {
             }
             Self::ExtendPatternStepSelection { step } => {
                 app.suspend_follow();
-                app.select_material_range(MaterialRange::ExtendSteps(step));
+                app.click_notes(|app| app.select_material_range(MaterialRange::ExtendSteps(step)));
                 Ok(Outcome::default())
             }
             Self::DuplicatePatternMultiNotes {
