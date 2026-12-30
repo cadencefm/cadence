@@ -13,6 +13,7 @@ use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::RackPatch;
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
+use cadence_core::wav::WavFormat;
 use cadence_gui::headless::{distinct_pixel_ratio, HeadlessGpu};
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
@@ -475,6 +476,7 @@ pub fn write_test_wav(path: &Path, frames: usize, sample_rate: u32) {
         &samples,
         None,
         sample_rate,
+        WavFormat::Pcm16 { dither: false },
         &SampleMetadata::default(),
     )
     .unwrap_or_else(|e| panic!("writing test WAV {}: {e:#}", path.display()));

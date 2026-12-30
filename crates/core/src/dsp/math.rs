@@ -996,6 +996,13 @@ pub fn quantize_pcm_i16(sample: f32) -> i16 {
     (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
 }
 
+/// The level a 16-bit sample stands for, where 1.0 is full scale. The inverse of
+/// [`quantize_pcm_i16`].
+#[inline]
+pub fn pcm_i16_level(sample: i16) -> f64 {
+    f64::from(sample) / f64::from(i16::MAX)
+}
+
 /// Quantize a single 32-bit float sample at the final 24-bit PCM WAV boundary.
 ///
 /// Sanitizes non-finite values to `0.0`, hard-clamps to `[-1.0, 1.0]`, and rounds

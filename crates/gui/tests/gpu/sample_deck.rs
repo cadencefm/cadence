@@ -13,6 +13,7 @@ use cadence_core::runtime::{
     InputMonitorMode,
 };
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice};
+use cadence_core::wav::WavFormat;
 use cadence_gui::decks::build_display_list;
 use cadence_gui::hit::{HitTarget, SampleHit};
 use cadence_gui::theme::Theme;
@@ -76,7 +77,15 @@ fn write_visual_break_wav(path: &Path) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
-    write_wav_with_metadata(path, &left, Some(&right), sr, &meta).unwrap();
+    write_wav_with_metadata(
+        path,
+        &left,
+        Some(&right),
+        sr,
+        WavFormat::Pcm16 { dither: false },
+        &meta,
+    )
+    .unwrap();
 }
 
 fn sample_rack(tmp: &TempTestDir) -> (cadence_app::App, u64, u16, u16) {

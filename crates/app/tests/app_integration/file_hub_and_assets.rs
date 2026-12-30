@@ -109,10 +109,14 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     .unwrap();
     app.reload_presets();
 
-    // 1. Export tab preview copy describes the 32-bit float mix path accurately.
+    // 1. The Export tab says what it is about to write.
     app.open_file_hub(FileHubTab::Export);
     let fh_exp = file_hub_view(&app);
-    assert!(fh_exp.preview.contains("32-bit float mix"));
+    assert!(fh_exp.preview.starts_with("Ready to render"));
+    assert!(fh_exp
+        .rows
+        .iter()
+        .any(|row| row.detail == "24-bit stereo WAV"));
     app.press_keys(["Esc"]).unwrap();
 
     // 2. Load a Take via Action::LoadTake (purely over MemoryHostIo) and Save a Take via FileHub Save tab.

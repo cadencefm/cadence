@@ -51,7 +51,12 @@ impl App {
         )
     }
 
-    pub(crate) fn apply_export(&mut self, to: &Destination, bars: Option<u32>) -> Result<Outcome> {
+    pub(crate) fn apply_export(
+        &mut self,
+        to: &Destination,
+        bars: Option<u32>,
+        format: WavFormat,
+    ) -> Result<Outcome> {
         let scope = if bars.is_some() {
             ExportScopeKind::CustomBars
         } else {
@@ -62,6 +67,7 @@ impl App {
             ExportMode::MasterWav,
             scope,
             bars.unwrap_or_default(),
+            format,
             self.effective_audio_sample_rate(0),
         )?;
         self.save(export, Consent::from_script(to))

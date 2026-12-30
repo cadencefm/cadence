@@ -246,6 +246,7 @@ mod tests {
     use super::*;
     use crate::recipes::{KITS, SAMPLE_RATE};
     use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+    use cadence_core::wav::WavFormat;
 
     #[test]
     fn only_checkout_pcm_can_differ_by_a_quantization_step() {
@@ -260,6 +261,7 @@ mod tests {
                 &[f32::from(pcm) / f32::from(i16::MAX)],
                 None,
                 SAMPLE_RATE,
+                WavFormat::Pcm16 { dither: false },
                 &meta,
             )
             .unwrap()

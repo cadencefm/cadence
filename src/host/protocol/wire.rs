@@ -17,6 +17,7 @@ use cadence_core::params::ValueMode;
 use cadence_core::rack::{InPort, ModuleKindTag, RackTemplate, SampleLoopMode};
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use cadence_core::store::Destination;
+use cadence_core::wav::{WavDepth, WavFormat};
 use cadence_formats::dto::inspect::EventKeyDto;
 use cadence_formats::dto::project::{
     ConductorSlotsDto, ContextModeDto, EditDto, KeyDto, LaunchableDto, NodeBodyDto, TransformOpDto,
@@ -30,6 +31,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 
 use cadence_formats::dto::deserialize_double_option;
+
+fn default_true() -> bool {
+    true
+}
 
 // ─── Small App-Layer Wire Enums ─────────────────────────────────────────────
 
@@ -1124,6 +1129,10 @@ pub enum ActionDto {
         replace: bool,
         #[serde(default)]
         bars: Option<u32>,
+        #[serde(default)]
+        depth: ChoiceDto<WavDepth>,
+        #[serde(default = "default_true")]
+        dither: bool,
     },
     AddLaunchable {
         lane: Id,
@@ -2065,10 +2074,12 @@ impl From<&Action> for ActionDto {
             Action::New { title } => Self::New {
                 title: title.clone(),
             },
-            Action::Export { to, bars } => Self::Export {
+            Action::Export { to, bars, format } => Self::Export {
                 path: to.path().into(),
                 replace: to.replaces(),
                 bars: *bars,
+                depth: format.depth().into(),
+                dither: *format != WavFormat::Pcm16 { dither: false },
             },
             Action::AddLaunchable { lane, entry } => Self::AddLaunchable {
                 lane: *lane,
@@ -2925,9 +2936,12 @@ impl TryFrom<ActionDto> for Action {
                 path,
                 replace,
                 bars,
+                depth,
+                dither,
             } => Self::Export {
                 to: destination(path, replace),
                 bars,
+                format: WavFormat::new(depth.into_inner(), dither),
             },
             ActionDto::AddLaunchable { lane, entry } => Self::AddLaunchable {
                 lane,
@@ -3574,6 +3588,27 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_scripted_export_is_24_bit_and_a_16_bit_one_dithered_unless_told_otherwise() {
+        let format = |fields: &str| {
+            let json = format!(r#"{{"op":"export","path":"song.wav"{fields}}}"#);
+            match parse_action_json(&json).unwrap() {
+                Action::Export { format, .. } => format,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(format(""), WavFormat::Pcm24);
+        assert_eq!(
+            format(r#","depth":"16_bit""#),
+            WavFormat::Pcm16 { dither: true }
+        );
+        assert_eq!(
+            format(r#","depth":"16_bit","dither":false"#),
+            WavFormat::Pcm16 { dither: false }
+        );
+        assert_eq!(format(r#","depth":"32_bit_float""#), WavFormat::Float32);
     }
 
     #[test]

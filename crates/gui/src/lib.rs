@@ -1813,9 +1813,16 @@ mod tests {
         use cadence_core::config::UserConfig;
         use cadence_core::mixer::LiveFlags;
         use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+        use cadence_core::wav::WavFormat;
         let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new("/song"));
         let meta = SampleMetadata::default();
-        let sound = encode_wav_with_metadata_bytes(&vec![0.1; 960_000], None, 48_000, &meta);
+        let sound = encode_wav_with_metadata_bytes(
+            &vec![0.1; 960_000],
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &meta,
+        );
         io.insert_file("/song/samples/long.wav", sound.unwrap());
         let path = PathBuf::from("/song/project.json");
         let library = io.discover_samples(&[], Some(&path), &UserConfig::default());

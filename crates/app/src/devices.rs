@@ -4,7 +4,8 @@ use crate::preferences::InputEdit;
 use crate::*;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioDeviceInfo, AudioHealth, AudioInputMode, AudioInventory,
-    InputMonitorMode, STANDARD_BUFFER_SIZES, STANDARD_SAMPLE_RATES,
+    InputMonitorMode, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE, STANDARD_BUFFER_SIZES,
+    STANDARD_SAMPLE_RATES,
 };
 
 cadence_core::define_choice_enum! {
@@ -207,6 +208,22 @@ impl App {
                 rates.push(cur);
             }
         }
+        rates.sort_unstable();
+        rates.dedup();
+        rates
+    }
+
+    /// Rates a song can be exported at: the usual ones, and the audio device's if a file can have
+    /// it.
+    pub(crate) fn export_sample_rates(&self) -> Vec<u32> {
+        let mut rates = vec![
+            44_100,
+            48_000,
+            96_000,
+            self.effective_audio_sample_rate(0),
+            self.config().export_sample_rate,
+        ];
+        rates.retain(|rate| (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(rate));
         rates.sort_unstable();
         rates.dedup();
         rates

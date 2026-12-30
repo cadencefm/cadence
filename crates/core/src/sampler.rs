@@ -4,12 +4,14 @@
 
 mod pcm;
 
+use crate::wav::{WavFormat, WavSpec, WavWriter};
 use anyhow::{ensure, Context, Result};
 use pcm::DecodedPcm;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use symphonia::core::{
@@ -22,8 +24,13 @@ use symphonia::core::{
 
 pub const PEAK_BINS: usize = 512;
 pub const MAX_SAMPLE_SLICES: usize = 64;
-pub const MAX_SAMPLE_FILE_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_DECODED_SAMPLES: usize = 128 * 1024 * 1024 / std::mem::size_of::<f32>();
+/// Rates a recording can have, whether Cadence reads the file or writes it.
+pub const SAMPLE_RATES: RangeInclusive<u32> = 4_000..=384_000;
+/// The longest recording that loads still fits once an edit makes it 32-bit float, with a megabyte
+/// for its markers and other chunks.
+pub const MAX_SAMPLE_FILE_BYTES: u64 = (MAX_DECODED_BYTES + 1024 * 1024) as u64;
+const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DECODED_SAMPLES: usize = MAX_DECODED_BYTES / std::mem::size_of::<f32>();
 const MAX_LIBRARY_ENTRIES: usize = 25_000;
 const MAX_LIBRARY_SCAN_ITEMS: usize = 100_000;
 pub const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
@@ -661,97 +668,61 @@ pub fn update_wav_riff_metadata_bytes(
     Ok(out)
 }
 
-/// Encode a mono (`right: None`) or stereo (`right: Some(..)`) 16-bit PCM RIFF WAVE payload
-/// in memory with embedded RIFF `inst` (root, fine tune, key & velocity range), `smpl`
-/// (MIDI unity note, pitch fraction, optional loop points), and `cue ` / `LIST(adtl)`
-/// slice marker chunks.
+/// Encode a mono (`right: None`) or stereo WAV in memory, followed by its root, tuning, key and
+/// velocity ranges, loop and slice markers.
 pub fn encode_wav_with_metadata_bytes(
     left: &[f32],
     right: Option<&[f32]>,
     sample_rate: u32,
+    format: WavFormat,
     meta: &SampleMetadata,
 ) -> Result<Vec<u8>> {
-    ensure!(
-        (crate::runtime::MIN_AUDIO_SAMPLE_RATE..=crate::runtime::MAX_AUDIO_SAMPLE_RATE)
-            .contains(&sample_rate),
-        "WAV sample rate {sample_rate} must be within {}..={} Hz",
-        crate::runtime::MIN_AUDIO_SAMPLE_RATE,
-        crate::runtime::MAX_AUDIO_SAMPLE_RATE
-    );
-    ensure!(!left.is_empty(), "Cannot write zero-frame WAV file");
-    if let Some(r) = right {
-        ensure!(
-            r.len() == left.len(),
-            "Stereo WAV channel length mismatch ({} vs {})",
-            left.len(),
-            r.len()
-        );
-    }
-    let channels: u16 = if right.is_some() { 2 } else { 1 };
     let frames = left.len();
-    let data_bytes = frames
-        .checked_mul(usize::from(channels))
-        .and_then(|n| n.checked_mul(2))
-        .context("WAV PCM size overflow")?;
-    let meta_chunks = encode_riff_metadata_chunks(sample_rate, frames, meta);
-    let total_len = 12 + (8 + 16) + (8 + data_bytes) + meta_chunks.len();
+    let spec = WavSpec {
+        format,
+        sample_rate,
+        frames: frames as u64,
+        dither_stream: 0,
+    };
+    let chunks = encode_riff_metadata_chunks(sample_rate, frames, meta);
+    let bytes = match right {
+        None => {
+            let mut wav = WavWriter::<_, 1>::new(Vec::new(), spec, &chunks)?;
+            for &sample in left {
+                wav.write_frame([sample])?;
+            }
+            wav.finish()?
+        }
+        Some(right) => {
+            ensure!(
+                right.len() == frames,
+                "Stereo WAV channel length mismatch ({frames} vs {})",
+                right.len()
+            );
+            let mut wav = WavWriter::<_, 2>::new(Vec::new(), spec, &chunks)?;
+            for (&left, &right) in left.iter().zip(right) {
+                wav.write_frame([left, right])?;
+            }
+            wav.finish()?
+        }
+    };
     ensure!(
-        total_len as u64 <= MAX_SAMPLE_FILE_BYTES,
+        bytes.len() as u64 <= MAX_SAMPLE_FILE_BYTES,
         "WAV exceeds maximum sample size"
     );
-
-    let mut buf = Vec::with_capacity(total_len);
-
-    // RIFF WAVE header
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&((total_len - 8) as u32).to_le_bytes());
-    buf.extend_from_slice(b"WAVE");
-
-    // `fmt ` chunk (16-bit PCM)
-    let block_align = channels * 2;
-    let byte_rate = sample_rate * u32::from(block_align);
-    buf.extend_from_slice(b"fmt ");
-    buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    buf.extend_from_slice(&channels.to_le_bytes());
-    buf.extend_from_slice(&sample_rate.to_le_bytes());
-    buf.extend_from_slice(&byte_rate.to_le_bytes());
-    buf.extend_from_slice(&block_align.to_le_bytes());
-    buf.extend_from_slice(&16u16.to_le_bytes());
-
-    // `data` chunk
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    let to_i16 = |s: f32| -> i16 {
-        (crate::dsp::math::sanitize_sample(s).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
-    };
-    if let Some(r) = right {
-        for i in 0..frames {
-            buf.extend_from_slice(&to_i16(left[i]).to_le_bytes());
-            buf.extend_from_slice(&to_i16(r[i]).to_le_bytes());
-        }
-    } else {
-        for &s in left {
-            buf.extend_from_slice(&to_i16(s).to_le_bytes());
-        }
-    }
-
-    buf.extend_from_slice(&meta_chunks);
-    Ok(buf)
+    Ok(bytes)
 }
 
-/// Write a mono (`right: None`) or stereo (`right: Some(..)`) 16-bit PCM RIFF WAVE file
-/// atomically with embedded RIFF `inst` (root, fine tune, key & velocity range),
-/// `smpl` (MIDI unity note, pitch fraction, optional loop points), and `cue ` / `LIST(adtl)`
-/// slice marker chunks.
+/// Write the file that [`encode_wav_with_metadata_bytes`] describes in one step.
 pub fn write_wav_with_metadata(
     path: &Path,
     left: &[f32],
     right: Option<&[f32]>,
     sample_rate: u32,
+    format: WavFormat,
     meta: &SampleMetadata,
 ) -> Result<()> {
-    let bytes = encode_wav_with_metadata_bytes(left, right, sample_rate, meta)?;
+    let bytes = encode_wav_with_metadata_bytes(left, right, sample_rate, format, meta)?;
     crate::store::write_atomic_bytes(path, MAX_SAMPLE_FILE_BYTES, &bytes)
 }
 
@@ -790,7 +761,8 @@ fn decode_sample(
 ) -> Result<Arc<SampleData>> {
     ensure!(
         bytes.len() as u64 <= MAX_SAMPLE_FILE_BYTES,
-        "Sample file exceeds 128 MiB limit"
+        "Sample file exceeds {} MiB limit",
+        MAX_SAMPLE_FILE_BYTES / (1024 * 1024)
     );
     ensure!(!bytes.is_empty(), "Sample file is empty");
 
@@ -2140,7 +2112,15 @@ mod decode_and_metadata_tests {
                 SampleSlice::new(768, Some("Open Hat".into())),
             ],
         };
-        write_wav_with_metadata(&path, &left, Some(&right), 48_000, &meta).unwrap();
+        write_wav_with_metadata(
+            &path,
+            &left,
+            Some(&right),
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &meta,
+        )
+        .unwrap();
         let loaded = load_sample_file(&path, None).unwrap();
         assert_eq!(loaded.sample_rate, 48_000);
         assert_eq!(loaded.channels, 2);
@@ -2213,7 +2193,15 @@ mod decode_and_metadata_tests {
             loop_end: 0,
             slices: Vec::new(),
         };
-        write_wav_with_metadata(&mono_path, &left, None, 48_000, &mono_meta).unwrap();
+        write_wav_with_metadata(
+            &mono_path,
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &mono_meta,
+        )
+        .unwrap();
         let loaded_mono = load_sample_file(&mono_path, None).unwrap();
         assert_eq!(loaded_mono.channels, 1);
         assert_eq!(loaded_mono.meta.root_midi, 42);
@@ -2242,8 +2230,14 @@ mod decode_and_metadata_tests {
         let left: Vec<f32> = (0..512).map(|i| ((i as f32) * 0.05).sin() * 0.5).collect();
 
         // 1. Default metadata must emit neither `inst` nor `smpl`, keeping `has_root == false`.
-        let plain = encode_wav_with_metadata_bytes(&left, None, 48_000, &SampleMetadata::default())
-            .unwrap();
+        let plain = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &SampleMetadata::default(),
+        )
+        .unwrap();
         assert!(!has_chunk(&plain, b"inst"));
         assert!(!has_chunk(&plain, b"smpl"));
         assert!(!has_chunk(&plain, b"cue "));
@@ -2268,7 +2262,14 @@ mod decode_and_metadata_tests {
             ],
             ..SampleMetadata::default()
         };
-        let sliced_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &slices_only).unwrap();
+        let sliced_wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &slices_only,
+        )
+        .unwrap();
         assert!(!has_chunk(&sliced_wav, b"inst"));
         assert!(!has_chunk(&sliced_wav, b"smpl"));
         assert!(has_chunk(&sliced_wav, b"cue "));
@@ -2290,7 +2291,14 @@ mod decode_and_metadata_tests {
             loop_end: 320,
             ..SampleMetadata::default()
         };
-        let looped_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &loop_only).unwrap();
+        let looped_wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &loop_only,
+        )
+        .unwrap();
         assert!(!has_chunk(&looped_wav, b"inst"));
         assert!(has_chunk(&looped_wav, b"smpl"));
         let decoded_loop = decode_sample_bytes(
@@ -2310,7 +2318,14 @@ mod decode_and_metadata_tests {
             high_midi: Some(60),
             ..SampleMetadata::default()
         };
-        let ranged_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &range_only).unwrap();
+        let ranged_wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &range_only,
+        )
+        .unwrap();
         assert!(has_chunk(&ranged_wav, b"inst"));
         assert!(!has_chunk(&ranged_wav, b"smpl"));
         let decoded_range = decode_sample_bytes(
@@ -2354,7 +2369,14 @@ mod decode_and_metadata_tests {
                 high_midi: Some(72),
                 ..SampleMetadata::default()
             };
-            let wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &meta).unwrap();
+            let wav = encode_wav_with_metadata_bytes(
+                &left,
+                None,
+                48_000,
+                WavFormat::Pcm16 { dither: false },
+                &meta,
+            )
+            .unwrap();
             let decoded = decode_sample_bytes(
                 &wav,
                 "Note".into(),
@@ -2378,7 +2400,14 @@ mod decode_and_metadata_tests {
             loop_end: 320,
             ..SampleMetadata::default()
         };
-        let looped_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &loop_only).unwrap();
+        let looped_wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &loop_only,
+        )
+        .unwrap();
         let decoded_loop = decode_sample_bytes(
             &looped_wav,
             "Pad".into(),
@@ -2393,7 +2422,14 @@ mod decode_and_metadata_tests {
             high_midi: Some(60),
             ..SampleMetadata::default()
         };
-        let ranged_wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &range_only).unwrap();
+        let ranged_wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &range_only,
+        )
+        .unwrap();
         let decoded_range = decode_sample_bytes(
             &ranged_wav,
             "Zone".into(),
@@ -2421,7 +2457,14 @@ mod decode_and_metadata_tests {
             }],
             ..SampleMetadata::default()
         };
-        let wav = encode_wav_with_metadata_bytes(&left, None, 48_000, &meta).unwrap();
+        let wav = encode_wav_with_metadata_bytes(
+            &left,
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &meta,
+        )
+        .unwrap();
         let decoded = decode_sample_bytes(
             &wav,
             "Break".into(),

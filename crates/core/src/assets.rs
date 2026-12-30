@@ -280,6 +280,7 @@ mod tests {
             &vec![0.1f32; 64],
             None,
             48_000,
+            crate::wav::WavFormat::Pcm16 { dither: false },
             &crate::sampler::SampleMetadata::default(),
         )
         .unwrap();
@@ -287,6 +288,7 @@ mod tests {
             &vec![0.2f32; 128],
             None,
             48_000,
+            crate::wav::WavFormat::Pcm16 { dither: false },
             &crate::sampler::SampleMetadata::default(),
         )
         .unwrap();

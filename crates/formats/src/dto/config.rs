@@ -1,7 +1,9 @@
 //! Strict on-disk `serde` DTOs for `UserConfig`, `MidiProfile`, and `FilterGrooveFile`.
 
 use super::{ChoiceDto, ParamRefDto};
-use cadence_core::config::{FontFamily, ThemeId, TopBarMeterMode, UserConfig, UI_SCALE_DEFAULT};
+use cadence_core::config::{
+    FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_EXPORT_SAMPLE_RATE, UI_SCALE_DEFAULT,
+};
 use cadence_core::filter_patterns::FilterEnvPreset;
 use cadence_core::follow::FollowMode;
 use cadence_core::midi_map::{
@@ -9,11 +11,16 @@ use cadence_core::midi_map::{
     MidiTransportAction, MidiValueMode, DEFAULT_PAD_NOTES,
 };
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
+use cadence_core::wav::WavDepth;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 fn default_one() -> f32 {
     1.0
+}
+
+fn default_export_sample_rate() -> u32 {
+    DEFAULT_EXPORT_SAMPLE_RATE
 }
 
 fn default_true() -> bool {
@@ -385,6 +392,12 @@ pub struct UserConfigDto {
     pub audio_sample_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_buffer_size: Option<u32>,
+    #[serde(default)]
+    pub export_depth: ChoiceDto<WavDepth>,
+    #[serde(default = "default_true")]
+    pub export_dither: bool,
+    #[serde(default = "default_export_sample_rate")]
+    pub export_sample_rate: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_in_port: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +456,9 @@ impl From<&UserConfig> for UserConfigDto {
             audio_input_latency_ms: c.audio_input_latency_ms,
             audio_sample_rate: c.audio_sample_rate,
             audio_buffer_size: c.audio_buffer_size,
+            export_depth: c.export_depth.into(),
+            export_dither: c.export_dither,
+            export_sample_rate: c.export_sample_rate,
             midi_in_port: c.midi_in_port.clone(),
             midi_out_port: c.midi_out_port.clone(),
             midi_profile: c.midi_profile.clone(),
@@ -483,6 +499,9 @@ impl From<UserConfigDto> for UserConfig {
             audio_input_latency_ms: dto.audio_input_latency_ms,
             audio_sample_rate: dto.audio_sample_rate,
             audio_buffer_size: dto.audio_buffer_size,
+            export_depth: dto.export_depth.into_inner(),
+            export_dither: dto.export_dither,
+            export_sample_rate: dto.export_sample_rate,
             midi_in_port: dto.midi_in_port,
             midi_out_port: dto.midi_out_port,
             midi_profile: dto.midi_profile,

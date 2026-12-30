@@ -1,6 +1,7 @@
 //! Media requests can outlive edits to the patch, the destination or the capture.
 use super::*;
 use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+use cadence_core::wav::WavFormat;
 
 fn session() -> (App, Arc<MemoryHostIo>, Id) {
     let io = Arc::new(MemoryHostIo::new("/virtual/takes"));
@@ -84,8 +85,14 @@ fn record(app: &mut App, target: BounceTarget) -> CompletedRecording {
 fn write_wav(io: &MemoryHostIo, path: &Path) {
     io.insert_file(
         path,
-        encode_wav_with_metadata_bytes(&[0.5; 480], None, 48_000, &SampleMetadata::default())
-            .unwrap(),
+        encode_wav_with_metadata_bytes(
+            &[0.5; 480],
+            None,
+            48_000,
+            WavFormat::Pcm16 { dither: false },
+            &SampleMetadata::default(),
+        )
+        .unwrap(),
     );
 }
 

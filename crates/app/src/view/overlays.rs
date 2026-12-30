@@ -2,6 +2,7 @@
 //! ValueInput, Picker, Event Provenance, Confirm, Tabbed & Searchable Help, Settings,
 //! File Hub, and Inspect/Assets).
 use crate::authoring::DraftView;
+use crate::file_hub::ExportRow;
 use crate::radial::{RadialOrigin, RadialPetalKind};
 use crate::state::{ActiveOverlay, OverlayCard};
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
 use cadence_core::music::note_name;
 use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
+use cadence_core::wav::WavDepth;
 
 /// Focused domain entity descriptor used by the GPU renderer to tether keyboard-summoned (`;`)
 /// Capsule Radials directly to the rendered `HitTarget` of the focused entity (falling back
@@ -269,6 +271,7 @@ pub struct FileHubView {
     pub cursor: usize,
     pub scroll_offset: Option<usize>,
     pub preview: String,
+    pub preview_tone: FileHubBadgeTone,
     pub export_summary: Option<crate::ExportSummary>,
 }
 
@@ -485,13 +488,14 @@ impl App {
         )
     }
 
-    pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
+    pub(crate) fn build_file_hub_view(&self, snapshot: &AudioSnapshot) -> Option<FileHubView> {
         let hub = self.overlays().file_hub()?;
         let tabs = crate::FileHubTab::ALL
             .iter()
             .map(|&t| (t.label(), t == hub.tab))
             .collect();
 
+        let mut preview_tone = FileHubBadgeTone::Focus;
         let (rows, preview) = match hub.tab {
             crate::FileHubTab::Quick | crate::FileHubTab::Browse | crate::FileHubTab::Import => {
                 let cursor = if hub.entries.is_empty() {
@@ -698,104 +702,148 @@ impl App {
                         }
                     }
                 };
-                let dest_detail = match hub.export_mode() {
-                    crate::ExportMode::MasterWav => "16-bit PCM stereo WAV".into(),
-                    crate::ExportMode::MasterAndStems => {
-                        "00-Master.wav and isolated stems for unmuted Voice Racks on unmuted buses"
-                            .into()
+                let config = self.config();
+                let format = config.export_format();
+                let clips = format.clips() && super::master_clipped(snapshot);
+                let master_only = hub.export_mode() == crate::ExportMode::MasterWav;
+                let row = |section, badge, badge_tone, label: &str, value, detail: String| {
+                    FileHubRowView {
+                        section,
+                        badge,
+                        badge_tone,
+                        label: label.into(),
+                        value,
+                        detail,
+                        selected: false,
+                        is_action: false,
+                        is_dir: false,
                     }
                 };
-                let rows = vec![
-                    FileHubRowView {
-                        section: "RENDER FORMAT",
-                        badge: "MODE",
-                        badge_tone: FileHubBadgeTone::Routing,
-                        label: "Export Mode".into(),
-                        value: hub.export_mode().label().into(),
-                        detail: if hub.export_scope == crate::ExportScopeKind::ActiveTake {
-                            "Active Take renders one stereo WAV".into()
-                        } else {
-                            "Master stereo WAV with optional Voice Rack stems".into()
-                        },
-                        selected: hub.cursor == 0,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "RENDER FORMAT",
-                        badge: "SCOPE",
-                        badge_tone: FileHubBadgeTone::Routing,
-                        label: "Time Range".into(),
-                        value: scope_text,
-                        detail: "Full song, loop, custom bar range or active take".into(),
-                        selected: hub.cursor == 1,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "RENDER FORMAT",
-                        badge: "RATE",
-                        badge_tone: FileHubBadgeTone::Routing,
-                        label: "Sample Rate".into(),
-                        value: format!("{} Hz", hub.export_sample_rate),
-                        detail: "44.1, 48 or 96 kHz".into(),
-                        selected: hub.cursor == 2,
-                        is_action: false,
-                        is_dir: false,
-                    },
-                    FileHubRowView {
-                        section: "DESTINATION",
-                        badge: if hub.export_mode() == crate::ExportMode::MasterWav {
-                            "WAV"
-                        } else {
-                            "DIR"
-                        },
-                        badge_tone: if hub.export_mode() == crate::ExportMode::MasterWav {
-                            FileHubBadgeTone::Routing
-                        } else {
-                            FileHubBadgeTone::Warning
-                        },
-                        label: "Output Path".into(),
-                        value: hub.export_dest().to_owned(),
-                        detail: dest_detail,
-                        selected: hub.cursor == 3,
-                        is_action: false,
-                        is_dir: hub.export_mode() == crate::ExportMode::MasterAndStems,
-                    },
-                    FileHubRowView {
-                        section: "EXECUTE",
-                        badge: "RUN",
-                        badge_tone: FileHubBadgeTone::Playhead,
-                        label: match hub.export_mode() {
-                            crate::ExportMode::MasterWav => "▶ Render Stereo WAV Now".into(),
-                            crate::ExportMode::MasterAndStems => {
-                                "▶ Render Master + Stems Now".into()
+                let option = |badge, label: &str, value: String, detail: &str| {
+                    let tone = FileHubBadgeTone::Routing;
+                    row("RENDER FORMAT", badge, tone, label, value, detail.into())
+                };
+                let rows = ExportRow::listed(config.export_depth)
+                    .iter()
+                    .enumerate()
+                    .map(|(at, line)| FileHubRowView {
+                        selected: hub.cursor == at,
+                        ..match line {
+                            ExportRow::Mode => option(
+                                "MODE",
+                                "Export Mode",
+                                hub.export_mode().label().into(),
+                                match hub.export_scope {
+                                    crate::ExportScopeKind::ActiveTake => {
+                                        "Active Take renders one stereo WAV"
+                                    }
+                                    _ => "Master stereo WAV with optional Voice Rack stems",
+                                },
+                            ),
+                            ExportRow::Scope => option(
+                                "SCOPE",
+                                "Time Range",
+                                scope_text.clone(),
+                                "Full song, loop, custom bar range or active take",
+                            ),
+                            ExportRow::Rate => {
+                                let device = self.effective_audio_sample_rate(0);
+                                let detail = match config.export_sample_rate == device {
+                                    true => "The same as the audio device".into(),
+                                    false => format!(
+                                        "The audio device is set to {}",
+                                        crate::format_sample_rate(device)
+                                    ),
+                                };
+                                let rate = crate::format_sample_rate(config.export_sample_rate);
+                                option("RATE", "Sample Rate", rate, &detail)
                             }
-                        },
-                        value: String::new(),
-                        detail:
-                            "Offline deterministic render through the production mixer & FX graph"
-                                .into(),
-                        selected: hub.cursor == 4,
-                        is_action: true,
-                        is_dir: false,
-                    },
-                ];
-                let preview = if hub.export_scope == crate::ExportScopeKind::ActiveTake {
-                    if self.takes().has_material() {
-                        "Stereo playback of the recorded performance with two bars for effect tails"
-                            .to_owned()
-                    } else {
+                            ExportRow::Depth => {
+                                let detail = match config.export_depth {
+                                    WavDepth::Pcm16 => "For CDs and players that need it. Peaks above 0 dB clip",
+                                    WavDepth::Pcm24 => {
+                                        "For mixing and mastering. Peaks above 0 dB clip"
+                                    }
+                                    WavDepth::Float32 => {
+                                        "Keeps peaks above 0 dB, to turn down in another program"
+                                    }
+                                };
+                                let depth = config.export_depth.label().into();
+                                FileHubRowView {
+                                    badge_tone: match clips {
+                                        true => FileHubBadgeTone::Warning,
+                                        false => FileHubBadgeTone::Routing,
+                                    },
+                                    ..option("DEPTH", "Bit Depth", depth, detail)
+                                }
+                            }
+                            ExportRow::Dither => option(
+                                "DITHER",
+                                "Dither",
+                                if config.export_dither { "On" } else { "Off" }.into(),
+                                "A faint hiss that keeps quiet fades and tails smooth",
+                            ),
+                            ExportRow::Destination => FileHubRowView {
+                                is_dir: !master_only,
+                                ..row(
+                                    "DESTINATION",
+                                    if master_only { "WAV" } else { "DIR" },
+                                    match master_only {
+                                        true => FileHubBadgeTone::Routing,
+                                        false => FileHubBadgeTone::Warning,
+                                    },
+                                    "Output Path",
+                                    hub.export_dest().to_owned(),
+                                    match master_only {
+                                        true => format!("{} stereo WAV", config.export_depth.label()),
+                                        false => "00-Master.wav and isolated stems for unmuted Voice Racks on unmuted buses".into(),
+                                    },
+                                )
+                            },
+                            ExportRow::Render => FileHubRowView {
+                                is_action: true,
+                                ..row(
+                                    "DESTINATION",
+                                    "RUN",
+                                    FileHubBadgeTone::Playhead,
+                                    match master_only {
+                                        true => "▶ Render Stereo WAV Now",
+                                        false => "▶ Render Master + Stems Now",
+                                    },
+                                    String::new(),
+                                    "The same mixer and effects you hear, rendered to a file".into(),
+                                )
+                            },
+                        }
+                    })
+                    .collect();
+                let playable = match hub.export_scope {
+                    crate::ExportScopeKind::ActiveTake => self.takes().has_material(),
+                    _ => self.ready(),
+                };
+                if clips || !playable {
+                    preview_tone = FileHubBadgeTone::Warning;
+                }
+                let preview = match hub.export_scope {
+                    crate::ExportScopeKind::ActiveTake if !playable => {
                         "Record or open a take before rendering".to_owned()
                     }
-                } else if self.ready() {
-                    format!(
-                        "Ready to render \"{}\" @ {:.1} BPM · 32-bit float mix, 16-bit PCM WAV output",
+                    _ if !playable => {
+                        "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
+                    }
+                    _ if clips => format!(
+                        "Master went over 0 dB while playing, and {} clips there · turn Master down or choose 32-bit float",
+                        config.export_depth.label()
+                    ),
+                    crate::ExportScopeKind::ActiveTake => {
+                        "Stereo playback of the recorded performance with two bars for effect tails"
+                            .to_owned()
+                    }
+                    _ => format!(
+                        "Ready to render \"{}\" @ {:.1} BPM",
                         self.doc().project().title,
                         self.doc().project().bpm.as_f64()
-                    )
-                } else {
-                    "Missing sample assets · choose Inspect Sample Assets & Readiness in the Action Palette".into()
+                    ),
                 };
                 (rows, preview)
             }
@@ -812,6 +860,7 @@ impl App {
             cursor: hub.cursor,
             scroll_offset: hub.scroll_offset,
             preview,
+            preview_tone,
             export_summary: self.session().last_export().cloned(),
         })
     }
@@ -1285,7 +1334,9 @@ impl App {
                     self.value_input_view().map(OverlayView::ValueInput)
                 }
             }
-            ActiveOverlay::FileHub(_) => self.build_file_hub_view().map(OverlayView::FileHub),
+            ActiveOverlay::FileHub(_) => {
+                self.build_file_hub_view(snapshot).map(OverlayView::FileHub)
+            }
             ActiveOverlay::PresetBrowser(_) => {
                 self.preset_browser_view().map(OverlayView::PresetBrowser)
             }

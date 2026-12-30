@@ -1,6 +1,6 @@
 use super::{
     checked_sample_count, normalize_slices, SampleData, SampleLoopMode, SampleMetadata,
-    MAX_DECODED_SAMPLES, PEAK_BINS,
+    MAX_DECODED_SAMPLES, PEAK_BINS, SAMPLE_RATES,
 };
 use crate::dsp::math::{sanitize_sample_f64, MAX_SAMPLE_MAGNITUDE};
 use anyhow::{ensure, Result};
@@ -19,7 +19,7 @@ pub(super) struct DecodedPcm {
 impl DecodedPcm {
     pub(super) fn new(sample_rate: u32, channels: usize) -> Result<Self> {
         ensure!(
-            (4_000..=384_000).contains(&sample_rate),
+            SAMPLE_RATES.contains(&sample_rate),
             "Unsupported sample rate {sample_rate} Hz"
         );
         ensure!(channels > 0, "Sample has no channels");

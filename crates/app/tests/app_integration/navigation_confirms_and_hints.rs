@@ -896,6 +896,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
         &[0.1; 128],
         Some(&[0.1; 128]),
         44_100,
+        cadence_core::wav::WavFormat::Pcm16 { dither: false },
         &cadence_core::sampler::SampleMetadata::default(),
     )
     .unwrap();
@@ -1135,6 +1136,7 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
     use cadence_core::params::InstrumentParam;
     use cadence_core::rack::{ModuleKind, RackPatch, RackZone};
     use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleMetadata};
+    use cadence_core::wav::WavFormat;
 
     // 1. Loading a preset into a zone prunes panel_pins that pointed to replaced modules.
     let (mut app, _io) = memory_app(Project::demo());
@@ -1182,7 +1184,14 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         high_midi: Some(96),
         ..Default::default()
     };
-    let wav = encode_wav_with_metadata_bytes(&vec![0.1; 128], None, 48_000, &meta).unwrap();
+    let wav = encode_wav_with_metadata_bytes(
+        &vec![0.1; 128],
+        None,
+        48_000,
+        WavFormat::Pcm16 { dither: false },
+        &meta,
+    )
+    .unwrap();
     std::fs::write(&wav_path, wav).unwrap();
 
     let mut kit_app = crate::common::hermetic_app_with_roots(

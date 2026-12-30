@@ -8,6 +8,7 @@ mod browse;
 
 use crate::preview_browser::{FilterCommand, FilterInput, FilterListKeyOutcome};
 use crate::*;
+use cadence_core::wav::{WavDepth, WavFormat};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,25 +164,61 @@ pub struct ExportSummary {
     pub target: String,
     pub files_written: usize,
     pub duration_sec: f64,
+    /// Peaks of the mix itself, which can be above what the file can hold.
     pub peak_left_db: f64,
     pub peak_right_db: f64,
     pub rms_db: f64,
-    pub clips: u64,
+    /// Every file above full scale. A stem can go over when the full mix doesn't.
+    pub over: Vec<Overshoot>,
+    pub format: WavFormat,
     pub sample_rate: u32,
+}
+
+/// A file whose mix went above full scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overshoot {
+    pub file: String,
+    pub db: f64,
+    pub samples: u64,
+}
+
+impl ExportSummary {
+    /// Whether a file lost its peaks.
+    pub fn clipped(&self) -> bool {
+        self.format.clips() && !self.over.is_empty()
+    }
+
+    /// Whether the files hold the mix as it was, and how far to turn it down if not.
+    pub fn headroom(&self) -> String {
+        let Some(worst) = self.over.iter().max_by(|a, b| a.db.total_cmp(&b.db)) else {
+            return "no clipping".into();
+        };
+        // Rounded up, so that turning down by this much is always enough.
+        let db = (worst.db * 10.0).ceil() / 10.0;
+        let place = match (self.files_written, self.over.len()) {
+            (1, _) => format!(" in {} samples", worst.samples),
+            (_, 1) => format!(" in {}", worst.file),
+            (_, files) => format!(" in {}, the most of {files} files", worst.file),
+        };
+        match self.format.clips() {
+            true => format!("clipped by {db:.1} dB{place}"),
+            false => format!("{db:.1} dB above full scale{place}, kept"),
+        }
+    }
 }
 
 impl std::fmt::Display for ExportSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Exported {} ({} file{}, {:.1}s · peak {:+.1}/{:+.1} dBFS · {} clips)",
+            "Exported {} ({} file{}, {:.1}s · peak {:+.1}/{:+.1} dBFS · {})",
             self.target,
             self.files_written,
             if self.files_written == 1 { "" } else { "s" },
             self.duration_sec,
             self.peak_left_db,
             self.peak_right_db,
-            self.clips
+            self.headroom()
         )
     }
 }
@@ -269,11 +306,47 @@ pub(crate) struct FileHubState {
     arrangement_mode: ExportMode,
     pub export_scope: ExportScopeKind,
     pub export_custom_bars: u32,
-    pub export_sample_rate: u32,
     master_wav: String,
     stems_dir: String,
     take_wav: String,
     pub preview_cache: HashMap<PathBuf, String>,
+}
+
+/// One line of the Export tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportRow {
+    Mode,
+    Scope,
+    Rate,
+    Depth,
+    Dither,
+    Destination,
+    Render,
+}
+
+impl ExportRow {
+    /// The lines on screen, from the top. Only 16-bit files have a use for dither.
+    pub(crate) fn listed(depth: WavDepth) -> &'static [Self] {
+        match depth {
+            WavDepth::Pcm16 => &[
+                Self::Mode,
+                Self::Scope,
+                Self::Rate,
+                Self::Depth,
+                Self::Dither,
+                Self::Destination,
+                Self::Render,
+            ],
+            WavDepth::Pcm24 | WavDepth::Float32 => &[
+                Self::Mode,
+                Self::Scope,
+                Self::Rate,
+                Self::Depth,
+                Self::Destination,
+                Self::Render,
+            ],
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -287,8 +360,13 @@ impl FileHubState {
         matches!(self.after_save, Some(ConfirmAction::Project(_)))
     }
 
-    pub(crate) fn select_row(&mut self, row: usize, preview: Option<String>) -> Option<HubRow> {
-        if row >= self.row_count() {
+    pub(crate) fn select_row(
+        &mut self,
+        row: usize,
+        preview: Option<String>,
+        depth: WavDepth,
+    ) -> Option<HubRow> {
+        if row >= self.row_count(depth) {
             return None;
         }
         if self.cursor != row {
@@ -324,11 +402,12 @@ impl FileHubState {
         Some(FileHubDispatch { token, hub })
     }
 
-    pub(crate) fn row_count(&self) -> usize {
+    /// Lines in this tab when songs are exported at `depth`.
+    pub(crate) fn row_count(&self, depth: WavDepth) -> usize {
         match self.tab {
             FileHubTab::Quick | FileHubTab::Browse | FileHubTab::Import => self.entries.len(),
             FileHubTab::Save => 6,
-            FileHubTab::Export => 5,
+            FileHubTab::Export => ExportRow::listed(depth).len(),
         }
     }
 
@@ -361,18 +440,7 @@ impl FileHubState {
             },
         }
     }
-
-    pub(super) fn cycle_export_sample_rate(&mut self, dir: isize) {
-        let idx = SAMPLE_RATES
-            .iter()
-            .position(|&sr| sr == self.export_sample_rate)
-            .unwrap_or(1) as isize;
-        self.export_sample_rate =
-            SAMPLE_RATES[(idx + dir).rem_euclid(SAMPLE_RATES.len() as isize) as usize];
-    }
 }
-
-pub(super) const SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
 
 pub(super) fn slugify(title: &str) -> String {
     crate::slugify(title, "cadence-song", None)
@@ -448,7 +516,6 @@ impl App {
             arrangement_mode: ExportMode::MasterWav,
             export_scope: ExportScopeKind::FullSong,
             export_custom_bars,
-            export_sample_rate: 48_000,
             master_wav,
             stems_dir,
             take_wav,
@@ -598,7 +665,7 @@ impl App {
                         (FileHubTab::Save, 3) => hub.preset_path = buf,
                         (FileHubTab::Save, 4) => hub.midi_profile_path = buf,
                         (FileHubTab::Save, 5) => hub.take_path = buf,
-                        (FileHubTab::Export, 3) => hub.set_export_dest(buf),
+                        (FileHubTab::Export, _) => hub.set_export_dest(buf),
                         _ => {}
                     }
                     self.set_status("Path updated · confirm to continue");
@@ -683,7 +750,7 @@ impl App {
 
         // 3. Global File Hub keys: Esc clears active filter first then closes, H/L / Tab / 1-5 switch tabs,
         //    Space toggles transport, 0/$/G/End/PgUp/PgDn navigate rows, F native OS Finder.
-        let max_row = hub.row_count().saturating_sub(1);
+        let max_row = hub.row_count(self.config().export_depth).saturating_sub(1);
         match key.code {
             KeyCode::Esc => {
                 self.overlays_mut().take_file_hub();
@@ -757,6 +824,8 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Project;
+    use cadence_core::mixer::RackRef;
+    use cadence_core::runtime::{AudioSnapshot, RackMeter};
 
     #[test]
     fn saving_before_opening_a_song_keeps_both_when_the_name_is_taken() {
@@ -876,13 +945,152 @@ mod tests {
         }
     }
 
+    fn render_now(app: &mut App) -> ExportRequest {
+        app.press_keys(["End"]).unwrap();
+        let out = app.press_keys(["Enter"]).unwrap().pop().unwrap();
+        out.export.expect("the last row renders")
+    }
+
+    #[test]
+    fn a_song_is_exported_in_the_format_that_was_last_chosen() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        let dither = |app: &App| {
+            let rows = app.build_file_hub_view(&Default::default()).unwrap().rows;
+            let row = rows.into_iter().find(|row| row.badge == "DITHER");
+            row.map(|row| row.value)
+        };
+        app.open_file_hub(FileHubTab::Export);
+        assert_eq!(dither(&app), None);
+        assert_eq!(render_now(&mut app).format, WavFormat::Pcm24);
+
+        app.press_keys(["0", "Down", "Down", "Down", "e", "Left"])
+            .unwrap();
+        assert_eq!(dither(&app).as_deref(), Some("On"));
+        app.press_keys(["Esc"]).unwrap();
+        let dithered = WavFormat::Pcm16 { dither: true };
+        assert_eq!(render_now(&mut app).format, dithered);
+        app.press_keys(["Up", "Up", "Enter"]).unwrap();
+        assert_eq!(dither(&app).as_deref(), Some("Off"));
+
+        app.press_keys(["Esc"]).unwrap();
+        app.open_file_hub(FileHubTab::Export);
+        let plain = WavFormat::Pcm16 { dither: false };
+        assert_eq!(render_now(&mut app).format, plain);
+        let picked = FileDialogRequest::ExportWav {
+            suggested: "/virtual/mix.wav".into(),
+        };
+        let out = app.apply_file_dialog_result(picked, "/virtual/mix.wav".into());
+        assert_eq!(out.unwrap().export.unwrap().format, plain);
+    }
+
+    #[test]
+    fn a_song_can_be_exported_at_the_rate_of_the_audio_device() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        assert_eq!(app.export_sample_rates(), [44_100, 48_000, 96_000]);
+        app.set_audio_sample_rate_choice(Some(88_200)).unwrap();
+        app.open_file_hub(FileHubTab::Export);
+        app.press_keys(["Down", "Down", "Enter"]).unwrap();
+        assert_eq!(render_now(&mut app).sample_rate, 88_200);
+
+        // The choice stays after the device has gone.
+        app.set_audio_sample_rate_choice(None).unwrap();
+        assert_eq!(render_now(&mut app).sample_rate, 88_200);
+        assert_eq!(app.export_sample_rates(), [44_100, 48_000, 88_200, 96_000]);
+    }
+
+    #[test]
+    fn a_device_faster_than_a_wav_can_be_leaves_its_rate_out() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        app.set_audio_inventory(cadence_core::runtime::AudioInventory {
+            active_sample_rate: 768_000,
+            ..Default::default()
+        });
+        assert_eq!(app.effective_audio_sample_rate(0), 768_000);
+        assert_eq!(app.export_sample_rates(), [44_100, 48_000, 96_000]);
+        assert!(app.preferences_mut().export_sample_rate(768_000).is_err());
+        assert!(app.config().validate().is_ok());
+    }
+
+    #[test]
+    fn a_master_that_went_over_warns_before_a_file_that_would_clip_it() {
+        let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
+        let over = AudioSnapshot {
+            rack_meters: vec![RackMeter {
+                rack: RackRef::Master,
+                clipped: true,
+                ..RackMeter::default()
+            }],
+            ..AudioSnapshot::default()
+        };
+        app.open_file_hub(FileHubTab::Export);
+        let warns = |app: &App, snapshot: &AudioSnapshot| {
+            let view = app.build_file_hub_view(snapshot).unwrap();
+            view.preview.starts_with("Master went over 0 dB")
+        };
+        assert!(!warns(&app, &AudioSnapshot::default()));
+        assert!(warns(&app, &over));
+        app.press_keys(["Down", "Down", "Down", "Enter"]).unwrap();
+        assert_eq!(app.config().export_depth, WavDepth::Float32);
+        assert!(!warns(&app, &over));
+
+        // What stops the render comes first.
+        app.press_keys(["Enter", "Up", "Up", "e", "Left", "Esc"])
+            .unwrap();
+        let view = app.build_file_hub_view(&over).unwrap();
+        assert!(view.rows[1].value.starts_with("Active Take"));
+        assert_eq!(view.preview, "Record or open a take before rendering");
+    }
+
+    #[test]
+    fn an_export_says_which_file_clipped_and_how_far_to_turn_it_down() {
+        let over = |file: &str, db, samples| Overshoot {
+            file: file.into(),
+            db,
+            samples,
+        };
+        let mut summary = ExportSummary {
+            target: "mix.wav".into(),
+            files_written: 1,
+            duration_sec: 1.0,
+            peak_left_db: -0.2,
+            peak_right_db: 2.31,
+            rms_db: -9.0,
+            over: vec![over("mix.wav", 2.31, 12)],
+            format: WavFormat::Pcm24,
+            sample_rate: 48_000,
+        };
+        assert_eq!(summary.headroom(), "clipped by 2.4 dB in 12 samples");
+
+        summary.files_written = 3;
+        summary.over = vec![over("01-Kick.wav", 4.0, 9)];
+        assert_eq!(summary.headroom(), "clipped by 4.0 dB in 01-Kick.wav");
+        summary.over.push(over("02-Bass.wav", 5.2, 3));
+        assert_eq!(
+            summary.headroom(),
+            "clipped by 5.2 dB in 02-Bass.wav, the most of 2 files"
+        );
+        assert!(summary.clipped());
+
+        summary.format = WavFormat::Float32;
+        summary.over.truncate(1);
+        assert_eq!(
+            summary.headroom(),
+            "4.0 dB above full scale in 01-Kick.wav, kept"
+        );
+        assert!(!summary.clipped());
+        summary.over.clear();
+        assert_eq!(summary.headroom(), "no clipping");
+    }
+
     #[test]
     fn a_save_dialog_opens_on_the_file_its_row_shows() {
         let mut app = App::new_in_memory(Project::demo(), "/virtual/song.json".into()).unwrap();
         for row in [1, 3, 4, 5] {
             app.open_file_hub(FileHubTab::Save);
             app.press_keys(vec!["Down"; row]).unwrap();
-            let typed = app.build_file_hub_view().unwrap().rows[row].value.clone();
+            let typed = app.build_file_hub_view(&Default::default()).unwrap().rows[row]
+                .value
+                .clone();
             assert_eq!(suggested_file(&mut app), typed);
         }
     }
@@ -896,18 +1104,18 @@ mod tests {
         app.apply(Action::Stop).unwrap();
         app.open_file_hub(FileHubTab::Export);
         app.press_keys(["e", "Right"]).unwrap();
-        let stems = app.build_file_hub_view().unwrap();
-        assert!(stems.rows[3].is_dir);
-        assert!(stems.rows[3].value.ends_with("-stems"));
+        let stems = app.build_file_hub_view(&Default::default()).unwrap();
+        assert!(stems.rows[4].is_dir);
+        assert!(stems.rows[4].value.ends_with("-stems"));
         app.press_keys(["Down", "Left", "Up", "Right", "Esc"])
             .unwrap();
-        let take = app.build_file_hub_view().unwrap();
+        let take = app.build_file_hub_view(&Default::default()).unwrap();
         assert_eq!(take.rows[0].value, ExportMode::MasterWav.label());
         assert!(take.rows[1].value.contains("Active Take"));
-        assert!(!take.rows[3].is_dir);
-        assert!(take.rows[3].value.ends_with("-take.wav"));
-        assert!(take.rows[4].label.contains("Stereo WAV"));
-        assert_eq!(suggested_file(&mut app), take.rows[3].value);
+        assert!(!take.rows[4].is_dir);
+        assert!(take.rows[4].value.ends_with("-take.wav"));
+        assert!(take.rows[5].label.contains("Stereo WAV"));
+        assert_eq!(suggested_file(&mut app), take.rows[4].value);
         assert!(app
             .apply_file_dialog_result(
                 FileDialogRequest::ExportStemsDir {
@@ -922,6 +1130,7 @@ mod tests {
                 ExportMode::MasterAndStems,
                 ExportScopeKind::ActiveTake,
                 1,
+                WavFormat::Pcm24,
                 48_000
             )
             .is_err());
@@ -932,11 +1141,11 @@ mod tests {
             .export
             .unwrap();
         assert_eq!(export.source, ExportSource::ActiveTake);
-        assert_eq!(export.destination.path(), Path::new(&take.rows[3].value));
+        assert_eq!(export.destination.path(), Path::new(&take.rows[4].value));
         app.press_keys(["0", "Down", "e", "Right"]).unwrap();
-        let restored = app.build_file_hub_view().unwrap();
+        let restored = app.build_file_hub_view(&Default::default()).unwrap();
         assert_eq!(restored.rows[0].value, stems.rows[0].value);
-        assert_eq!(restored.rows[3].value, stems.rows[3].value);
+        assert_eq!(restored.rows[4].value, stems.rows[4].value);
     }
 
     #[test]
@@ -969,11 +1178,8 @@ mod tests {
         );
         app.press_keys(["Down", "Down"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
         app.press_keys(["Right"]).unwrap(); // 48_000 -> 96_000
-        assert_eq!(
-            app.overlays().file_hub().unwrap().export_sample_rate,
-            96_000
-        );
-        app.press_keys(["Down", "Down"]).unwrap(); // Move to Render Now (row 4)
+        assert_eq!(app.config().export_sample_rate, 96_000);
+        app.press_keys(["Down", "Down", "Down"]).unwrap(); // Render Now
         let exp_out = app
             .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();

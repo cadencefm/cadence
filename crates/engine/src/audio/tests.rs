@@ -24,6 +24,15 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// A 16-bit file with nothing added to it, so tests can compare exact levels.
+fn plain_wav(destination: &Destination, sample_rate: u32) -> WavOutput<'_> {
+    WavOutput {
+        destination,
+        format: cadence_core::wav::WavFormat::Pcm16 { dither: false },
+        sample_rate,
+    }
+}
+
 fn note(step: u32, degree: i16) -> NoteEvent {
     NoteEvent::degree(step, degree)
         .with_velocity(Velocity::new(0.85).unwrap())
@@ -223,7 +232,8 @@ fn offline_render_is_deterministic_and_produces_non_silent_wav() {
 
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("kitchen_sink.wav");
-    render_wav_with_samples(&fx.score, fx.samples, &Destination::unused(&wav), 1, 24_000).unwrap();
+    let destination = Destination::unused(&wav);
+    render_wav_with_samples(&fx.score, fx.samples, plain_wav(&destination, 24_000), 1).unwrap();
     let reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().sample_rate, 24_000);
     assert_eq!(reader.spec().channels, 2);
@@ -851,39 +861,45 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
     let fx = crate::test_fixtures::kitchen_sink_fixture(24_000);
     let flags = cadence_core::mixer::LiveFlags::default();
     let expected_voice_racks = fx.project.voice_racks().count();
+    let dithered = cadence_core::wav::WavFormat::Pcm16 { dither: true };
     let summary1 = render_stems_with_samples_report(
         &fx.project,
         &flags,
         fx.samples.clone(),
-        &Destination::unused(dir1.path()),
+        WavOutput {
+            format: dithered,
+            ..plain_wav(&Destination::unused(dir1.path()), 24_000)
+        },
         0,
         16,
-        24_000,
     )
     .unwrap();
     let summary2 = render_stems_with_samples_report(
         &fx.project,
         &flags,
         fx.samples,
-        &Destination::unused(dir2.path()),
+        WavOutput {
+            format: dithered,
+            ..plain_wav(&Destination::unused(dir2.path()), 24_000)
+        },
         0,
         16,
-        24_000,
     )
     .unwrap();
 
-    assert!(summary1.master_path.is_file());
-    assert_eq!(summary1.stem_paths.len(), expected_voice_racks);
-    assert_eq!(summary1.master_report, summary2.master_report);
+    assert!(summary1.master.path.is_file());
+    assert_eq!(summary1.stems.len(), expected_voice_racks);
+    assert_eq!(summary1.master.report, summary2.master.report);
     assert_eq!(
-        std::fs::read(&summary1.master_path).unwrap(),
-        std::fs::read(&summary2.master_path).unwrap(),
+        std::fs::read(&summary1.master.path).unwrap(),
+        std::fs::read(&summary2.master.path).unwrap(),
         "parallel stem export Master WAV must be bit-identical across runs"
     );
     for (idx, (stem1, stem2)) in summary1
-        .stem_paths
+        .stems
         .iter()
-        .zip(summary2.stem_paths.iter())
+        .zip(summary2.stems.iter())
+        .map(|(stem1, stem2)| (&stem1.path, &stem2.path))
         .enumerate()
     {
         assert!(stem1.is_file(), "Missing stem {}", stem1.display());
@@ -909,7 +925,46 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
             stem1.display()
         );
     }
-    assert!(summary1.master_report.output.peak[0] > 0.05);
+    assert!(summary1.master.report.output.peak[0] > 0.05);
+}
+
+#[test]
+fn stems_are_dithered_with_separate_noise() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut song = crate::test_fixtures::kitchen_sink_fixture(24_000);
+    song.project.master.out.gain = 0.0;
+    let folder = Destination::unused(dir.path());
+    let output = WavOutput {
+        format: cadence_core::wav::WavFormat::Pcm16 { dither: true },
+        ..plain_wav(&folder, 24_000)
+    };
+    let flags = Default::default();
+    let files =
+        render_stems_with_samples_report(&song.project, &flags, song.samples, output, 0, 16);
+    let files = files.unwrap();
+    // Nothing but dither is left in them. The same noise in each would add up in a mix.
+    let noise: std::collections::BTreeSet<Vec<u8>> = std::iter::once(&files.master)
+        .chain(&files.stems)
+        .map(|file| std::fs::read(&file.path).unwrap())
+        .collect();
+    assert_eq!(noise.len(), 1 + files.stems.len());
+}
+
+#[test]
+fn an_export_too_long_for_its_depth_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let score = Project::demo().compile().unwrap();
+    // Two hours fit in a 16-bit file at this rate, and not in a 32-bit one.
+    let steps = 2 * 3_600 * 8;
+    let folder = dir.path().join("new");
+    let destination = Destination::unused(folder.join("song.wav"));
+    let output = WavOutput {
+        format: cadence_core::wav::WavFormat::Float32,
+        ..plain_wav(&destination, 96_000)
+    };
+    let error = render_schedule_report(&[(0, &score)], 0, steps, Vec::new(), output).unwrap_err();
+    assert!(error.to_string().contains("4 GiB"), "{error:#}");
+    assert!(!folder.exists());
 }
 
 #[test]
@@ -2206,19 +2261,19 @@ fn render_stems_skips_voice_racks_under_muted_parent_bus() {
         &p,
         &flags,
         Vec::new(),
-        &Destination::unused(dir.path()),
+        plain_wav(&Destination::unused(dir.path()), 24_000),
         0,
         16,
-        24_000,
     )
     .unwrap();
     assert_eq!(
-        summary.stem_paths.len(),
+        summary.stems.len(),
         1,
         "muted parent bus must exclude child Voice stem: {:?}",
-        summary.stem_paths
+        summary.stems
     );
-    assert!(summary.stem_paths[0]
+    assert!(summary.stems[0]
+        .path
         .file_name()
         .unwrap()
         .to_string_lossy()
@@ -2454,7 +2509,7 @@ fn resample_stereo_and_write_wav_16bit_preserve_pitch_and_clamping() {
     let dir = tempfile::tempdir().unwrap();
     let wav_path = dir.path().join("sub/tapped.wav");
     let report =
-        write_stereo_wav_16bit(&Destination::unused(&wav_path), dst_sr, &resampled, true).unwrap();
+        write_stereo_wav_16bit(&Destination::unused(&wav_path), dst_sr, &resampled).unwrap();
     assert_eq!(report.frames, 2_400);
     assert!(report.peak[0] > 0.45 && report.peak[0] <= 0.52);
     let reader = hound::WavReader::open(&wav_path).unwrap();
@@ -6545,10 +6600,9 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
         &flags,
         &silent_groove.compiled_bank(),
         Vec::new(),
-        &Destination::unused(dir_a.path()),
+        plain_wav(&Destination::unused(dir_a.path()), 24_000),
         0,
         16,
-        24_000,
     )
     .unwrap();
     let sum_b = render_stems_with_grooves_and_samples_report(
@@ -6556,18 +6610,17 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
         &flags,
         &bright_groove.compiled_bank(),
         Vec::new(),
-        &Destination::unused(dir_b.path()),
+        plain_wav(&Destination::unused(dir_b.path()), 24_000),
         0,
         16,
-        24_000,
     )
     .unwrap();
 
-    assert_eq!(sum_a.stem_paths.len(), 1);
-    assert_eq!(sum_b.stem_paths.len(), 1);
-    assert!(sum_a.master_path.is_file() && sum_a.stem_paths[0].is_file());
-    let stem_bytes_a = std::fs::read(&sum_a.stem_paths[0]).unwrap();
-    let stem_bytes_b = std::fs::read(&sum_b.stem_paths[0]).unwrap();
+    assert_eq!(sum_a.stems.len(), 1);
+    assert_eq!(sum_b.stems.len(), 1);
+    assert!(sum_a.master.path.is_file() && sum_a.stems[0].path.is_file());
+    let stem_bytes_a = std::fs::read(&sum_a.stems[0].path).unwrap();
+    let stem_bytes_b = std::fs::read(&sum_b.stems[0].path).unwrap();
     assert_ne!(
         stem_bytes_a, stem_bytes_b,
         "explicit groove bank must affect compiled filter groove in stem exports"
@@ -6639,6 +6692,7 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
     use crate::audio::render_schedule_segments_f32;
     use cadence_core::assets::{load_project_samples, ScheduleSampleLoadReport};
     use cadence_core::sampler::{encode_wav_with_metadata_bytes, SampleLibrary, SampleMetadata};
+    use cadence_core::wav::WavFormat;
 
     let dir = tempfile::tempdir().unwrap();
     let quiet_sine: Vec<f32> = (0..4096)
@@ -6647,12 +6701,22 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
     let loud_sine: Vec<f32> = (0..4096)
         .map(|i| ((i as f32 * 0.15).sin()) * 0.85)
         .collect();
-    let bytes_quiet =
-        encode_wav_with_metadata_bytes(&quiet_sine, None, 24_000, &SampleMetadata::default())
-            .unwrap();
-    let bytes_loud =
-        encode_wav_with_metadata_bytes(&loud_sine, None, 24_000, &SampleMetadata::default())
-            .unwrap();
+    let bytes_quiet = encode_wav_with_metadata_bytes(
+        &quiet_sine,
+        None,
+        24_000,
+        WavFormat::Pcm16 { dither: false },
+        &SampleMetadata::default(),
+    )
+    .unwrap();
+    let bytes_loud = encode_wav_with_metadata_bytes(
+        &loud_sine,
+        None,
+        24_000,
+        WavFormat::Pcm16 { dither: false },
+        &SampleMetadata::default(),
+    )
+    .unwrap();
     std::fs::write(dir.path().join("quiet.wav"), bytes_quiet).unwrap();
     std::fs::write(dir.path().join("loud.wav"), bytes_loud).unwrap();
 

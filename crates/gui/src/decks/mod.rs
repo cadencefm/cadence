@@ -258,6 +258,7 @@ mod tests {
     use cadence_core::sampler::{
         write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice,
     };
+    use cadence_core::wav::WavFormat;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -340,7 +341,15 @@ mod tests {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("create sample parent");
         }
-        write_wav_with_metadata(path, &left, Some(&right), sr, &meta).expect("write wav");
+        write_wav_with_metadata(
+            path,
+            &left,
+            Some(&right),
+            sr,
+            WavFormat::Pcm16 { dither: false },
+            &meta,
+        )
+        .expect("write wav");
     }
 
     #[test]

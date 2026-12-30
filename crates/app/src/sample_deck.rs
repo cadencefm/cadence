@@ -18,6 +18,7 @@ use cadence_core::sampler::{
     encode_wav_with_metadata_bytes, normalize_slices, update_wav_riff_metadata_bytes,
     SampleMetadata, SamplePreview, SampleSlice, MAX_SAMPLE_FILE_BYTES, MAX_SAMPLE_SLICES,
 };
+use cadence_core::wav::WavFormat;
 
 const MIN_REGION_FRAMES: usize = 16;
 
@@ -133,7 +134,7 @@ pub(crate) fn compute_fade_frames_for_cursor(
     if span == 0 {
         return 0;
     }
-    let sr = f64::from(sample_rate.max(8_000));
+    let sr = f64::from(sample_rate);
     if let Some(ms) = duration_ms {
         let raw = ((f64::from(ms.max(0.0)) / 1000.0) * sr).round() as usize;
         return raw.clamp(1, span);
@@ -1439,7 +1440,7 @@ impl App {
         let total_frames = sample.frames;
         ensure!(total_frames > 0, "Sample has zero audio frames");
         let (crop_start, crop_end) = smp.crop_bounds(total_frames);
-        let sr = sample.sample_rate.max(8_000);
+        let sr = sample.sample_rate;
 
         let mut updated_smp = smp.clone();
         let (new_left, new_right, suffix, summary_detail, reset_viewport) = match op {
@@ -1595,7 +1596,13 @@ impl App {
 
         let new_frames = new_left.len();
         let meta = updated_smp.to_riff_metadata(new_frames, Some(&sample.meta));
-        let wav_bytes = encode_wav_with_metadata_bytes(&new_left, new_right.as_deref(), sr, &meta)?;
+        let wav_bytes = encode_wav_with_metadata_bytes(
+            &new_left,
+            new_right.as_deref(),
+            sr,
+            WavFormat::Float32,
+            &meta,
+        )?;
 
         let source_stem = smp
             .path

@@ -965,8 +965,15 @@ mod tests {
             loop_end: loop_end as usize,
             ..Default::default()
         };
-        cadence_core::sampler::write_wav_with_metadata(path, &samples, None, 48_000, &meta)
-            .unwrap();
+        cadence_core::sampler::write_wav_with_metadata(
+            path,
+            &samples,
+            None,
+            48_000,
+            cadence_core::wav::WavFormat::Pcm16 { dither: false },
+            &meta,
+        )
+        .unwrap();
     }
 
     fn voice_rack_view(app: &App) -> crate::view::VoiceRackView {

@@ -1,5 +1,5 @@
 use super::*;
-use cadence_core::dsp::StereoSignalMeter;
+use cadence_core::dsp::{quantize_pcm_i16, StereoSignalMeter};
 use cadence_core::store::Destination;
 
 fn passage(start: u32) -> Project {
@@ -284,22 +284,25 @@ fn listen_bounce_and_stems_share_one_compensated_cut_and_one_pcm_fade() {
     assert_eq!(expected[47_999], [0; 2]);
     assert!(expected[47_940][0] > 0);
 
-    assert_eq!(
-        report,
-        render_bounce_wav(&score, bank.clone(), 0, 16, &bounce, RATE).unwrap()
-    );
+    let bounced = render_bounce_wav(&score, bank.clone(), 0, 16, &bounce, RATE).unwrap();
+    assert_eq!(bounced.mix, report.mix);
+    let mut reader = hound::WavReader::open(&bounce).unwrap();
+    assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+    assert!(reader
+        .samples::<f32>()
+        .map(|v| quantize_pcm_i16(v.unwrap()))
+        .eq(expected.iter().flatten().copied()));
     let stems = render_stems_with_samples_report(
         &project,
         &Default::default(),
         bank,
-        &Destination::unused(dir.path()),
+        plain_wav(&Destination::unused(dir.path()), RATE),
         0,
         16,
-        RATE,
     )
     .unwrap();
-    assert_eq!(stems.stem_paths.len(), 1);
-    for file in [&listen, &bounce, &stems.master_path, &stems.stem_paths[0]] {
+    assert_eq!(stems.stems.len(), 1);
+    for file in [&listen, &stems.master.path, &stems.stems[0].path] {
         let mut reader = hound::WavReader::open(file).unwrap();
         assert_eq!(reader.duration(), RATE);
         assert!(

@@ -25,3 +25,4 @@ pub mod stems;
 pub mod store;
 pub mod take;
 pub mod timeline;
+pub mod wav;

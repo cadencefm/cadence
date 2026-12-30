@@ -469,14 +469,12 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     let spec = reader.spec();
     assert_eq!(spec.channels, 2);
     assert_eq!(spec.sample_rate, 48_000);
-    assert_eq!(spec.bits_per_sample, 16);
+    assert_eq!(spec.sample_format, hound::SampleFormat::Float);
     let peak = reader
-        .samples::<i16>()
-        .map(|s| s.unwrap().unsigned_abs())
-        .max()
-        .unwrap_or(0);
+        .samples::<f32>()
+        .fold(0.0_f32, |peak, s| peak.max(s.unwrap().abs()));
     assert!(
-        peak > 500,
+        peak > 0.015,
         "bounced lane WAV must be non-silent (peak={peak})"
     );
 

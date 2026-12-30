@@ -108,7 +108,16 @@ A single validated rack can match up to 32 layers. Each uses one voice in the sh
 
 Listen, Bounce, song, take and stem renders emit exactly the requested musical interval. The mixer aligns parallel paths, then the renderer skips the initial device latency and drains the pending output with silent input. No further score events fire. A take that changes routing finishes the old path before the new one starts. A continuous musical delay keeps its place across that change.
 
-An explicit take tail adds musical time. Draining lookahead adds no time to the file. Float samples and bar meters cover the compensated interval before conversion. The 16-bit WAV path limits each sample to full scale and applies one 5 ms linear fade to silence at the end. The last float sample may therefore be audible even though the last PCM frame is zero.
+An explicit take tail adds musical time. Draining lookahead adds no time to the file. Float samples and bar meters cover the compensated interval before conversion. A rendered file ends with one 5 ms linear fade to silence, so the last float sample may be audible even though the file ends in silence. Dither comes after the fade.
+
+### Audio files
+
+Write every WAV through `cadence_core::wav`. It owns the sample formats, their limits and their rounding.
+
+- **Working files.** Sample edits and bounces are 32-bit float. They keep every 16-bit and 24-bit level exactly along with peaks above full scale, so no chain of edits rounds or clips a recording. Audio recordings are 24-bit.
+- **Exports.** Songs, stems and takes are 16-bit, 24-bit or 32-bit float, as the musician chooses. Only the integer formats limit a sample to full scale.
+- **Dither.** A 16-bit export adds triangular (TPDF) dither of one step either way unless the musician turns it off. Each file has a fixed seed of its own, so a render repeats byte for byte and the noise in a set of stems is independent.
+- **Peaks.** Measure the mix before the format limits it. Report every file that went over and how far, because a stem can go over when the full mix doesn't. Warn before writing a format that would clip a Master that has gone over during playback.
 
 ## 4. 32-Bit Float Signal Chain, Pan Laws & `+6 dB` Headroom
 

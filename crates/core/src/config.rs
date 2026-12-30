@@ -7,9 +7,11 @@ use crate::runtime::{
     MAX_AUDIO_BUFFER_FRAMES, MAX_AUDIO_LATENCY_TRIM_MS, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_BUFFER_FRAMES, MIN_AUDIO_LATENCY_TRIM_MS, MIN_AUDIO_SAMPLE_RATE,
 };
+use crate::wav::{WavDepth, WavFormat};
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
 
+pub const DEFAULT_EXPORT_SAMPLE_RATE: u32 = 48_000;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1440;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 900;
 pub const MIN_WINDOW_WIDTH: u32 = 800;
@@ -96,6 +98,12 @@ pub struct UserConfig {
     pub audio_sample_rate: Option<u32>,
     /// Preferred audio callback buffer size in frames (`None` = Auto safe default).
     pub audio_buffer_size: Option<u32>,
+    /// How many bits a song export keeps for each sample.
+    pub export_depth: WavDepth,
+    /// Dither song exports at 16 bits.
+    pub export_dither: bool,
+    /// Sample rate of song exports in Hz.
+    pub export_sample_rate: u32,
     /// Preferred MIDI input port name substring (auto-connected on startup if present).
     pub midi_in_port: Option<String>,
     /// Preferred MIDI output port name substring for LED/OLED feedback.
@@ -156,6 +164,9 @@ impl Default for UserConfig {
             audio_input_latency_ms: 0.0,
             audio_sample_rate: None,
             audio_buffer_size: None,
+            export_depth: WavDepth::default(),
+            export_dither: true,
+            export_sample_rate: DEFAULT_EXPORT_SAMPLE_RATE,
             midi_in_port: None,
             midi_out_port: None,
             midi_profile: default_midi_profile(),
@@ -222,6 +233,11 @@ impl UserConfig {
         }
     }
 
+    /// The file that a song export writes.
+    pub fn export_format(&self) -> WavFormat {
+        WavFormat::new(self.export_depth, self.export_dither)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.ui_scale.is_finite() && (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&self.ui_scale),
@@ -247,6 +263,10 @@ impl UserConfig {
             crate::music::named_scale(&self.default_scale).is_some(),
             "default_scale '{}' is not a known scale",
             self.default_scale
+        );
+        ensure!(
+            (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&self.export_sample_rate),
+            "export_sample_rate must be {MIN_AUDIO_SAMPLE_RATE}..={MAX_AUDIO_SAMPLE_RATE}"
         );
         if let Some(sr) = self.audio_sample_rate {
             ensure!(

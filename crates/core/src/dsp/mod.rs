@@ -8,6 +8,7 @@
 pub(crate) mod biquad;
 pub(crate) mod chorus;
 pub(crate) mod delay;
+pub(crate) mod dither;
 pub(crate) mod dynamics;
 pub(crate) mod env;
 pub(crate) mod filter;
@@ -36,6 +37,7 @@ pub use biquad::{
 };
 pub use chorus::{eval_quadrature, Chorus, QuadratureLfo};
 pub use delay::{Delay, DelayLine, MonoDelayLine};
+pub use dither::Dither;
 pub use dynamics::{
     limiter_lookahead_frames, soft_knee_gr_db, soft_knee_gr_db_f64, Compressor, Limiter,
     COMPRESSOR_KNEE_DB, LIMITER_KNEE_DB, LIMITER_LOOKAHEAD_SEC,
@@ -70,16 +72,16 @@ pub use math::{
     hann_fade_out, hermite4_f32, hermite4_f64, lerp_f32, lerp_stereo_f32, lin_to_db, lin_to_db_f64,
     lin_to_meter_norm, linear_fade_out_gain, log_to_norm, midi_to_hz, mix_stereo_f32,
     mix_stereo_f64, norm_to_log, octaves_to_ratio_f32, octaves_to_ratio_f64, one_pole_alpha_secs,
-    one_pole_coeff_ms, one_pole_decay_ms, peak_follower_step, quantize_pcm_i16, quantize_pcm_i24,
-    sanitize_bpm, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame, sanitize_sample,
-    sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32, semitones_to_ratio_f64,
-    smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm, BypassFader, BypassStep,
-    LogSmoother, PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES, BYPASS_FADE_MS, BYPASS_SETTLE_EPS,
-    CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB, DEFAULT_TEMPO_BPM, FAST_RELEASE_MS,
-    LN_100, MAX_TEMPO_BPM, METER_GRATICULE_DB, METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB,
-    METER_SCALE_MARKS, METER_ZERO_DB_NORM, MIN_TEMPO_BPM, NYQUIST_SAFE_RATIO, PCM_24_MAX,
-    SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64, STEP_BPM_SECONDS, TAIL_SILENCE_FLOOR_F32,
-    TAIL_SILENCE_FLOOR_F64,
+    one_pole_coeff_ms, one_pole_decay_ms, pcm_i16_level, peak_follower_step, quantize_pcm_i16,
+    quantize_pcm_i24, sanitize_bpm, sanitize_clamp_f32, sanitize_clamp_f64, sanitize_frame,
+    sanitize_sample, sanitize_sample_f64, sanitize_sample_rate, semitones_to_ratio_f32,
+    semitones_to_ratio_f64, smooth_step_f32, smooth_step_f64, smoothstep_f32, step_seconds_at_bpm,
+    BypassFader, BypassStep, LogSmoother, PeakHold, Smoother, AUDIO_SUB_BLOCK_FRAMES,
+    BYPASS_FADE_MS, BYPASS_SETTLE_EPS, CHOKE_MS, DB_CEILING_F32, DB_CEILING_F64, DECAY_LN_60DB,
+    DEFAULT_TEMPO_BPM, FAST_RELEASE_MS, LN_100, MAX_TEMPO_BPM, METER_GRATICULE_DB,
+    METER_GRATICULE_NORMS, METER_MAX_DB, METER_MIN_DB, METER_SCALE_MARKS, METER_ZERO_DB_NORM,
+    MIN_TEMPO_BPM, NYQUIST_SAFE_RATIO, PCM_24_MAX, SMOOTH_SETTLE_EPS_F32, SMOOTH_SETTLE_EPS_F64,
+    STEP_BPM_SECONDS, TAIL_SILENCE_FLOOR_F32, TAIL_SILENCE_FLOOR_F64,
 };
 pub use meter::{stereo_peak_db, stereo_rms_db, StereoSignalMeter};
 pub use noise::{

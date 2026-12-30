@@ -4,6 +4,7 @@ use super::{ActiveOverlay, OverlayStack};
 use crate::generation::Generation;
 use crate::App;
 use cadence_core::arrangement_view::EventKey;
+use cadence_core::wav::WavDepth;
 use std::sync::Arc;
 
 /// An opaque capability for a sheet and its exact mapping of rows to items.
@@ -162,10 +163,11 @@ impl OverlayStack {
         &mut self,
         row: usize,
         preview: Option<String>,
+        export_depth: WavDepth,
     ) -> Option<crate::file_hub::HubRow> {
         let Some(ActiveOverlay::FileHub(hub)) = self.stack.last_mut() else {
             return None;
         };
-        hub.select_row(row, preview)
+        hub.select_row(row, preview, export_depth)
     }
 }

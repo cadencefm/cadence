@@ -44,6 +44,7 @@ use cadence_core::rack::{
 };
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata, SampleSlice};
+use cadence_core::wav::WavFormat;
 use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
@@ -302,7 +303,15 @@ fn write_synthetic_wav(path: &Path) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("create sample parent");
     }
-    write_wav_with_metadata(path, &left, Some(&right), sr, &meta).expect("write synthetic wav");
+    write_wav_with_metadata(
+        path,
+        &left,
+        Some(&right),
+        sr,
+        WavFormat::Pcm16 { dither: false },
+        &meta,
+    )
+    .expect("write synthetic wav");
 }
 
 #[test]

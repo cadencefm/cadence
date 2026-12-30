@@ -5,6 +5,7 @@ use crate::*;
 use cadence_core::sampler::SampleData;
 use cadence_core::stems::StemFiles;
 use cadence_core::store::{numbered, BundleFolder};
+use cadence_core::wav::WavFormat;
 
 /// The longest name a saved sound can have, in characters.
 pub(crate) const MAX_PRESET_NAME: usize = 80;
@@ -28,6 +29,7 @@ pub(crate) enum Save {
     Export {
         path: PathBuf,
         source: ExportSource,
+        format: WavFormat,
         sample_rate: u32,
     },
 }
@@ -436,6 +438,7 @@ impl App {
             }
             Save::Export {
                 source,
+                format,
                 sample_rate,
                 ..
             } => {
@@ -443,6 +446,7 @@ impl App {
                 Ok(Outcome {
                     export: Some(ExportRequest {
                         destination: to,
+                        format,
                         sample_rate,
                         source,
                     }),
@@ -632,6 +636,7 @@ mod tests {
         let mix = Save::Export {
             path: path.clone(),
             source: ExportSource::ActiveTake,
+            format: WavFormat::Pcm24,
             sample_rate: 48_000,
         };
         let load: fn(&mut App) = |app| {
@@ -785,6 +790,7 @@ mod tests {
         let export = Action::Export {
             to: Destination::unused("/set/mix.wav"),
             bars: Some(2),
+            format: WavFormat::Float32,
         };
         let request = app.apply(export).unwrap().export.unwrap();
         let end = app.project().bar_map().bar_start(2);
@@ -794,6 +800,7 @@ mod tests {
             steps: end,
         };
         assert_eq!(request.source, two_bars);
+        assert_eq!(request.format, WavFormat::Float32);
     }
 
     #[test]

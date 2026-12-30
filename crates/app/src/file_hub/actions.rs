@@ -1,14 +1,15 @@
 //! File Hub Open/Save/Import/Export execution and native OS Finder dialog routing.
 use super::{
     browse::{classify_json, is_take_jsonl_path},
-    slugify, ExportMode, ExportScopeKind, FileDialogRequest, FileEntryKind, FileHubState,
-    FileHubTab,
+    slugify, ExportMode, ExportRow, ExportScopeKind, FileDialogRequest, FileEntryKind,
+    FileHubState, FileHubTab,
 };
 use crate::midi::ProfileChoice;
 use crate::saving::{AfterSave, Approved, Consent, Save};
 use crate::*;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::store::BundleReport;
+use cadence_core::wav::WavFormat;
 use std::collections::HashMap;
 
 impl FileHubState {
@@ -77,6 +78,7 @@ impl App {
         mode: ExportMode,
         scope: ExportScopeKind,
         custom_bars: u32,
+        format: WavFormat,
         sample_rate: u32,
     ) -> Result<Save> {
         ensure!(
@@ -117,8 +119,54 @@ impl App {
         Ok(Save::Export {
             path,
             source,
+            format,
             sample_rate,
         })
+    }
+
+    /// [`plan_export`](Self::plan_export) in the format and at the rate chosen for every song.
+    fn plan_remembered_export(
+        &self,
+        path: PathBuf,
+        mode: ExportMode,
+        scope: ExportScopeKind,
+        custom_bars: u32,
+    ) -> Result<Save> {
+        let config = self.config();
+        let (format, rate) = (config.export_format(), config.export_sample_rate);
+        self.plan_export(path, mode, scope, custom_bars, format, rate)
+    }
+
+    fn adjust_export_row(
+        &mut self,
+        hub: &mut FileHubState,
+        row: ExportRow,
+        dir: isize,
+    ) -> Result<()> {
+        match row {
+            ExportRow::Mode => hub.toggle_export_mode(),
+            ExportRow::Scope => hub.export_scope = hub.export_scope.cycle(dir),
+            ExportRow::Rate => {
+                let rates = self.export_sample_rates();
+                let chosen = self.config().export_sample_rate;
+                let at = rates.iter().position(|&rate| rate == chosen).unwrap_or(0) as isize;
+                let next = rates[(at + dir).rem_euclid(rates.len() as isize) as usize];
+                self.preferences_mut().export_sample_rate(next)?;
+                self.maybe_persist_config();
+            }
+            ExportRow::Depth => {
+                let next = self.config().export_depth.cycle(dir as i32);
+                self.preferences_mut().export_depth(next);
+                self.maybe_persist_config();
+            }
+            ExportRow::Dither => {
+                let next = !self.config().export_dither;
+                self.preferences_mut().export_dither(next);
+                self.maybe_persist_config();
+            }
+            ExportRow::Destination | ExportRow::Render => {}
+        }
+        Ok(())
     }
 
     /// A slip in a profile edited by hand stays there to be mended, whoever asks to replace it.
@@ -173,16 +221,15 @@ impl App {
                 "Export destination changed while choosing a path"
             );
         }
-        let (scope, custom_bars, sample_rate) = self.overlays().file_hub().map_or(
+        let (scope, custom_bars) = self.overlays().file_hub().map_or(
             (
                 ExportScopeKind::FullSong,
                 self.doc().project().bars.get() as u32,
-                48_000,
             ),
-            |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
+            |h| (h.export_scope, h.export_custom_bars),
         );
         let shown = path.display().to_string();
-        let export = self.plan_export(path, mode, scope, custom_bars, sample_rate)?;
+        let export = self.plan_remembered_export(path, mode, scope, custom_bars)?;
         if let Some(hub) = self.overlays_mut().file_hub_mut() {
             hub.set_export_dest(shown);
         }
@@ -467,7 +514,6 @@ impl App {
         hub: &mut FileHubState,
         key: KeyEvent,
     ) -> Result<Outcome> {
-        const ROWS: usize = 5;
         let sub_mode = if hub.editing_export {
             crate::commands::OverlaySubMode::Edit
         } else {
@@ -480,16 +526,13 @@ impl App {
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        let adjust_row = |hub: &mut FileHubState, dir: isize| match hub.cursor {
-            0 => hub.toggle_export_mode(),
-            1 => hub.export_scope = hub.export_scope.cycle(dir),
-            2 => hub.cycle_export_sample_rate(dir),
-            _ => {}
-        };
+        let rows = ExportRow::listed(self.config().export_depth);
+        hub.cursor = hub.cursor.min(rows.len() - 1);
+        let row = rows[hub.cursor];
         use crate::commands::FileHubExportVerb;
         match binding.verb {
             FileHubExportVerb::NextRow => {
-                hub.cursor = (hub.cursor + 1).min(ROWS - 1);
+                hub.cursor = (hub.cursor + 1).min(rows.len() - 1);
             }
             FileHubExportVerb::PrevRow => {
                 hub.cursor = hub.cursor.saturating_sub(1);
@@ -505,7 +548,7 @@ impl App {
                 self.refresh_file_hub_entries(hub);
             }
             FileHubExportVerb::EnterEditOrPath => {
-                if hub.cursor == 3 {
+                if row == ExportRow::Destination {
                     hub.editing_field = Some(hub.export_dest().to_owned());
                 } else {
                     hub.editing_export = true;
@@ -513,7 +556,7 @@ impl App {
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
-                adjust_row(hub, dir);
+                self.adjust_export_row(hub, row, dir)?;
             }
             FileHubExportVerb::AdjustCustomBars(delta) => {
                 hub.export_scope = ExportScopeKind::CustomBars;
@@ -527,24 +570,27 @@ impl App {
                         .max(1);
                 }
             }
-            FileHubExportVerb::ActivateOrRender => {
-                if hub.cursor == 3 {
+            FileHubExportVerb::ActivateOrRender => match row {
+                ExportRow::Destination => {
                     hub.editing_export = false;
                     hub.editing_field = Some(hub.export_dest().to_owned());
-                } else if hub.cursor == 4 {
+                }
+                ExportRow::Render => {
                     hub.editing_export = false;
-                    let export = self.plan_export(
+                    let export = self.plan_remembered_export(
                         PathBuf::from(hub.export_dest()),
                         hub.export_mode(),
                         hub.export_scope,
                         hub.export_custom_bars,
-                        hub.export_sample_rate,
                     )?;
                     return self.save(export, Consent::Ask);
-                } else {
-                    adjust_row(hub, 1);
                 }
-            }
+                ExportRow::Mode
+                | ExportRow::Scope
+                | ExportRow::Rate
+                | ExportRow::Depth
+                | ExportRow::Dither => self.adjust_export_row(hub, row, 1)?,
+            },
         }
         Ok(Outcome::default())
     }

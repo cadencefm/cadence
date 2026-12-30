@@ -257,8 +257,9 @@ impl App {
                 }
             }
             ActiveOverlay::FileHub(_) => {
+                let depth = self.config().export_depth;
                 if let Some(hub) = self.overlays_mut().file_hub_mut() {
-                    let count = hub.row_count();
+                    let count = hub.row_count(depth);
                     let cur = hub
                         .scroll_offset
                         .unwrap_or_else(|| hub.cursor.saturating_sub(4));

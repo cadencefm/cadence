@@ -21,7 +21,8 @@ use cadence_core::rack::{
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_core::sampler::{SampleData, SampleMetadata};
 use cadence_core::store::Destination;
-use cadence_engine::audio::{render_schedule_f32, render_stems_with_samples_report};
+use cadence_core::wav::WavFormat;
+use cadence_engine::audio::{render_schedule_f32, render_stems_with_samples_report, WavOutput};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1137,19 +1138,22 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         app.project(),
         &flags,
         Vec::new(),
-        &Destination::unused(&stems_dir),
+        WavOutput {
+            destination: &Destination::unused(&stems_dir),
+            format: WavFormat::Pcm16 { dither: false },
+            sample_rate: 24_000,
+        },
         0,
         16,
-        24_000,
     )
     .unwrap();
     assert!(
         !report
-            .stem_paths
+            .stems
             .iter()
-            .any(|p| p.to_string_lossy().contains(&voice_name)),
+            .any(|stem| stem.path.to_string_lossy().contains(&voice_name)),
         "Voice rack routed through muted grandparent Bus must be skipped in stems: {:?}",
-        report.stem_paths
+        report.stems
     );
 }
 
