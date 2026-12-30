@@ -24,12 +24,13 @@ impl Shared {
             .store(spec.punch_out_step.unwrap_or(0), Ordering::Release);
         self.capture_latency_trim_ms
             .store(spec.latency_trim_ms.to_bits(), Ordering::Relaxed);
+        self.output
+            .capture_start_step
+            .store(spec.punch_in_step, Ordering::Release);
+        // The song can start the recording as soon as it is armed, so this comes last.
         self.capture_phase
             .store(CapturePhase::Armed as u8, Ordering::Release);
         if spec.quantized {
-            self.output
-                .capture_start_step
-                .store(spec.punch_in_step, Ordering::Release);
             self.refresh_monitoring_active();
         } else {
             let now = self.output.next_step.load(Ordering::Acquire);
