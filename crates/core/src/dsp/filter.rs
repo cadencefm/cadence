@@ -506,7 +506,7 @@ impl OnePoleLowPass {
 
     /// Pass `frames` of silence.
     #[inline]
-    fn advance_silent(&mut self, frames: usize) {
+    pub(super) fn advance_silent(&mut self, frames: usize) {
         self.opening.advance(frames);
     }
 

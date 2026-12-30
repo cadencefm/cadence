@@ -100,7 +100,7 @@ define_effect_params! {
     Mix        => ("mix",         "Mix",        0.0,    1.0,                                Ratio,            lin, ["wet"]),
     Size       => ("size",        "Size",       0.0,    1.0,                                Ratio,            lin, ["room"]),
     Decay      => ("decay",       "Decay",      0.2,    12.0,                               Seconds,          lin),
-    Damping    => ("damping",     "Damping",    500.0,  18000.0,                            Hertz,            log),
+    Damping    => ("damping",     "Damping",    500.0,  LowPassTop::Effect.hz(),          Hertz,            log),
     Predelay   => ("predelay",    "Predelay",   0.0,    120.0,                              Milliseconds,     lin),
     Width      => ("width",       "Width",      0.0,    1.0,                                Ratio,            lin),
     Hpf        => ("hpf",         "HPF",        20.0,   600.0,                              Hertz,            log),

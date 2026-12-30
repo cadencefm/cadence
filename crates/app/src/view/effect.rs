@@ -12,7 +12,7 @@ use cadence_core::dsp::{
     db_to_lin_f64, drive_transfer_sample, eq_band_half_gain_edges, eq_response_db,
     filter_mix_magnitude_db, lin_to_db_f64, log_to_norm, norm_to_log, octaves_to_ratio_f32,
     reverb_hf_rt60_envelope, reverb_rt60_envelope, sanitize_sample_rate, soft_knee_gr_db_f64,
-    step_seconds_at_bpm, LowPassTop, RhythmicEnv, TptOnePoleLpf, COMPRESSOR_KNEE_DB,
+    step_seconds_at_bpm, LowPassTop, OnePoleLowPass, RhythmicEnv, COMPRESSOR_KNEE_DB,
     EQ_HIGH_SHELF_HZ, EQ_HPF_BYPASS_HZ, EQ_LOW_SHELF_HZ, LIMITER_KNEE_DB, NYQUIST_SAFE_RATIO,
     TONE_MAX_HZ,
 };
@@ -790,13 +790,13 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
         } else {
             let dt = t - predelay_sec;
             decay_curve.push(reverb_rt60_envelope(decay, dt));
-            hf_decay_curve.push(reverb_hf_rt60_envelope(decay, damping_hz, dt));
+            hf_decay_curve.push(reverb_hf_rt60_envelope(patch, dt, sr));
         }
     }
 
     let high_hz = freq_high_hz(sr);
     let damping_curve_db = sample_response_db(sr, |f| {
-        TptOnePoleLpf::magnitude_db(f64::from(damping_hz), f, sr)
+        OnePoleLowPass::magnitude_db(damping_hz, LowPassTop::Effect, f, sr)
     });
     let damping_norm = log_to_norm(damping_hz, FREQ_MIN_HZ, high_hz);
     let summary = format!(
@@ -1488,11 +1488,7 @@ mod tests {
                     .round() as usize;
                 let t_sample = (idx_rt60 as f32 / (REVERB_CURVE_POINTS - 1) as f32) * window_sec;
                 let expected_full = reverb_rt60_envelope(rev_patch.decay_seconds, t_sample);
-                let expected_hf = reverb_hf_rt60_envelope(
-                    rev_patch.decay_seconds,
-                    rev_patch.damping_hz,
-                    t_sample,
-                );
+                let expected_hf = reverb_hf_rt60_envelope(&rev_patch, t_sample, sr);
                 assert!((decay_curve[idx_rt60] - expected_full).abs() < 1e-6);
                 assert!((hf_decay_curve[idx_rt60] - expected_hf).abs() < 1e-6);
                 assert!(
@@ -1561,8 +1557,11 @@ mod tests {
             } => {
                 assert_eq!(mode_label, "LP 6dB");
                 let last_db = *curve_db.last().unwrap();
-                let expected =
-                    TptOnePoleLpf::magnitude_db(1_000.0, f64::from(freq_high_hz), sr) as f32;
+                let expected = cadence_core::dsp::TptOnePoleLpf::magnitude_db(
+                    1_000.0,
+                    f64::from(freq_high_hz),
+                    sr,
+                ) as f32;
                 assert!(
                     (last_db - expected).abs() < 1e-3,
                     "LowPass6 curve_db tail {last_db} != expected 1-pole {expected}"
