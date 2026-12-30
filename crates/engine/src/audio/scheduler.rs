@@ -69,6 +69,8 @@ pub(super) struct StepScheduler {
     frame_ticks: f64,
     step_ticks: f64,
     last_abs_step: u64,
+    /// The song step that would carry straight on from the last one played.
+    next_song_step: Option<u64>,
     pending_sub: Box<[Option<PendingSubEvent>]>,
     pending_count: usize,
     earliest_fire_frame: u64,
@@ -92,6 +94,7 @@ impl StepScheduler {
             frame_ticks: 1.,
             step_ticks,
             last_abs_step: 0,
+            next_song_step: None,
             pending_sub,
             pending_count: 0,
             earliest_fire_frame: u64::MAX,
@@ -154,6 +157,13 @@ impl StepScheduler {
         self.step_start_ticks = -self.step_ticks;
         self.step_start_frame = self.frame;
         self.clear_pending();
+    }
+
+    /// Follow the song to `song_step`. True when that is a jump: a loop, a cue or a new place to
+    /// play from. Comparing steps finds each of them, so none has to announce itself.
+    pub(super) fn follow_song(&mut self, song_step: Option<u64>) -> bool {
+        let expected = std::mem::replace(&mut self.next_song_step, song_step.map(|step| step + 1));
+        expected.is_some() && song_step.is_some() && expected != song_step
     }
 
     #[inline]

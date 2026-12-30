@@ -309,6 +309,8 @@ pub struct ScoreWindow {
     pub(crate) notes: Arc<Notes>,
     /// Per-step effective tempo in BPM aligned 1:1 with `step_ranges`; empty means constant `self.bpm`.
     pub step_bpm: Vec<f64>,
+    /// In a live window, the song step each slot plays. Empty for a whole arrangement.
+    pub(crate) song_steps: Vec<u64>,
     /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
     /// Grouped by rack, zone and sampler. Read at note-on only.
@@ -453,6 +455,19 @@ impl ScoreWindow {
             }
             Some((abs_step % len as u64) as usize)
         }
+    }
+
+    /// The song step that transport step `abs_step` plays, or `None` outside a live window. It
+    /// counts on past the end of a song that continues, and returns to an earlier step at a loop.
+    #[inline]
+    pub fn song_step(&self, abs_step: u64) -> Option<u64> {
+        if self.live_window.is_some() {
+            return self.song_steps.get(self.step_slot(abs_step)?).copied();
+        }
+        Some(
+            self.step_slot(abs_step)
+                .map_or(abs_step, |slot| slot as u64),
+        )
     }
 
     /// Zero-allocation slice of all events (including sub-step events) firing during `abs_step`.
@@ -677,6 +692,10 @@ impl ScoreWindow {
             self.step_bpm.is_empty() || self.step_bpm.len() == self.notes.step_ranges.len(),
             "Score step_bpm length must be empty or match step_ranges"
         );
+        ensure!(
+            self.song_steps.len() == self.live_window.map_or(0, |_| self.notes.step_ranges.len()),
+            "A live score needs the song step of every slot"
+        );
         for &bpm in &self.step_bpm {
             crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
         }
@@ -838,6 +857,7 @@ mod tests {
             mixer: MixerState::default(),
             notes: Arc::new(Notes::from_steps(vec![Vec::new(); 16], vec![], vec![]).unwrap()),
             step_bpm: Vec::new(),
+            song_steps: Vec::new(),
             mod_lanes: Vec::new(),
             frame_lanes: Vec::new(),
         };

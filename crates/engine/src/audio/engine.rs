@@ -521,16 +521,24 @@ impl Engine {
         self.shared.output.next_step.store(step, Ordering::Release);
     }
 
+    /// The song has left the place it was playing. The samples it was feeding end there and their
+    /// tails ring. Every stop and jump comes through here, whatever made it.
+    fn leave_song_position(&mut self) {
+        self.voice_pool.end_transport_recordings();
+    }
+
+    fn stop_playing(&mut self) {
+        self.leave_song_position();
+        self.shared.playing.store(false, Ordering::Release);
+    }
+
     fn apply_transport(&mut self, intent: TransportIntent, sequence: u64) {
         match intent {
-            TransportIntent::Play { playing } => {
-                if playing {
-                    self.shared.clear_overload_latch();
-                } else {
-                    self.voice_pool.end_transport_recordings();
-                }
-                self.shared.playing.store(playing, Ordering::Release);
+            TransportIntent::Play { playing: true } => {
+                self.shared.clear_overload_latch();
+                self.shared.playing.store(true, Ordering::Release);
             }
+            TransportIntent::Play { playing: false } => self.stop_playing(),
             TransportIntent::Seek { step } => self.seek_to_step(step),
             TransportIntent::Reset { step } => self.hard_reset(step, sequence),
             TransportIntent::FadeSources => self.voice_pool.end_sources(),
@@ -853,7 +861,7 @@ impl Engine {
                 self.scheduler.seek(stop);
                 self.set_active_bpm(bpm_for_step(&self.project, stop));
                 self.control_counter = 0;
-                self.shared.playing.store(false, Ordering::Release);
+                self.stop_playing();
                 self.shared
                     .output
                     .step_position
@@ -862,6 +870,9 @@ impl Engine {
                 return;
             }
             StepAction::Trigger(step) => {
+                if self.scheduler.follow_song(self.project.song_step(step)) {
+                    self.leave_song_position();
+                }
                 self.set_active_bpm(bpm_for_step(&self.project, step));
                 self.sync_capture_gate_for_step(step);
                 self.trigger_song_step(step);

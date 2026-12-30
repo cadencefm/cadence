@@ -59,6 +59,19 @@ pub struct LiveSegment<'a> {
     pub live_values: &'a [(ParamRef, f32)],
 }
 
+impl LiveSegment<'_> {
+    /// The song step `transport` plays, counting on past the end of a song that continues.
+    fn song_step(&self, transport: u64) -> u64 {
+        let song_length = self.song.arrangement_steps() as u64;
+        self.timeline
+            .and_then(|tl| {
+                tl.song_step(transport, song_length)
+                    .or_else(|| tl.song_step_unbounded(transport))
+            })
+            .unwrap_or(transport)
+    }
+}
+
 impl Override {
     /// Source time for a transport step, or `None` before the override started.
     ///
@@ -470,6 +483,7 @@ impl Project {
             end,
             stop_at,
         });
+        out.song_steps = vec![0; ring as usize];
         let notes = window.notes_for(&statics, segments);
         let mut eval_buf = Vec::new();
         // What each segment's song plays on each lane, resolved once.
@@ -494,18 +508,13 @@ impl Project {
             let solo_audition = segment.audition.is_some_and(|aud| aud.solo);
             let skip_rack = active_audition.map(|aud| aud.rack);
 
-            let song_length = song.arrangement_steps() as u64;
-            let tempo_step = match segment.timeline {
-                Some(tl) => tl
-                    .song_step(step, song_length)
-                    .or_else(|| tl.song_step_unbounded(step))
-                    .unwrap_or(step),
-                None => step,
-            };
+            let song_step = segment.song_step(step);
+            // Soloed material runs on its own steps, whatever length the song is.
+            out.song_steps[at] = if solo_audition { step } else { song_step };
             out.step_bpm[at] = if solo_audition {
-                statics.tempo_at(tempo_step, segment.live_values)
+                statics.tempo_at(song_step, segment.live_values)
             } else {
-                song.tempo_at(tempo_step, segment.live_values)
+                song.tempo_at(song_step, segment.live_values)
             };
 
             if notes.is_some() {
@@ -531,16 +540,9 @@ impl Project {
                     // and Voice context from its own lane (`lane.rack`, `lane.voice`).
                     let source = |at_step: u64| {
                         let time = active.pattern_time_in(song, at_step, segment.timeline)?;
-                        let resolved_step = match segment.timeline {
-                            Some(tl) => tl
-                                .song_step(at_step, song_length)
-                                .or_else(|| tl.song_step_unbounded(at_step))
-                                .unwrap_or(at_step),
-                            None => at_step,
-                        };
                         Some(super::compile::StepSource {
                             time,
-                            song_step: Some(resolved_step),
+                            song_step: Some(segment.song_step(at_step)),
                             owner: None,
                             exception: None,
                         })
@@ -933,6 +935,63 @@ mod tests {
         meter_edit.time_signature = crate::music::TimeSignature::new(5, 4).unwrap();
         assert!(!base.timeline_compatible(&meter_edit));
         assert!(!base.sound_patch_compatible(&meter_edit));
+    }
+
+    #[test]
+    fn a_live_window_knows_which_song_step_each_of_its_steps_plays() {
+        use crate::music::EndRule;
+        let mut project = Project::empty();
+        project.bars = crate::domain::BarCount::new(1).unwrap();
+        let flags = LiveFlags::default();
+        let steps = |segments: &[Segment], solo: bool, at: std::ops::Range<u64>| {
+            let segments: Vec<_> = segments
+                .iter()
+                .map(|&segment| LiveSegment {
+                    from: segment.from,
+                    song: &project,
+                    flags: &flags,
+                    active: &[],
+                    timeline: Some(segment),
+                    audition: solo.then_some(Audition {
+                        node: 1,
+                        rack: 1,
+                        anchor: 0,
+                        length: 64,
+                        solo,
+                    }),
+                    live_values: &[],
+                })
+                .collect();
+            let window = project
+                .compile_live_window(&flags, 8, 2, &segments)
+                .unwrap();
+            at.map(|step| window.song_step(step)).collect::<Vec<_>>()
+        };
+        let whole = |end| Segment::new(0, 0, None, end);
+        let some = |steps: [u64; 4]| steps.map(Some).to_vec();
+        assert_eq!(
+            steps(&[whole(EndRule::Loop)], false, 14..18),
+            some([14, 15, 0, 1])
+        );
+        assert_eq!(
+            steps(&[whole(EndRule::Continue)], false, 14..18),
+            some([14, 15, 16, 17])
+        );
+        let section = Segment::new(0, 0, Some((4, 8)), EndRule::Loop);
+        assert_eq!(steps(&[section], false, 10..14), some([10, 11, 4, 5]));
+        let cue = Segment::new(12, 2, None, EndRule::Loop);
+        assert_eq!(
+            steps(&[whole(EndRule::Loop), cue], false, 10..14),
+            some([10, 11, 2, 3])
+        );
+        // Soloed material keeps going where the song would have looped.
+        assert_eq!(
+            steps(&[whole(EndRule::Loop)], true, 14..18),
+            some([14, 15, 16, 17])
+        );
+        // Steps before and after the window haven't been worked out.
+        assert_eq!(steps(&[whole(EndRule::Loop)], false, 7..8), [None]);
+        assert_eq!(steps(&[whole(EndRule::Loop)], false, 40..41), [None]);
     }
 
     #[test]
