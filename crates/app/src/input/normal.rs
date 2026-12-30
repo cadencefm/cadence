@@ -464,10 +464,13 @@ impl App {
             self.set_status("Nothing plays there");
             return Ok(Outcome::default());
         };
+        self.workspace_mut()
+            .set_score_inline(ScoreInlineFocus::Auto);
         if self.sync_hovered_selection_for_action().is_none() {
             return Ok(Outcome::default());
         }
-        self.set_arrange_cursor(None, step);
+        self.suspend_follow();
+        self.move_score_cursor(None, step);
         self.normalize_focus();
         let out = self.cue_song(step as usize, true)?;
         let position = self.doc().project().bar_map().format_pos(u64::from(step));

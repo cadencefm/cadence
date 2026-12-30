@@ -1392,6 +1392,10 @@ fn middle_click_plays_from_exactly_where_the_pointer_is() {
             matches!(on, ArrangeHit::LaneTimelineRow { .. })
         }),
     ];
+    let chosen_section = |app: &App| match app.score_viewport().inline_focus {
+        cadence_app::layout::ScoreInlineFocus::Section(section) => Some(section),
+        _ => None,
+    };
     for (name, view, spot) in along_the_song {
         app.apply(Action::SetArrangeView { view }).unwrap();
         let mut steps = Vec::new();
@@ -1400,9 +1404,34 @@ fn middle_click_plays_from_exactly_where_the_pointer_is() {
             let (playing, step, expected) = click(&mut app, name, &target, across);
             assert!(playing, "{name}");
             assert_eq!(Some(step), expected.map(u64::from), "{name} at {across}");
+            let section = app.project().instance_at(step).map(|(_, section)| section);
+            let section = section.filter(|_| name == "section").map(|s| s.id);
+            assert_eq!(chosen_section(&app), section, "{name} at {across}");
             steps.push(step);
         }
         assert!(steps[0] < steps[1], "{name} ignored the pointer: {steps:?}");
+    }
+
+    let cards: Vec<(u64, u64)> = {
+        let project = app.project();
+        let mut first_visits: Vec<_> = project.placed_sections().collect();
+        first_visits.sort_by_key(|(visit, _)| visit.start_step);
+        let mut seen = std::collections::BTreeSet::new();
+        first_visits.retain(|(_, section)| seen.insert(section.id));
+        let starts = first_visits.iter();
+        starts
+            .map(|(visit, section)| (section.id, u64::from(visit.start_step)))
+            .collect()
+    };
+    assert!(cards.len() > 1);
+    for (section, start) in cards {
+        let card = |hit| {
+            matches!(hit, HitTarget::Arrange(ArrangeHit::FormSectionCard { section_id, .. })
+                if section_id == section)
+        };
+        let (playing, step, _) = click(&mut app, "section card", &card, 0.5);
+        assert_eq!((playing, step), (true, start));
+        assert_eq!(chosen_section(&app), Some(section));
     }
 
     let lane_name = |hit| matches!(hit, HitTarget::Arrange(ArrangeHit::LaneHeader { .. }));
@@ -1420,11 +1449,32 @@ fn middle_click_plays_from_exactly_where_the_pointer_is() {
     let second_bar = |hit| hit == HitTarget::Take(TakeHit::BarCard(1));
     let (playing, step, _) = click(&mut app, "take bar", &second_bar, 0.5);
     assert_eq!((playing, step), (true, start));
+    assert_eq!(
+        chosen_section(&app),
+        None,
+        "no section is under the pointer"
+    );
 
     app.open_deck(DeckKind::Orbit).unwrap();
-    let part = |hit| matches!(hit, HitTarget::Orbit(OrbitHit::PartPill { .. }));
-    let (playing, ..) = click(&mut app, "Orbit part", &part, 0.5);
-    assert!(playing);
+    let start_of = |hit| match hit {
+        HitTarget::Orbit(OrbitHit::PartPill { start_step, .. }) => Some(u64::from(start_step)),
+        _ => None,
+    };
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &Theme::cadence_dark());
+    let mut starts: Vec<u64> = dl
+        .hits()
+        .entries()
+        .iter()
+        .filter_map(|entry| start_of(entry.target))
+        .collect();
+    starts.dedup();
+    assert!(!starts.is_empty());
+    for start in starts {
+        let part = |hit| start_of(hit) == Some(start);
+        let (playing, step, _) = click(&mut app, "Orbit part", &part, 0.5);
+        assert_eq!((playing, step), (true, start));
+    }
 }
 
 #[test]
