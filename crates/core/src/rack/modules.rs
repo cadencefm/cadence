@@ -211,10 +211,10 @@ impl ModuleKindTag {
                 ModuleParam::DriveMode,
                 ModuleParam::Drive,
                 ModuleParam::Asymmetry,
+                ModuleParam::DcBlock,
                 ModuleParam::ToneHz,
                 ModuleParam::OutputDb,
                 ModuleParam::Mix,
-                ModuleParam::DcBlock,
             ],
             Self::LoFi => &[
                 ModuleParam::Bits,

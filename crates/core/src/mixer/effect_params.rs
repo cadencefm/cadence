@@ -164,10 +164,10 @@ impl EffectParam {
         Self::DriveMode,
         Self::Drive,
         Self::Asymmetry,
+        Self::DcBlock,
         Self::Tone,
         Self::Output,
         Self::Mix,
-        Self::DcBlock,
     ];
     pub const FILTER: [Self; 8] = [
         Self::FilterMode,
