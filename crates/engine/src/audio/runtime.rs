@@ -634,6 +634,7 @@ pub(super) fn build_preview_sample_zone(spec: &cadence_core::sampler::SamplePrev
         smp.loop_end = spec.loop_end.min(frames);
         smp.loop_xfade_ms = sanitize_clamp_f32(spec.loop_xfade_ms, xfade_lo, xfade_hi, 0.0);
         smp.one_shot = spec.loop_mode == SampleLoopMode::Off;
+        smp.anti_alias = spec.anti_alias;
         smp.level = sanitize_clamp_f32(spec.level, level_lo, level_hi, 1.0);
     }
     zone

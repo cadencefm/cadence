@@ -199,6 +199,8 @@ pub struct SamplePreview {
     pub loop_start: usize,
     pub loop_end: usize,
     pub loop_xfade_ms: f32,
+    /// As [`SamplerModule::anti_alias`](crate::rack::SamplerModule::anti_alias).
+    pub anti_alias: bool,
     pub level: f32,
 }
 
@@ -221,6 +223,7 @@ impl SamplePreview {
             loop_start: 0,
             loop_end: frames,
             loop_xfade_ms: 0.0,
+            anti_alias: true,
             level: 1.0,
         }
     }
@@ -2455,5 +2458,46 @@ mod decode_and_metadata_tests {
         let slice_rack =
             crate::rack::RackPatch::from_sample_slices("Break\nKit", &src_smp, 512, None).unwrap();
         slice_rack.validate().unwrap();
+    }
+
+    #[test]
+    fn each_pad_of_a_sliced_kit_keeps_the_sound_of_the_sampler_it_came_from() {
+        use crate::rack::{ModuleKind, RackPatch, SamplerModule};
+        let source = SamplerModule {
+            path: Some("break.wav".into()),
+            coarse_semitones: -5,
+            fine_cents: 12.0,
+            loop_mode: SampleLoopMode::Forward,
+            loop_end: 400,
+            loop_xfade_ms: 3.0,
+            anti_alias: false,
+            level: 0.4,
+            slices: vec![SampleSlice::new(0, None), SampleSlice::new(256, None)],
+            ..Default::default()
+        };
+        let kit = RackPatch::from_sample_slices("Break", &source, 512, None).unwrap();
+        assert_eq!(kit.zones.len(), 2);
+        for (pad, zone) in kit.zones.iter().enumerate() {
+            let ModuleKind::Sampler(sampler) = &zone.modules[0].kind else {
+                panic!("expected a sampler, got {:?}", zone.modules[0]);
+            };
+            let slice = (pad * 256, (pad + 1) * 256);
+            assert_eq!((sampler.sample_start, sampler.sample_end), slice);
+            assert_eq!(sampler.root_midi, zone.low_midi);
+            assert!(sampler.one_shot && sampler.slices.is_empty());
+            // Everything that is not about which part plays, and how, is the source's own.
+            let same_part = SamplerModule {
+                root_midi: source.root_midi,
+                sample_start: source.sample_start,
+                sample_end: source.sample_end,
+                loop_mode: source.loop_mode,
+                loop_start: source.loop_start,
+                loop_end: source.loop_end,
+                one_shot: source.one_shot,
+                slices: source.slices.clone(),
+                ..sampler.clone()
+            };
+            assert_eq!(same_part, source);
+        }
     }
 }

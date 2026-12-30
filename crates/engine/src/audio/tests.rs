@@ -6540,6 +6540,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     clamped_spec.loop_mode = SampleLoopMode::Forward;
     clamped_spec.loop_xfade_ms = 250.0;
     clamped_spec.level = 2.0;
+    clamped_spec.anti_alias = false;
     let clamped_zone = build_preview_sample_zone(&clamped_spec);
     let ModuleKind::Sampler(smp) = &clamped_zone.modules[0].kind else {
         panic!("expected Sampler module in preview zone");
@@ -6548,7 +6549,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     assert_eq!(smp.fine_cents, 100.0);
     assert_eq!(smp.loop_xfade_ms, 100.0);
     assert_eq!(smp.level, 1.0);
-    assert!(!smp.one_shot);
+    assert!(!smp.one_shot && !smp.anti_alias);
 
     // Non-finite inputs sanitize to clean defaults (0.0 for fine/xfade, 1.0 for level).
     let mut nan_spec = SamplePreview::full(Arc::clone(&sample));
@@ -6562,7 +6563,7 @@ fn preview_sample_spec_enforces_module_param_bounds_and_sanitizes_nan() {
     assert_eq!(nan_smp.fine_cents, 0.0);
     assert_eq!(nan_smp.loop_xfade_ms, 0.0);
     assert_eq!(nan_smp.level, 1.0);
-    assert!(nan_smp.one_shot);
+    assert!(nan_smp.one_shot && nan_smp.anti_alias);
 }
 
 #[test]
